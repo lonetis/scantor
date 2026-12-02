@@ -12,8 +12,11 @@ import (
 	"github.com/lonetis/scantor/internal/taskpipe"
 )
 
+// testTaskID is the id of testTaskJSON.
+const testTaskID = "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c"
+
 func testTaskJSON(name string) map[string]any {
-	return map[string]any{"id": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c", "name": name, "language": "python"}
+	return map[string]any{"id": testTaskID, "name": name, "language": "python"}
 }
 
 func testRevisionJSON(state string) map[string]any {
@@ -115,7 +118,9 @@ func TestPushWait(t *testing.T) {
 	f.reply("POST", "/api/tasks/upload", http.StatusCreated, map[string]any{"task": testTaskJSON("echo"), "revision": testRevisionJSON("queued"), "created": false})
 	failed := testRevisionJSON("failed")
 	failed["errors"] = []any{map[string]any{"phase": "static", "file": "Dockerfile", "line": 3, "message": "VOLUME is not allowed (D11)"}}
-	f.sequence("GET", "/api/tasks/echo/revisions/c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f", testRevisionJSON("building"), failed)
+	// The wait polls by the task id of the upload response, never by the name (a group's task never resolves
+	// by its bare name).
+	f.sequence("GET", "/api/tasks/7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c/revisions/c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f", testRevisionJSON("building"), failed)
 	code, out, errOut := f.exec("push", writeTaskDir(t, nil), "--wait")
 	if code != 2 || !strings.Contains(out, "failed") || !strings.Contains(errOut, "revision echo@3 failed") {
 		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, errOut)
@@ -191,7 +196,7 @@ func TestEditorTask(t *testing.T) {
 		{ws, filepath.Join(ws, "missing"), "", false, true},
 	}
 	for _, tt := range tests {
-		task, in, err := editorTask(tt.workspace, tt.dir)
+		task, in, err := editorTask(editorRoots{workspace: tt.workspace}, tt.dir)
 		if task != tt.task || in != tt.in || (err != nil) != tt.err {
 			t.Errorf("editorTask(%s, %s) = %q, %v, %v", tt.workspace, tt.dir, task, in, err)
 		}

@@ -24,6 +24,7 @@ func init() {
 		newScansPauseCommand, newScansResumeCommand, newScansScaleCommand, newScansCancelCommand,
 		newScansRetryFailedCommand, newScansRestartCommand, newScansDeleteCommand,
 		newScansInflightCommand, newScansConditionsCommand, newScansEventsCommand, newScansWorkersCommand,
+		newScansMoveCommand,
 	} {
 		registerCommand("scans", build)
 	}
@@ -44,6 +45,7 @@ type apiScanStartOptions struct {
 	workers    int
 	processes  int
 	confirm    bool
+	target     apiTargetFlags
 	wait       apiWaitOptions
 }
 
@@ -53,6 +55,9 @@ func newScansStartCommand(app *App) *cobra.Command {
 		Use:   "start [revision]",
 		Short: "Start a scan of a revision",
 		Long: "Start a scan of a ready revision. " + apiRevisionRefHelp + " A bare revision id works too.\n\n" +
+			"The scan lands in the space of the revision's task (a group's task: that group, where every member " +
+			"sees it); --group starts it in another of your groups and --personal in your personal space. Uploads " +
+			"the scan config references must belong to the scan's space.\n\n" +
 			"The task and scan configs are JSON objects given inline, as @file or as - (stdin); they are " +
 			"validated against the revision's schemas and completed with their defaults. A list file for the list " +
 			"template is uploaded with 'scantor uploads create' and referenced by its id. Settings not given " +
@@ -63,7 +68,8 @@ func newScansStartCommand(app *App) *cobra.Command {
 			"--wait the command waits until the scan has settled (finished or paused) and prints it." + apiScanExitHelp,
 		Example: `  scantor scans start echo@latest
   scantor scans start origins@3 --scan-config '{"list":"latest","limit":100000}' --workers 4 --confirm
-  scantor scans start --revision power@2 --task-config @task-config.json --wait`,
+  scantor scans start --revision power@2 --task-config @task-config.json --wait
+  scantor scans start team-a/echo@latest --personal`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref := o.revision
@@ -77,6 +83,9 @@ func newScansStartCommand(app *App) *cobra.Command {
 				return UsageError(errors.New("a revision is required (for example echo@latest)"))
 			}
 			if err := o.wait.validate(); err != nil {
+				return err
+			}
+			if err := o.target.validate(); err != nil {
 				return err
 			}
 			body, err := o.body(cmd, app, ref)
@@ -121,6 +130,8 @@ func newScansStartCommand(app *App) *cobra.Command {
 	f.IntVar(&o.workers, "workers", 0, "number of runner workers")
 	f.IntVar(&o.processes, "processes", 0, "connector processes per worker")
 	f.BoolVar(&o.confirm, "confirm", false, "confirm a scan above the instance's confirmation threshold")
+	o.target.addGroup(cmd, "start the scan in this group's space (id or name; default: the space of the revision's task)")
+	o.target.addPersonal(cmd, "start the scan in your personal space (default: the space of the revision's task)")
 	apiWaitFlags(cmd, &o.wait, "the scan has settled (finished or paused)")
 	return cmd
 }
@@ -128,7 +139,7 @@ func newScansStartCommand(app *App) *cobra.Command {
 // body builds the startScan request from the flags.
 func (o *apiScanStartOptions) body(cmd *cobra.Command, app *App, ref string) (api.StartScan, error) {
 	in := newAPIInputs(app)
-	body := api.StartScan{Revision: ref, Name: o.name, Confirm: o.confirm}
+	body := api.StartScan{Revision: ref, Name: o.name, Confirm: o.confirm, Group: o.target.group, Personal: o.target.personal}
 	var err error
 	if body.TaskConfig, err = in.object("--task-config", o.taskConfig); err != nil {
 		return body, err
@@ -166,13 +177,17 @@ func newScansListCommand(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List scans",
-		Long: "List your scans, newest first. Deleted scans are omitted unless --state names deleting or " +
-			"deleted. Admins see every user's scans and may filter with --user.",
+		Long: "List scans, newest first. Deleted scans are omitted unless --state names deleting or " +
+			"deleted. The GROUP column names the group a scan belongs to (- for a personal scan). " + apiSpaceListHelp,
 		Example: `  scantor scans list --state running,paused
-  scantor scans list --task origins -o json`,
+  scantor scans list --task origins -o json
+  scantor scans list --group team-a --task team-a/origins`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := apiCheckLimit(query.Limit, 200); err != nil {
+				return err
+			}
+			if err := apiCheckSpaceSelector(query.SpaceSelector); err != nil {
 				return err
 			}
 			client, err := app.APIClient()
@@ -184,13 +199,13 @@ func newScansListCommand(app *App) *cobra.Command {
 				return err
 			}
 			err = app.Output().Print(page, func(w io.Writer) error {
-				t := Table{Headers: []string{"SCAN", "NAME", "REVISION", "STATE", "PROGRESS", "FAILED", "CREATED"}}
+				t := Table{Headers: []string{"SCAN", "NAME", "GROUP", "REVISION", "STATE", "PROGRESS", "FAILED", "CREATED"}}
 				for _, s := range page.Items {
 					name := s.Name
 					if name == "" {
 						name = "-"
 					}
-					t.Add(s.ID, name, s.Revision.Ref, apiScanState(s.State, s.StateReason), apiProgressText(s.Progress), fmt.Sprintf("%d", s.Stats.Failed+s.Stats.Lost), apiTimeValue(s.CreatedAt))
+					t.Add(s.ID, name, apiGroupName(s.SpaceFields), s.Revision.Ref, apiScanState(s.State, s.StateReason), apiProgressText(s.Progress), fmt.Sprintf("%d", s.Stats.Failed+s.Stats.Lost), apiTimeValue(s.CreatedAt))
 				}
 				return t.Write(w)
 			})
@@ -201,8 +216,8 @@ func newScansListCommand(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&query.States, "state", nil, "only scans in these states (comma-separated: creating, running, paused, completed, failed, cancelled, deleting, deleted)")
-	cmd.Flags().StringVar(&query.Task, "task", "", "only scans of this task (name or id)")
-	cmd.Flags().StringVar(&query.UserID, "user", "", "only scans of this user id (admins)")
+	cmd.Flags().StringVar(&query.Task, "task", "", "only scans of this task (name, <group>/<name> or id)")
+	apiSpaceListFlags(cmd, &query.SpaceSelector, "scans")
 	apiPageFlags(cmd, &query.PageQuery, 200)
 	return cmd
 }
@@ -350,6 +365,7 @@ func apiWriteScan(w io.Writer, s *api.Scan) error {
 	var kv apiKV
 	kv.add("scan", s.ID)
 	kv.add("name", s.Name)
+	apiAddGroupRow(&kv, s.SpaceFields)
 	kv.add("revision", s.Revision.Ref)
 	state := apiScanState(s.State, s.StateReason)
 	if s.StateReason != nil && s.StateReason.Message != "" {
@@ -988,5 +1004,40 @@ func newScansWorkerLogsCommand(app *App) *cobra.Command {
 	}
 	cmd.Flags().IntVar(&tailBytes, "tail-bytes", 0, "bytes of log to fetch (server default 65536, max 262144)")
 	cmd.Flags().DurationVar(&maxWait, "max-wait", 30*time.Second, "how long to wait for a fresh tail (≤ 30s)")
+	return cmd
+}
+
+func newScansMoveCommand(app *App) *cobra.Command {
+	var target apiTargetFlags
+	cmd := &cobra.Command{
+		Use:   "move <scan>",
+		Short: "Move a scan into a group or into your personal space",
+		Long: "Move a scan with its analyses, files, workers, exports and events into another space; only who can " +
+			"see and control it changes, a running scan keeps running. " + apiMoveHelp + " A scan that is being " +
+			"deleted, or that a script run which has not ended reads, is refused (invalidState).",
+		Example: `  scantor scans move 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --group team-a
+  scantor scans move 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --personal`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body, err := target.moveTarget()
+			if err != nil {
+				return err
+			}
+			client, err := app.APIClient()
+			if err != nil {
+				return err
+			}
+			scan, err := client.MoveScan(cmd.Context(), args[0], body)
+			if err != nil {
+				return err
+			}
+			return app.Output().Print(scan, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "scan %s is in %s\n", scan.ID, apiMoveTargetText(scan.SpaceFields))
+				return err
+			})
+		},
+	}
+	target.addGroup(cmd, "move the scan into this group (id or name)")
+	target.addPersonal(cmd, "move the scan into your personal space")
 	return cmd
 }

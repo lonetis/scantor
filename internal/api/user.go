@@ -107,12 +107,13 @@ func (c *Client) GetAccount(ctx context.Context) (*Account, error) {
 
 // ── tasks ────────────────────────────────────────────────────────────────────
 
-// ListTasksQuery holds the parameters of listTasks.
+// ListTasksQuery holds the parameters of listTasks; the space selector keeps one space (Group, UserID)
+// or the caller's own spaces (Mine).
 type ListTasksQuery struct {
 	PageQuery
+	SpaceSelector
 	Q        string
 	Language string
-	UserID   string
 }
 
 // ListTasks calls listTasks.
@@ -120,7 +121,7 @@ func (c *Client) ListTasks(ctx context.Context, query ListTasksQuery) (*Page[Tas
 	q := pageValues(query.PageQuery)
 	setIf(q, "q", query.Q)
 	setIf(q, "language", query.Language)
-	setIf(q, "userId", query.UserID)
+	query.set(q)
 	var out Page[Task]
 	return &out, c.getJSON(ctx, "/api/tasks", q, &out)
 }
@@ -160,6 +161,7 @@ func (c *Client) UploadTask(ctx context.Context, pack io.Reader, opts UploadTask
 		q.Set("force", "true")
 	}
 	setIf(q, "message", opts.Message)
+	setIf(q, "group", opts.Group)
 	if opts.Wait > 0 {
 		q.Set("wait", strconv.Itoa(opts.Wait))
 	}
@@ -336,25 +338,45 @@ func (c *Client) GetGuide(ctx context.Context, guide, language string) (string, 
 
 // ── uploads ──────────────────────────────────────────────────────────────────
 
+// CreateUploadOptions are the query parameters of createUpload. Group (id or name) is the space the upload
+// is stored and deduplicated in; empty means the caller's personal space. ContentType defaults to
+// text/plain.
+type CreateUploadOptions struct {
+	Name        string
+	ContentType string
+	Group       string
+}
+
 // CreateUpload calls createUpload with the raw list file.
-func (c *Client) CreateUpload(ctx context.Context, name, contentType string, data io.Reader) (*Upload, error) {
+func (c *Client) CreateUpload(ctx context.Context, opts CreateUploadOptions, data io.Reader) (*Upload, error) {
 	if err := c.requireUser(); err != nil {
 		return nil, err
 	}
+	contentType := opts.ContentType
 	if contentType == "" {
 		contentType = "text/plain"
 	}
 	q := url.Values{"kind": {"list"}}
-	setIf(q, "name", name)
+	setIf(q, "name", opts.Name)
+	setIf(q, "group", opts.Group)
 	var out Upload
 	_, err := c.Do(ctx, Request{Method: http.MethodPost, Path: "/api/uploads", Query: q, RawBody: data, ContentType: contentType, Timeout: 10 * time.Minute}, &out)
 	return &out, err
 }
 
+// ListUploadsQuery holds the parameters of listUploads: the uploads of one space, the caller's personal
+// space when Group is empty.
+type ListUploadsQuery struct {
+	PageQuery
+	Group string
+}
+
 // ListUploads calls listUploads.
-func (c *Client) ListUploads(ctx context.Context, page PageQuery) (*Page[Upload], error) {
+func (c *Client) ListUploads(ctx context.Context, query ListUploadsQuery) (*Page[Upload], error) {
+	q := pageValues(query.PageQuery)
+	setIf(q, "group", query.Group)
 	var out Page[Upload]
-	return &out, c.getJSON(ctx, "/api/uploads", pageValues(page), &out)
+	return &out, c.getJSON(ctx, "/api/uploads", q, &out)
 }
 
 // GetUpload calls getUpload.
@@ -375,7 +397,7 @@ func (c *Client) ListScans(ctx context.Context, query ListScansQuery) (*Page[Sca
 	q := pageValues(query.PageQuery)
 	setList(q, "state", query.States)
 	setIf(q, "task", query.Task)
-	setIf(q, "userId", query.UserID)
+	query.set(q)
 	setIf(q, "q", query.Q)
 	var out Page[ScanSummary]
 	return &out, c.getJSON(ctx, "/api/scans", q, &out)
@@ -385,6 +407,13 @@ func (c *Client) ListScans(ctx context.Context, query ListScansQuery) (*Page[Sca
 func (c *Client) StartScan(ctx context.Context, body StartScan) (*Scan, error) {
 	var out Scan
 	return &out, c.postJSON(ctx, "/api/scans", nil, body, &out, 0)
+}
+
+// GetScanRevision calls getScanRevision: the revision the scan pins, readable by everyone who can read
+// the scan.
+func (c *Client) GetScanRevision(ctx context.Context, scanID string) (*Revision, error) {
+	var out Revision
+	return &out, c.getJSON(ctx, "/api/scans/"+PathSegment(scanID)+"/revision", nil, &out)
 }
 
 // GetScan calls getScan.
@@ -541,10 +570,19 @@ func (c *Client) ExportScan(ctx context.Context, scanID string, body ExportScan,
 	return &out, c.postJSON(ctx, "/api/scans/"+PathSegment(scanID)+"/exports", nil, body, &out, wait)
 }
 
-// ListExports calls listExports; scanID is optional.
-func (c *Client) ListExports(ctx context.Context, scanID string, page PageQuery) (*Page[Export], error) {
-	q := pageValues(page)
-	setIf(q, "scanId", scanID)
+// ListExportsQuery holds the parameters of listExports; every field is optional. The space selector keeps
+// the exports of one space (Group, UserID) or of the caller's own spaces (Mine); ScanID those of one scan.
+type ListExportsQuery struct {
+	PageQuery
+	SpaceSelector
+	ScanID string
+}
+
+// ListExports calls listExports.
+func (c *Client) ListExports(ctx context.Context, query ListExportsQuery) (*Page[Export], error) {
+	q := pageValues(query.PageQuery)
+	setIf(q, "scanId", query.ScanID)
+	query.set(q)
 	var out Page[Export]
 	return &out, c.getJSON(ctx, "/api/exports", q, &out)
 }
@@ -560,12 +598,13 @@ func (c *Client) DeleteExport(ctx context.Context, exportID string) error {
 	return c.userCall(ctx, http.MethodDelete, "/api/exports/"+PathSegment(exportID), nil, nil, nil, 0)
 }
 
-// ListJobsQuery holds the parameters of listJobs.
+// ListJobsQuery holds the parameters of listJobs; the space selector keeps the jobs of one space (Group,
+// UserID) or of the caller's own spaces (Mine).
 type ListJobsQuery struct {
 	PageQuery
-	Kind   string
-	State  string
-	UserID string
+	SpaceSelector
+	Kind  string
+	State string
 }
 
 // ListJobs calls listJobs.
@@ -573,7 +612,7 @@ func (c *Client) ListJobs(ctx context.Context, query ListJobsQuery) (*Page[Job],
 	q := pageValues(query.PageQuery)
 	setIf(q, "kind", query.Kind)
 	setIf(q, "state", query.State)
-	setIf(q, "userId", query.UserID)
+	query.set(q)
 	var out Page[Job]
 	return &out, c.getJSON(ctx, "/api/jobs", q, &out)
 }

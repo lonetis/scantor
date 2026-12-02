@@ -66,12 +66,21 @@ func TestTaskFileAndGitRequests(t *testing.T) {
 	if err != nil || !pulled.Changed || pulled.Commit != "b" {
 		t.Fatalf("pull: %+v %v", pulled, err)
 	}
+	// The three-state credential: an id replaces the stored one, NoCredential (null) clears it and wins.
+	if _, err := c.PullGitTask(ctx, "echo", PullGitTask{CredentialID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PullGitTask(ctx, "echo", PullGitTask{CredentialID: "c1", NoCredential: true}); err != nil {
+		t.Fatal(err)
+	}
 
 	want := []seen{
 		{"PUT", "/api/tasks/echo/files", "", `{"files":{"a.txt":"x"}}`},
 		{"DELETE", "/api/tasks/echo/files", "path=dir%2Fb.txt&recursive=true", ""},
 		{"POST", "/api/tasks/import-git", "", `{"url":"https://example.com/r.git","select":["tasks/echo"]}`},
 		{"POST", "/api/tasks/echo/git/pull", "", `{"force":true}`},
+		{"POST", "/api/tasks/echo/git/pull", "", `{"credentialId":"c1"}`},
+		{"POST", "/api/tasks/echo/git/pull", "", `{"credentialId":null}`},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("requests = %+v", got)

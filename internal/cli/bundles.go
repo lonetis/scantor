@@ -42,7 +42,10 @@ func newRevisionsBundleCommand(app *App) *cobra.Command {
 			"ready one. The command waits until the bundle is ready (at most --timeout), then saves it under its " +
 			"file name <task>-<number>-<os>-<arch>.bundle.tar.gz in the current directory unless --file names " +
 			"another path (- writes to stdout), verifying its size and SHA-256; an existing file is only replaced " +
-			"with --force. A failed bundle exits with code 3. Privileged revisions cannot be bundled.\n\n" +
+			"with --force. A failed bundle exits with code 3. Privileged revisions cannot be bundled. Neither the " +
+			"file name nor the image name carries the group of a group's task (team-a/echo@3 gives " +
+			"echo-3-<os>-<arch>.bundle.tar.gz and localhost/scantor/echo:3), so give the bundles of same-named tasks " +
+			"different --file names.\n\n" +
 			"The recipient loads the archive once with 'docker load -i <file>' and runs it with " +
 			"'docker run --rm -v \"$PWD:/work\" localhost/scantor/<task>:<number>'; the command prints these lines on " +
 			"stderr. " + apiRevisionRefHelp,
@@ -77,7 +80,8 @@ func newRevisionsBundleCommand(app *App) *cobra.Command {
 				err = apiWithHint(err, api.CodeRevisionNotReady, "wait for the build with 'scantor revisions get "+args[0]+" --wait'")
 				return apiRevisionRefHint(args[0], err)
 			}
-			// The default file name is the server's: <task>-<number>-<os>-<arch>.bundle.tar.gz.
+			// The default file name is the server's, <task>-<number>-<os>-<arch>.bundle.tar.gz without the group,
+			// which the fallback name reproduces before the download exists.
 			if !noDownload && target.path == "" {
 				if err := (apiOutputTarget{path: apiBundleFallbackName(bundle), force: target.force}).check(); err != nil {
 					return err
@@ -106,7 +110,7 @@ func newRevisionsBundleCommand(app *App) *cobra.Command {
 				return PlatformError(fmt.Errorf("bundle %s is ready but has no download URL", bundle.Revision.Ref))
 			}
 			if target.path == "" {
-				target.path = apiSafeFileName(bundle.Download.FileName, apiBundleFallbackName(bundle))
+				target.path = apiBundleFileName(bundle)
 			}
 			if !out.JSON() && !target.stdout() {
 				out.Infof("downloading %s (%s)…", bundle.Download.FileName, HumanBytes(apiDerefInt64(bundle.Bytes)))
@@ -166,10 +170,26 @@ func apiBundleFailed(b *api.Bundle) error {
 	return PlatformError(errors.New(msg))
 }
 
-// apiBundleFallbackName is the local file name when the server-provided one is unusable.
+// apiBundleFallbackName is the local file name before the server's is known, or when it is unusable: the
+// server's <task>-<number>-<os>-<arch>.bundle.tar.gz. Like the server's, it never carries the group of a
+// group's revision (team-a/echo@3 gives echo-3-…), so the bundles of same-named tasks of two groups share
+// a file name and need --file to be kept apart.
 func apiBundleFallbackName(b *api.Bundle) string {
-	name := fmt.Sprintf("%s-%s-%s.bundle.tar.gz", strings.ReplaceAll(b.Revision.Ref, "@", "-"), b.Platform.OS, b.Platform.Arch)
+	ref := b.Revision.Ref
+	ref = ref[strings.LastIndex(ref, "/")+1:]
+	ref = strings.NewReplacer("@", "-", "\\", "-").Replace(ref)
+	name := fmt.Sprintf("%s-%s-%s.bundle.tar.gz", ref, b.Platform.OS, b.Platform.Arch)
 	return apiSafeFileName(name, "scantor.bundle.tar.gz")
+}
+
+// apiBundleFileName is the local file name of a downloaded bundle: the server's file name with any path
+// separator replaced (never only its last segment), or the fallback name.
+func apiBundleFileName(b *api.Bundle) string {
+	if b.Download == nil {
+		return apiBundleFallbackName(b)
+	}
+	name := strings.NewReplacer("/", "-", "\\", "-").Replace(b.Download.FileName)
+	return apiSafeFileName(name, apiBundleFallbackName(b))
 }
 
 // apiPrintBundleCommands prints the recipient's commands on stderr (human output only), so stdout stays

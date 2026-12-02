@@ -22,7 +22,7 @@ func scriptRunPath(scriptRunID string) string { return "/api/script-runs/" + Pat
 func (c *Client) ListScripts(ctx context.Context, query ListScriptsQuery) (*Page[Script], error) {
 	q := pageValues(query.PageQuery)
 	setIf(q, "q", query.Q)
-	setIf(q, "userId", query.UserID)
+	query.set(q)
 	var out Page[Script]
 	return &out, c.getJSON(ctx, "/api/scripts", q, &out)
 }
@@ -43,6 +43,7 @@ func (c *Client) UploadScript(ctx context.Context, pack io.Reader, opts UploadSc
 	if opts.Force {
 		q.Set("force", "true")
 	}
+	setIf(q, "group", opts.Group)
 	var out UploadScriptResult
 	_, err := c.Do(ctx, Request{
 		Method: http.MethodPost, Path: "/api/scripts/upload", Query: q,

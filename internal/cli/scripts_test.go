@@ -277,13 +277,13 @@ func TestEditorFolder(t *testing.T) {
 		{t.TempDir(), "", "", false, false},
 	}
 	for _, tt := range tests {
-		folder, in, err := editorFolder(ws, tt.dir)
+		folder, in, err := editorFolder(editorRoots{workspace: ws}, tt.dir)
 		if folder.kind != tt.kind || folder.name != tt.name || in != tt.in || (err != nil) != tt.err {
 			t.Errorf("editorFolder(%s) = %+v, %v, %v", tt.dir, folder, in, err)
 		}
 	}
 	// Commands that work on tasks refuse script folders.
-	if _, _, err := editorTask(ws, filepath.Join(ws, ".scripts", "csp")); err == nil || ExitCode(err) != ExitValidation {
+	if _, _, err := editorTask(editorRoots{workspace: ws}, filepath.Join(ws, ".scripts", "csp")); err == nil || ExitCode(err) != ExitValidation {
 		t.Fatalf("editorTask on a script folder: %v", err)
 	}
 }
@@ -351,7 +351,8 @@ func TestScriptsRunByName(t *testing.T) {
 func TestScriptsRunPushesTheFolder(t *testing.T) {
 	f := newAPIFake(t)
 	f.reply("POST", "/api/scripts/upload", 201, map[string]any{"script": scriptsScriptFixture("csp-report"), "created": true})
-	f.reply("POST", "/api/scripts/csp-report/runs", 201, scriptsRunFixture("queued", nil))
+	// By the id of the uploaded script: its bare name would mean the personal space.
+	f.reply("POST", "/api/scripts/"+scriptsTestID+"/runs", 201, scriptsRunFixture("queued", nil))
 	dir := writeScriptsFolder(t, nil)
 	code, _, errOut := f.exec("scripts", "run", dir, "--scan", apiScanID)
 	if code != 0 || len(f.calls("POST", "/api/scripts/upload")) != 1 || !strings.Contains(errOut, "created script csp-report") {

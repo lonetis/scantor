@@ -84,11 +84,14 @@ type ScriptRunSummary struct {
 	Progress *ScriptRunProgress `json:"progress"`
 }
 
-// Script is the API representation of a script (docs/api.md §2).
+// Script is the API representation of a script (docs/api.md §2). UserID is the creator; Ref (the same as
+// Qualify(Name)) is the name that addresses it: <group>/<name> for a group's script, else the name.
 type Script struct {
-	ID          string            `json:"id"`
-	UserID      string            `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	Name        string            `json:"name"`
+	Ref         string            `json:"ref"`
 	Language    string            `json:"language"`
 	Description *string           `json:"description"`
 	Source      ScriptSource      `json:"source"`
@@ -105,19 +108,23 @@ type Script struct {
 // ListScriptsQuery holds the parameters of listScripts.
 type ListScriptsQuery struct {
 	PageQuery
-	Q      string
-	UserID string
+	SpaceSelector
+	Q string
 }
 
-// CreateScript is the body of createScript.
+// CreateScript is the body of createScript. Group (id or name) creates the script in that group space;
+// empty means the caller's personal space.
 type CreateScript struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	Group       string `json:"group,omitempty"`
 }
 
-// UploadScriptOptions are the query parameters of uploadScript.
+// UploadScriptOptions are the query parameters of uploadScript. Group (id or name) is the space the
+// manifest name is looked up and created in; empty means the caller's personal space.
 type UploadScriptOptions struct {
 	Force bool
+	Group string
 }
 
 // UploadScriptResult is the response of uploadScript.
@@ -229,12 +236,16 @@ type ScriptRunLogState struct {
 	DroppedLines int64 `json:"droppedLines"`
 }
 
-// ScriptRun is the API representation of a script run (docs/api.md §2).
+// ScriptRun is the API representation of a script run (docs/api.md §2). UserID is the user who started
+// it; the space is the script's, and ScriptRef the qualified name of the script (<group>/<name> for a
+// group's script).
 type ScriptRun struct {
-	ID            string                  `json:"id"`
-	UserID        string                  `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	ScriptID      string                  `json:"scriptId"`
 	ScriptName    string                  `json:"scriptName"`
+	ScriptRef     string                  `json:"scriptRef"`
 	Scans         []ScriptRunScan         `json:"scans"`
 	State         string                  `json:"state"`
 	Input         ScriptRunInput          `json:"input"`
@@ -342,11 +353,14 @@ func (s *RestartScriptRunSettings) UnmarshalJSON(data []byte) error {
 }
 
 // RestartScriptRun is the body of restartScriptRun: a new run of the script's current folder with the
-// original run's scans, config, secrets and settings; Config and Settings override them. Resume (only
-// for a finished original) hands the original's checkpoint and outputs to the new run.
+// original run's scans, config, secrets and settings; Config, Secrets and Settings override them. The
+// original's secrets are reused only when the user who started it restarts it; anyone else (another member
+// of a group) passes every secret again. Resume (only for a finished original) hands the original's
+// checkpoint and outputs to the new run.
 type RestartScriptRun struct {
 	Resume   bool                      `json:"resume,omitempty"`
 	Config   json.RawMessage           `json:"config,omitempty"`
+	Secrets  map[string]string         `json:"secrets,omitempty"`
 	Settings *RestartScriptRunSettings `json:"settings,omitempty"`
 	Confirm  bool                      `json:"confirm,omitempty"`
 }

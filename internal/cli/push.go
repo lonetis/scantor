@@ -33,24 +33,31 @@ func newPushCommand(app *App) *cobra.Command {
 	var noPublish, force bool
 	var message string
 	var wait apiWaitOptions
+	var target apiTargetFlags
 	cmd := &cobra.Command{
 		Use:   "push [dir]",
 		Short: "Upload a task or script folder (and publish a task revision)",
 		Long: "Pack the task folder locally and upload it (docs/tasks.md §13); the instance applies its own file " +
 			"count and size limits to the upload. The manifest name selects or creates " +
-			"the task, the upload replaces its platform workspace, and a revision is published and built on the " +
+			"the task in your personal space, or with --group in that group's space (a group id or name), the " +
+			"upload replaces its platform workspace, and a revision is published and built on the " +
 			"server unless --no-publish is given. The upload fails with workspaceDirty when the platform " +
 			"workspace has changes that were never published or synced (for example editor edits); --force " +
 			"replaces them.\n\n" +
-			"Inside the editor (SCANTOR_WORKSPACE set and the folder inside it) the folder already is the " +
-			"workspace, so push only publishes a revision. With --wait the command waits for the build " +
-			"and exits 2 when the revision failed on its content, 3 on a platform failure.\n\n" +
+			"Inside the editor (SCANTOR_WORKSPACE set and the folder inside it, or SCANTOR_GROUP_WORKSPACES set " +
+			"and the folder inside <group>/<task> of a group workspace) the folder already is the workspace, so " +
+			"push only publishes a revision of that task (<group>/<task> for a group's); there the folder decides " +
+			"the space, so --group may only name the folder's own group. With --wait the command waits for the " +
+			"build and exits 2 when the revision failed on its content, 3 on a platform failure.\n\n" +
 			"A folder with a scantor-script.yaml is a script folder: push uploads it like 'scantor scripts push' " +
-			"(only --force applies). A folder with both scantor.yaml and scantor-script.yaml is refused.",
-		Example: "  scantor push\n  scantor push ./echo -m \"add greeting option\" --wait\n  scantor push --no-publish",
+			"(only --force and --group apply). A folder with both scantor.yaml and scantor-script.yaml is refused.",
+		Example: "  scantor push\n  scantor push ./echo -m \"add greeting option\" --wait\n  scantor push --no-publish\n  scantor push ./echo --group team-a",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := wait.validate(); err != nil {
+				return err
+			}
+			if err := target.validate(); err != nil {
 				return err
 			}
 			if noPublish && wait.wait {
@@ -64,17 +71,20 @@ func newPushCommand(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			folder, inEditor, err := pushFolderKind(cfg.Workspace, dir)
+			folder, inEditor, err := pushFolderKind(editorRootsOf(cfg), dir)
 			if err != nil {
+				return err
+			}
+			if err := editorCheckGroup(cmd.Context(), app, folder, inEditor, target.group); err != nil {
 				return err
 			}
 			if folder.kind == editorKindScript {
 				if noPublish || message != "" || wait.wait {
 					return UsageError(fmt.Errorf("%s is a script folder: scripts have no revisions, so --no-publish, --message and --wait do not apply", dir))
 				}
-				return scriptsPush(cmd.Context(), app, dir, folder.name, inEditor, force)
+				return scriptsPush(cmd.Context(), app, dir, folder.ref(), inEditor, force, target.group)
 			}
-			task := folder.name
+			task := folder.ref()
 			client, err := app.APIClient()
 			if err != nil {
 				return err
@@ -93,7 +103,7 @@ func newPushCommand(app *App) *cobra.Command {
 				}
 				res.Revision = rev
 			} else {
-				up, summary, err := uploadFolder(ctx, app, client, dir, api.UploadTaskOptions{NoPublish: noPublish, Force: force, Message: message})
+				up, summary, err := uploadFolder(ctx, app, client, dir, api.UploadTaskOptions{NoPublish: noPublish, Force: force, Message: message, Group: target.group})
 				if err != nil {
 					return err
 				}
@@ -103,7 +113,8 @@ func newPushCommand(app *App) *cobra.Command {
 				if !out.JSON() {
 					out.Infof("revision %s is %s; waiting for the build…", res.Revision.Ref, res.Revision.State)
 				}
-				rev, err := apiWaitRevision(ctx, client, res.Revision.TaskName, res.Revision.ID, wait.timeout)
+				// By ids: a group's task never resolves by its bare name, which means the personal space.
+				rev, err := apiWaitRevisionOf(ctx, client, res.Revision, wait.timeout)
 				if err != nil {
 					return err
 				}
@@ -122,6 +133,7 @@ func newPushCommand(app *App) *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "replace a platform workspace with unpublished changes")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "revision message")
 	apiWaitFlags(cmd, &wait, "the revision is built (ready or failed)")
+	target.addGroup(cmd, "upload into this group's space (id or name) instead of your personal space")
 	return cmd
 }
 
@@ -132,7 +144,7 @@ func pushWrite(w io.Writer, res pushResult, waited bool) error {
 		if res.Created {
 			verb = "Created task"
 		}
-		if _, err := fmt.Fprintf(w, "%s %s\n", verb, res.Task.Name); err != nil {
+		if _, err := fmt.Fprintf(w, "%s %s\n", verb, res.Task.Qualify(res.Task.Name)); err != nil {
 			return err
 		}
 	}
@@ -152,7 +164,7 @@ func pushWrite(w io.Writer, res pushResult, waited bool) error {
 			res.Revision.Ref, res.Revision.State, res.Revision.Ref)
 		return err
 	case res.Task != nil:
-		_, err := fmt.Fprintf(w, "Not published (--no-publish); publish with 'scantor revisions publish %s'\n", res.Task.Name)
+		_, err := fmt.Fprintf(w, "Not published (--no-publish); publish with 'scantor revisions publish %s'\n", res.Task.Qualify(res.Task.Name))
 		return err
 	}
 	return nil
@@ -168,62 +180,169 @@ const (
 // editorScriptsDir is the folder below the workspace root that holds the script folders (docs/scripts.md).
 const editorScriptsDir = workspace.ScriptsDir
 
-// editorFolderRef is a task or script folder of the editor workspace.
-type editorFolderRef struct {
-	kind string
-	name string
+// editorRoots are the folders of the browser editor: the personal workspace (SCANTOR_WORKSPACE) and the
+// folder of the group workspaces (SCANTOR_GROUP_WORKSPACES), which holds one workspace per group of the
+// user, named by the group (docs/editor.md §5).
+type editorRoots struct {
+	workspace string
+	groups    string
 }
 
-// editorFolder reports whether dir lies inside the editor workspace (SCANTOR_WORKSPACE) and returns the
-// folder it belongs to: the first path segment below the workspace root names a task, and
-// `.scripts/<name>` a script (docs/editor.md §5).
-func editorFolder(workspace, dir string) (folder editorFolderRef, inEditor bool, err error) {
-	if workspace == "" {
+// editorRootsOf returns the editor folders of the CLI configuration; both are empty outside the editor.
+func editorRootsOf(cfg Config) editorRoots {
+	return editorRoots{workspace: cfg.Workspace, groups: cfg.GroupWorkspaces}
+}
+
+// editorFolderRef is a task or script folder of the editor: of the personal workspace (group empty) or of
+// a group's workspace.
+type editorFolderRef struct {
+	kind  string
+	name  string
+	group string
+}
+
+// ref returns the name that addresses the folder's task or script: <group>/<name> for a group's folder.
+func (f editorFolderRef) ref() string { return api.QualifiedName(f.group, f.name) }
+
+// editorFolder reports whether dir lies inside an editor workspace and returns the folder it belongs to.
+// In the personal workspace (SCANTOR_WORKSPACE) the first path segment names a task and `.scripts/<name>`
+// a script; below the group workspaces (SCANTOR_GROUP_WORKSPACES) the first segment names the group and
+// the rest follows the same rule, so `<group>/<task>` and `<group>/.scripts/<name>` address the group's
+// task and script as <group>/<name> (docs/editor.md §5). Workspace roots are usage errors.
+func editorFolder(roots editorRoots, dir string) (folder editorFolderRef, inEditor bool, err error) {
+	folder, inEditor, err = editorGroupFolder(roots.groups, dir)
+	if err != nil || inEditor {
+		return folder, inEditor, err
+	}
+	if roots.workspace == "" {
 		return editorFolderRef{}, false, nil
 	}
-	root, err := canonicalPath(workspace)
+	root, err := canonicalPath(roots.workspace)
 	if err != nil {
 		return editorFolderRef{}, false, ValidationError(fmt.Errorf("SCANTOR_WORKSPACE: %w", err))
 	}
-	target, err := canonicalPath(dir)
-	if err != nil {
-		return editorFolderRef{}, false, ValidationError(err)
-	}
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return editorFolderRef{}, false, nil
+	rel, inside, err := editorRelative(root, dir)
+	if err != nil || !inside {
+		return editorFolderRef{}, false, err
 	}
 	if rel == "." {
 		return editorFolderRef{}, false, UsageError(fmt.Errorf("%s is the workspace root; run the command inside a task or script folder", dir))
 	}
-	segments := strings.SplitN(filepath.ToSlash(rel), "/", 3)
+	return editorFolderBelow(rel, dir, "")
+}
+
+// editorGroupFolder is editorFolder below the group workspaces. A folder of group workspaces that does
+// not exist (a user without groups) holds nothing.
+func editorGroupFolder(groupsRoot, dir string) (editorFolderRef, bool, error) {
+	if groupsRoot == "" {
+		return editorFolderRef{}, false, nil
+	}
+	root, err := canonicalPath(groupsRoot)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return editorFolderRef{}, false, nil
+	case err != nil:
+		return editorFolderRef{}, false, ValidationError(fmt.Errorf("SCANTOR_GROUP_WORKSPACES: %w", err))
+	}
+	rel, inside, err := editorRelative(root, dir)
+	if err != nil || !inside {
+		return editorFolderRef{}, false, err
+	}
+	if rel == "." {
+		return editorFolderRef{}, false, UsageError(fmt.Errorf("%s is the folder of the group workspaces; run the command inside a task or script folder of a group", dir))
+	}
+	group, rest, found := strings.Cut(rel, "/")
+	if !apiNamePattern.MatchString(group) {
+		return editorFolderRef{}, false, UsageError(fmt.Errorf("%s is not inside the workspace of a group", dir))
+	}
+	if !found {
+		return editorFolderRef{}, false, UsageError(fmt.Errorf("%s is the workspace of group %s; run the command inside one of its task or script folders", dir, group))
+	}
+	return editorFolderBelow(rest, dir, group)
+}
+
+// editorRelative returns the slash-separated path of dir relative to root (".") and whether dir lies
+// inside root.
+func editorRelative(root, dir string) (string, bool, error) {
+	target, err := canonicalPath(dir)
+	if err != nil {
+		return "", false, ValidationError(err)
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false, nil
+	}
+	return filepath.ToSlash(rel), true, nil
+}
+
+// editorFolderBelow names the task or script folder of rel, a path below a workspace root (personal, or
+// the workspace of group).
+func editorFolderBelow(rel, dir, group string) (editorFolderRef, bool, error) {
+	segments := strings.SplitN(rel, "/", 3)
 	if segments[0] != editorScriptsDir {
-		return editorFolderRef{kind: editorKindTask, name: segments[0]}, true, nil
+		return editorFolderRef{kind: editorKindTask, name: segments[0], group: group}, true, nil
 	}
 	if len(segments) == 1 {
 		return editorFolderRef{}, false, UsageError(fmt.Errorf("%s is the folder of all scripts; run the command inside a script folder", dir))
 	}
-	return editorFolderRef{kind: editorKindScript, name: segments[1]}, true, nil
+	return editorFolderRef{kind: editorKindScript, name: segments[1], group: group}, true, nil
 }
 
 // editorTask is editorFolder for the commands that work on task folders only: a script folder is a usage
-// error.
-func editorTask(workspace, dir string) (task string, inEditor bool, err error) {
-	folder, inEditor, err := editorFolder(workspace, dir)
+// error. The task is returned as the name that addresses it (<group>/<task> for a group's task).
+func editorTask(roots editorRoots, dir string) (task string, inEditor bool, err error) {
+	folder, inEditor, err := editorFolder(roots, dir)
 	if err != nil || !inEditor {
 		return "", inEditor, err
 	}
 	if folder.kind != editorKindTask {
-		return "", false, UsageError(fmt.Errorf("%s belongs to script %s, not to a task; scripts run with 'scantor scripts run'", dir, folder.name))
+		return "", false, UsageError(fmt.Errorf("%s belongs to script %s, not to a task; scripts run with 'scantor scripts run'", dir, folder.ref()))
 	}
-	return folder.name, true, nil
+	return folder.ref(), true, nil
+}
+
+// editorCheckGroup refuses --group inside the editor unless it names the folder's own group, by name or
+// by id: there the folder decides the space. The folder path holds the group's name, so a group id is
+// looked up (getGroup) only when it may name the folder's group.
+func editorCheckGroup(ctx context.Context, app *App, folder editorFolderRef, inEditor bool, group string) error {
+	if !inEditor || group == "" || group == folder.group {
+		return nil
+	}
+	where := "your personal workspace"
+	if folder.group != "" {
+		where = "the workspace of group " + folder.group
+		if apiIsUUID(group) {
+			same, err := editorGroupHasName(ctx, app, group, folder.group)
+			if err != nil || same {
+				return err
+			}
+		}
+	}
+	return UsageError(fmt.Errorf("inside the editor the folder decides the space and this one lies in %s; drop --group", where))
+}
+
+// editorGroupHasName reports whether the group with this id is named name; a group the caller cannot see
+// (404) is not.
+func editorGroupHasName(ctx context.Context, app *App, id, name string) (bool, error) {
+	client, err := app.APIClient()
+	if err != nil {
+		return false, err
+	}
+	g, err := client.GetGroup(ctx, id)
+	if apiErr, ok := api.AsError(err); ok && apiErr.Code == api.CodeNotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, interruptedOr(ctx, err)
+	}
+	return g.Name == name, nil
 }
 
 // pushFolderKind decides what `scantor push` uploads: inside the editor the workspace path names the folder;
 // outside, the manifest in dir does (a script folder holds scantor-script.yaml, and a folder with both
 // manifests is refused). The name is empty for a folder outside the editor (the manifest names it).
-func pushFolderKind(workspace, dir string) (editorFolderRef, bool, error) {
-	folder, inEditor, err := editorFolder(workspace, dir)
+func pushFolderKind(roots editorRoots, dir string) (editorFolderRef, bool, error) {
+	folder, inEditor, err := editorFolder(roots, dir)
 	if err != nil || inEditor {
 		return folder, inEditor, err
 	}

@@ -284,7 +284,8 @@ func TestAPICommandsDocumented(t *testing.T) {
 				continue
 			}
 			switch strings.Fields(c.CommandPath())[1] {
-			case "tasks", "revisions", "scans", "analyses", "export", "exports", "files", "uploads", "nodes", "jobs", "whoami", "instance":
+			case "tasks", "revisions", "scans", "analyses", "export", "exports", "files", "uploads", "nodes", "jobs", "whoami", "instance",
+				"groups", "credentials", "scripts":
 				if c.Short == "" || (!c.HasSubCommands() && c.Long == "") {
 					t.Errorf("%s lacks a description", c.CommandPath())
 				}

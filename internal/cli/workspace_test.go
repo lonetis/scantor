@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -218,6 +219,67 @@ func TestWorkspaceHelperVolumes(t *testing.T) {
 		t.Fatalf("purge %+v", purgeRes)
 	}
 	helperFails(t, 1, workspace.CodeInvalidArgument, nil, "init", "--user", "../x", "--volumes", volumes)
+
+	// --group touches only the workspaces volume: groups/<id>.
+	const group = "7a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f12"
+	onlyWorkspaces := t.TempDir()
+	if err := os.Mkdir(filepath.Join(onlyWorkspaces, "workspaces"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helperOK(t, &initRes, nil, "init", "--group", group, "--volumes", onlyWorkspaces, "--uid", uid, "--gid", gid)
+	if want := "workspaces/groups/" + group; len(initRes.Created) != 1 || initRes.Created[0] != want {
+		t.Fatalf("init --group %+v, want %s", initRes, want)
+	}
+	if _, err := os.Stat(filepath.Join(onlyWorkspaces, "workspaces", "groups", group, workspace.StagingDir)); err != nil {
+		t.Fatal(err)
+	}
+	helperOK(t, &purgeRes, nil, "purge", "--group", group, "--volumes", onlyWorkspaces)
+	if len(purgeRes.Removed) != 1 {
+		t.Fatalf("purge --group %+v", purgeRes)
+	}
+	// Exactly one of --user and --group.
+	for _, op := range []string{"init", "purge"} {
+		helperFails(t, 1, workspace.CodeInvalidArgument, nil, op, "--volumes", volumes)
+		helperFails(t, 1, workspace.CodeInvalidArgument, nil, op, "--user", user, "--group", group, "--volumes", volumes)
+		helperFails(t, 1, workspace.CodeInvalidArgument, nil, op, "--group", "../x", "--volumes", onlyWorkspaces)
+	}
+}
+
+func TestWorkspaceHelperMove(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("move runs in Linux helper containers only")
+	}
+	volumes := t.TempDir()
+	const user = "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11"
+	const group = "7a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f12"
+	userDir := filepath.Join(volumes, "workspaces", user)
+	if err := os.MkdirAll(filepath.Join(userDir, "echo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "echo", "scantor.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid := itoa(os.Getuid()), itoa(os.Getgid())
+	helperOK(t, nil, nil, "init", "--group", group, "--volumes", volumes, "--uid", uid, "--gid", gid)
+
+	args := []string{"move", "--from", "user:" + user, "--to", "group:" + group, "--task", "echo", "--max-workspace-bytes", "1MiB", "--volumes", volumes}
+	var res workspace.MoveResult
+	helperOK(t, &res, nil, args...)
+	if !res.Moved {
+		t.Fatalf("move %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(volumes, "workspaces", "groups", group, "echo", "scantor.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	helperOK(t, &res, nil, args...)
+	if res.Moved {
+		t.Fatalf("second move %+v", res)
+	}
+	helperFails(t, 1, workspace.CodeNotFound, nil, "move", "--from", "user:"+user, "--to", "group:"+group, "--script", "echo", "--volumes", volumes)
+	helperFails(t, 1, workspace.CodeInvalidArgument, nil, "move", "--to", "group:"+group, "--task", "echo", "--volumes", volumes)
+	helperFails(t, 1, workspace.CodeInvalidArgument, nil, "move", "--from", user, "--to", "group:"+group, "--task", "echo", "--volumes", volumes)
+	helperFails(t, 1, workspace.CodeInvalidArgument, nil, "move", "--from", "user:"+user, "--to", "group:"+group, "--volumes", volumes)
+	helperFails(t, 1, workspace.CodeInvalidArgument, nil, "move", "--from", "group:"+group, "--to", "group:"+group, "--task", "echo", "--volumes", volumes)
 }
 
 // tgzOf returns a tar.gz with the regular files of files.

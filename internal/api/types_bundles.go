@@ -11,7 +11,8 @@ const (
 // Bundle is the API representation of a revision's bundle (docs/api.md §2): a gzip Docker image archive
 // of the revision that runs with only Docker.
 type Bundle struct {
-	ID             string         `json:"id"`
+	ID string `json:"id"`
+	SpaceFields
 	Revision       BundleRevision `json:"revision"`
 	State          string         `json:"state"`
 	Image          string         `json:"image"`

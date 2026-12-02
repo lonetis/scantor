@@ -3,6 +3,9 @@
   "Task": {
     "id": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "name": "echo",
     "language": "python",
     "description": "Echo a greeting",
@@ -40,6 +43,9 @@
   "Revision": {
     "id": "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "taskId": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
     "taskName": "echo",
     "number": 3,
@@ -161,6 +167,9 @@
   "TestRun": {
     "id": "3a4b5c6d-7e8f-4a0b-9c1d-2e3f4a5b6c7d",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "taskId": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
     "taskName": "echo",
     "state": "completed",
@@ -214,6 +223,9 @@
   "Scan": {
     "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "name": "tranco top 100k",
     "task": {
       "id": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
@@ -1053,7 +1065,11 @@
   "Script": {
     "id": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "name": "csp-report",
+    "ref": "csp-report",
     "language": "python",
     "description": "Count the sites that send a Content-Security-Policy header",
     "source": {
@@ -1146,7 +1162,11 @@
     "script": {
       "id": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
       "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "groupId": null,
+      "group": null,
+      "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
       "name": "csp-report",
+      "ref": "csp-report",
       "language": "python",
       "description": "Count the sites that send a Content-Security-Policy header",
       "source": {
@@ -1177,8 +1197,12 @@
   "ScriptRun": {
     "id": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "scriptId": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
     "scriptName": "csp-report",
+    "scriptRef": "csp-report",
     "scans": [
       {
         "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
@@ -1276,8 +1300,12 @@
   "ScriptRunFailed": {
     "id": "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "scriptId": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
     "scriptName": "csp-report",
+    "scriptRef": "csp-report",
     "scans": [
       {
         "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
@@ -1368,8 +1396,12 @@
   "ScriptRunQueued": {
     "id": "7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "scriptId": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
     "scriptName": "csp-report",
+    "scriptRef": "csp-report",
     "scans": [
       {
         "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
@@ -1499,6 +1531,9 @@
   },
   "Bundle": {
     "id": "5d0c7a4e-2b1f-4c3d-9e8a-7f6b5c4d3e2f",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "revision": {
       "id": "c2a9e4b1-7d3f-4e5a-9b8c-1d2e3f4a5b6c",
       "number": 3,

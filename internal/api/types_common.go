@@ -258,9 +258,12 @@ type CodeMessage struct {
 	Message string `json:"message"`
 }
 
-// Job is the API representation of a job (docs/api.md §4.16).
+// Job is the API representation of a job (docs/api.md §4.16); it lives in the space of its subject
+// (system jobs: no space). UserID is the user whose request created it (nil for a system job).
 type Job struct {
-	ID         string       `json:"id"`
+	ID     string  `json:"id"`
+	UserID *string `json:"userId"`
+	SpaceFields
 	Kind       string       `json:"kind"`
 	Subject    JobSubject   `json:"subject"`
 	State      string       `json:"state"`

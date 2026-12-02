@@ -53,7 +53,7 @@ func TestScriptRequests(t *testing.T) {
 	limit, timeout := int64(100), int64(60000)
 	cpus := 2.0
 
-	if _, err := c.ListScripts(ctx, ListScriptsQuery{PageQuery: PageQuery{Limit: 5, Cursor: "c"}, Q: "csp", UserID: "u1"}); err != nil {
+	if _, err := c.ListScripts(ctx, ListScriptsQuery{PageQuery: PageQuery{Limit: 5, Cursor: "c"}, Q: "csp", SpaceSelector: SpaceSelector{UserID: "u1"}}); err != nil {
 		t.Fatal(err)
 	}
 	script, err := c.CreateScript(ctx, CreateScript{Name: "csp", Description: "CSP report"})

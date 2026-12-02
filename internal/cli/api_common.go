@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -81,14 +82,15 @@ func apiShortID(id string) string {
 }
 
 // apiSplitRevisionRef splits "<task>@<revision>" into task and revision; "<task>" alone means
-// "<task>@latest" (docs/api.md §1.4).
+// "<task>@latest" (docs/api.md §1.4). The task may be a group's, "<group>/<task>@<revision>"; group and
+// task names never contain "@".
 func apiSplitRevisionRef(ref string) (task, revision string, err error) {
 	task, revision, found := strings.Cut(ref, "@")
 	if !found {
 		revision = "latest"
 	}
 	if task == "" || revision == "" || strings.Contains(revision, "@") {
-		return "", "", UsageError(fmt.Errorf("invalid revision reference %q: use <task>@<number>, <task>@latest, <task>@<revisionId> or <task>", ref))
+		return "", "", UsageError(fmt.Errorf("invalid revision reference %q: use <task>@<number>, <task>@latest, <task>@<revisionId> or <task>, with <group>/<task> for a task of a group", ref))
 	}
 	return task, revision, nil
 }
@@ -170,6 +172,119 @@ func apiYesNo(b bool) string {
 	}
 	return "no"
 }
+
+// ── spaces ───────────────────────────────────────────────────────────────────
+
+// Every task, script, scan, upload and credential lives in a space: the personal space of one user or the
+// space of a group (docs/api.md §1.4). A group's task or script is addressed by its qualified name
+// <group>/<name>; a bare name always means the caller's personal space.
+
+// apiNamePattern is the rule of task, script and group names (lowercase slugs of 1–64 characters).
+var apiNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+
+// apiIsQualifiedRef reports whether s has the form of a qualified name <group>/<name>.
+func apiIsQualifiedRef(s string) bool {
+	group, name, found := strings.Cut(s, api.QualifiedNameSeparator)
+	return found && apiNamePattern.MatchString(group) && apiNamePattern.MatchString(name)
+}
+
+// apiCheckGroupRef validates a group given by id or name before it reaches a request.
+func apiCheckGroupRef(flag, value string) error {
+	if apiIsUUID(value) || apiNamePattern.MatchString(value) {
+		return nil
+	}
+	return UsageError(fmt.Errorf("%s %q is not a group id or name", flag, apiTruncate(value, 80)))
+}
+
+// apiGroupName renders the group column of tables and detail views: the group name, or "-" for a
+// resource of a personal space.
+func apiGroupName(s api.SpaceFields) string {
+	if name := s.GroupName(); name != "" {
+		return name
+	}
+	return "-"
+}
+
+// apiAddGroupRow adds a "group" row to a detail view of a resource in a group space.
+func apiAddGroupRow(kv *apiKV, s api.SpaceFields) {
+	if s.Group != nil {
+		kv.add("group", fmt.Sprintf("%s (%s)", s.Group.Name, s.Group.ID))
+	}
+}
+
+// apiTargetFlags are --group and --personal of the commands that create or move a resource.
+type apiTargetFlags struct {
+	group    string
+	personal bool
+}
+
+// addGroup adds --group; what describes the effect in the help text.
+func (t *apiTargetFlags) addGroup(cmd *cobra.Command, what string) {
+	cmd.Flags().StringVar(&t.group, "group", "", what)
+}
+
+// addPersonal adds --personal, which excludes --group.
+func (t *apiTargetFlags) addPersonal(cmd *cobra.Command, what string) {
+	cmd.Flags().BoolVar(&t.personal, "personal", false, what)
+	cmd.MarkFlagsMutuallyExclusive("group", "personal")
+}
+
+// validate checks the --group value.
+func (t apiTargetFlags) validate() error {
+	if t.group == "" {
+		return nil
+	}
+	return apiCheckGroupRef("--group", t.group)
+}
+
+// moveTarget returns the target of a move command: exactly one of --group and --personal is required.
+func (t apiTargetFlags) moveTarget() (api.MoveTarget, error) {
+	if t.group == "" && !t.personal {
+		return api.MoveTarget{}, UsageError(errors.New("give the target: --group <group> or --personal"))
+	}
+	if err := t.validate(); err != nil {
+		return api.MoveTarget{}, err
+	}
+	return api.MoveTarget{Group: t.group}, nil
+}
+
+// apiMoveTargetText names the target of a move in messages.
+func apiMoveTargetText(s api.SpaceFields) string {
+	if s.Group != nil {
+		return "group " + s.Group.Name
+	}
+	return "your personal space"
+}
+
+// apiMoveHelp is the common part of the help of the move commands.
+const apiMoveHelp = "--group moves it into one of your groups (an id or a name; admins: any group) and --personal into " +
+	"your own personal space. Moving changes who can see and use it: the members of the target group, or only " +
+	"you, and nobody of the old space any more. A resource that already is in the target space is left as it " +
+	"is. A target you cannot create in is notFound (exit 2)."
+
+// apiSpaceListFlags adds the space filters --group, --user and --mine to a list command; at most one of
+// them applies. what names the listed resources in the help text.
+func apiSpaceListFlags(cmd *cobra.Command, sel *api.SpaceSelector, what string) {
+	f := cmd.Flags()
+	f.StringVar(&sel.Group, "group", "", "only "+what+" of this group (id or name)")
+	f.StringVar(&sel.UserID, "user", "", "only "+what+" of this user's personal space (a user id; others than admins only their own)")
+	f.BoolVar(&sel.Mine, "mine", false, "only "+what+" of your personal space and your groups (for admins, who otherwise see every space)")
+	cmd.MarkFlagsMutuallyExclusive("group", "user", "mine")
+}
+
+// apiCheckSpaceSelector validates the space filters of a list command.
+func apiCheckSpaceSelector(sel api.SpaceSelector) error {
+	if sel.Group != "" {
+		if err := apiCheckGroupRef("--group", sel.Group); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// apiSpaceListHelp is the common part of the help of the lists of spaced resources.
+const apiSpaceListHelp = "Without a filter you see your personal space and the spaces of your groups; admins see every " +
+	"space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups."
 
 // ── waiting ──────────────────────────────────────────────────────────────────
 

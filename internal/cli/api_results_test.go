@@ -27,7 +27,8 @@ func TestAPIRevisionsPublishAndGet(t *testing.T) {
 	revID := "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 	f.reply("POST", "/api/tasks/echo/revisions", 201, apiRevisionFixture("queued", []any{}))
 	failed := apiRevisionFixture("failed", []any{map[string]any{"phase": "static", "file": "Dockerfile", "line": 3, "message": "COPY --from is not allowed"}})
-	f.sequence("GET", "/api/tasks/echo/revisions/"+revID, apiRevisionFixture("building", []any{}), failed)
+	// The wait polls by the task id and the revision id of the publish response, never by the name.
+	f.sequence("GET", "/api/tasks/t/revisions/"+revID, apiRevisionFixture("building", []any{}), failed)
 
 	code, out, errOut := f.exec("revisions", "publish", "echo", "-m", "first", "--wait")
 	if code != ExitValidation || !strings.Contains(out, "[static] Dockerfile:3: COPY --from is not allowed") || !strings.Contains(errOut, "revision echo@4 failed") {
@@ -259,6 +260,32 @@ func TestAPIExportBackgroundDownload(t *testing.T) {
 	f.reply("GET", "/api/exports", 200, map[string]any{"items": []any{exportDoc("ready")}, "nextCursor": nil})
 	if code, out, _ := f.exec("exports", "list", "--scan", apiScanID); code != 0 || !strings.Contains(out, "e1") || f.last("GET", "/api/exports").Query.Get("scanId") != apiScanID {
 		t.Fatalf("list: exit %d, out %q", code, out)
+	}
+	// The space filters of every spaced list.
+	for _, tc := range []struct {
+		args       []string
+		key, value string
+	}{
+		{[]string{"--group", "team-a"}, "group", "team-a"},
+		{[]string{"--user", "u1"}, "userId", "u1"},
+		{[]string{"--mine"}, "mine", "true"},
+	} {
+		if code, _, errOut := f.exec(append([]string{"exports", "list"}, tc.args...)...); code != 0 {
+			t.Fatalf("list %v: exit %d, err %q", tc.args, code, errOut)
+		}
+		if q := f.last("GET", "/api/exports").Query; q.Get(tc.key) != tc.value || len(q) != 1 {
+			t.Fatalf("list %v: query %v", tc.args, q)
+		}
+	}
+	before := len(f.calls("GET", "/api/exports"))
+	if code, _, _ := f.exec("exports", "list", "--group", "Team A"); code != ExitValidation {
+		t.Fatalf("invalid --group: exit %d", code)
+	}
+	if code, _, _ := f.exec("exports", "list", "--group", "team-a", "--mine"); code != ExitValidation {
+		t.Fatalf("--group with --mine: exit %d", code)
+	}
+	if n := len(f.calls("GET", "/api/exports")); n != before {
+		t.Fatalf("invalid filters reached the API (%d calls, want %d)", n, before)
 	}
 	f.on("DELETE", "/api/exports/e1", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	if code, out, _ := f.exec("exports", "delete", "e1", "-o", "json"); code != 0 || !strings.Contains(out, `"deleted": true`) {

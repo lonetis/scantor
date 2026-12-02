@@ -22,25 +22,32 @@ func init() {
 	registerCommand("tasks", newTasksDeleteCommand)
 	registerCommand("tasks", newTasksImportGitCommand)
 	registerCommand("tasks", newTasksPullCommand)
+	registerCommand("tasks", newTasksMoveCommand)
 	registerCommand("tasks files", newTasksFilesListCommand)
 	registerCommand("tasks files", newTasksFilesCatCommand)
 	registerCommand("tasks files", newTasksFilesPutCommand)
 	registerCommand("tasks files", newTasksFilesRemoveCommand)
 }
 
-const apiTaskArgHelp = "A task is addressed by its name or its id."
+const apiTaskArgHelp = "A task is addressed by its name, by <group>/<name> when it belongs to one of your groups " +
+	"(a bare name always means your personal space), or by its id."
 
 func newTasksListCommand(app *App) *cobra.Command {
 	var query api.ListTasksQuery
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List tasks",
-		Long:  "List your tasks, newest first. Admins see every user's tasks and may filter with --user.",
+		Long: "List tasks, newest first. Tasks of a group are shown as <group>/<name>, the name that addresses " +
+			"them. " + apiSpaceListHelp,
 		Example: `  scantor tasks list
-  scantor tasks list --language python -o json`,
+  scantor tasks list --language python -o json
+  scantor tasks list --group team-a`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := apiCheckLimit(query.Limit, 200); err != nil {
+				return err
+			}
+			if err := apiCheckSpaceSelector(query.SpaceSelector); err != nil {
 				return err
 			}
 			client, err := app.APIClient()
@@ -54,12 +61,13 @@ func newTasksListCommand(app *App) *cobra.Command {
 			err = app.Output().Print(page, func(w io.Writer) error {
 				t := Table{Headers: []string{"NAME", "LANGUAGE", "LATEST", "STATE", "WORKSPACE", "UPDATED"}}
 				for _, task := range page.Items {
+					name := task.Qualify(task.Name)
 					latest, state := "-", "-"
 					if task.LatestRevision != nil {
-						latest = fmt.Sprintf("%s@%d", task.Name, task.LatestRevision.Number)
+						latest = fmt.Sprintf("%s@%d", name, task.LatestRevision.Number)
 						state = task.LatestRevision.State
 					}
-					t.Add(task.Name, task.Language, latest, state, apiWorkspaceState(task.Workspace), apiTimeValue(task.UpdatedAt))
+					t.Add(name, task.Language, latest, state, apiWorkspaceState(task.Workspace), apiTimeValue(task.UpdatedAt))
 				}
 				return t.Write(w)
 			})
@@ -71,7 +79,7 @@ func newTasksListCommand(app *App) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&query.Q, "search", "", "only tasks whose name or description contains this text")
 	cmd.Flags().StringVar(&query.Language, "language", "", "only tasks of this language")
-	cmd.Flags().StringVar(&query.UserID, "user", "", "only tasks of this user id (admins)")
+	apiSpaceListFlags(cmd, &query.SpaceSelector, "tasks")
 	apiPageFlags(cmd, &query.PageQuery, 200)
 	return cmd
 }
@@ -88,7 +96,7 @@ func newTasksGetCommand(app *App) *cobra.Command {
 		Use:     "get <task>",
 		Short:   "Show a task",
 		Long:    "Show a task with its source, cached workspace status and latest revisions. " + apiTaskArgHelp,
-		Example: "  scantor tasks get echo",
+		Example: "  scantor tasks get echo\n  scantor tasks get team-a/echo",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := app.APIClient()
@@ -106,8 +114,10 @@ func newTasksGetCommand(app *App) *cobra.Command {
 
 func apiWriteTask(w io.Writer, task *api.Task) error {
 	var kv apiKV
-	kv.add("name", task.Name)
+	name := task.Qualify(task.Name)
+	kv.add("name", name)
 	kv.add("id", task.ID)
+	apiAddGroupRow(&kv, task.SpaceFields)
 	kv.add("language", task.Language)
 	kv.add("description", task.Description)
 	source := task.Source.Kind
@@ -122,10 +132,10 @@ func apiWriteTask(w io.Writer, task *api.Task) error {
 	kv.add("workspace", fmt.Sprintf("%s, %d files, %s (checked %s)", apiWorkspaceState(ws), ws.FileCount, HumanBytes(ws.Bytes), apiTime(ws.CheckedAt)))
 	kv.add("revisions", strconv.Itoa(task.RevisionCount))
 	if r := task.LatestRevision; r != nil {
-		kv.add("latest", fmt.Sprintf("%s@%d (%s, %s)", task.Name, r.Number, r.State, apiTimeValue(r.CreatedAt)))
+		kv.add("latest", fmt.Sprintf("%s@%d (%s, %s)", name, r.Number, r.State, apiTimeValue(r.CreatedAt)))
 	}
 	if r := task.LatestReadyRevision; r != nil {
-		kv.add("latest ready", fmt.Sprintf("%s@%d", task.Name, r.Number))
+		kv.add("latest ready", fmt.Sprintf("%s@%d", name, r.Number))
 	}
 	if task.Privileged {
 		kv.add("privileged", "yes")
@@ -151,14 +161,22 @@ func newTasksCreateCommand(app *App) *cobra.Command {
 		Use:   "create <name>",
 		Short: "Create a task from a scaffold",
 		Long: "Create a task on the platform and scaffold its workspace for a language and a template " +
-			"(\"custom\" for a hand-written schedule). Edit it in the browser editor, with 'scantor tasks files' " +
-			"or locally (see 'scantor init' and 'scantor push').",
+			"(\"custom\" for a hand-written schedule). The task is created in your personal space, or with " +
+			"--group in that group's space, where every member can use it as <group>/<name>; names are unique " +
+			"per space. Edit it in the browser editor, with 'scantor tasks files' or locally (see 'scantor init' " +
+			"and 'scantor push').",
 		Example: `  scantor tasks create echo --language python
-  scantor tasks create origins --language typescript --template tranco --description "HTTP origins of the Tranco list"`,
+  scantor tasks create origins --language typescript --template tranco --description "HTTP origins of the Tranco list"
+  scantor tasks create echo --language python --group team-a`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if body.Language == "" {
 				return UsageError(errors.New("--language is required"))
+			}
+			if body.Group != "" {
+				if err := apiCheckGroupRef("--group", body.Group); err != nil {
+					return err
+				}
 			}
 			body.Name = args[0]
 			client, err := app.APIClient()
@@ -170,7 +188,7 @@ func newTasksCreateCommand(app *App) *cobra.Command {
 				return err
 			}
 			return app.Output().Print(task, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "created task %s (%s, id %s)\n", task.Name, task.Language, task.ID)
+				_, err := fmt.Fprintf(w, "created task %s (%s, id %s)\n", task.Qualify(task.Name), task.Language, task.ID)
 				return err
 			})
 		},
@@ -178,6 +196,7 @@ func newTasksCreateCommand(app *App) *cobra.Command {
 	cmd.Flags().StringVar(&body.Language, "language", "", "task language (python, typescript, javascript, go)")
 	cmd.Flags().StringVar(&body.Template, "template", "", `schedule template, or "custom" (server default "single")`)
 	cmd.Flags().StringVar(&body.Description, "description", "", "short description")
+	cmd.Flags().StringVar(&body.Group, "group", "", "create the task in this group's space (id or name) instead of your personal space")
 	return cmd
 }
 
@@ -217,12 +236,18 @@ func newTasksImportGitCommand(app *App) *cobra.Command {
 		Short: "Import tasks from a git repository",
 		Long: "Clone an https git repository on the platform and import the task folder below --path. When " +
 			"several task folders exist, the candidates are listed and nothing is imported until you choose " +
-			"them with --select. Private repositories need a git credential (created in the web UI), passed " +
-			"with --credential.",
+			"them with --select. Private repositories need a git credential ('scantor credentials create' or the " +
+			"web UI), passed with --credential. The tasks are imported into your personal space, or with --group " +
+			"into that group's space; the credential must belong to the same space.",
 		Example: `  scantor tasks import-git https://github.com/example/scans --path tasks/echo
   scantor tasks import-git https://github.com/example/scans --select tasks/echo --select tasks/power`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if body.Group != "" {
+				if err := apiCheckGroupRef("--group", body.Group); err != nil {
+					return err
+				}
+			}
 			body.URL = args[0]
 			client, err := app.APIClient()
 			if err != nil {
@@ -236,7 +261,7 @@ func newTasksImportGitCommand(app *App) *cobra.Command {
 			err = out.Print(res, func(w io.Writer) error {
 				if len(res.Imported) > 0 {
 					for _, task := range res.Imported {
-						if _, err := fmt.Fprintf(w, "imported task %s (%s, id %s)\n", task.Name, task.Language, task.ID); err != nil {
+						if _, err := fmt.Fprintf(w, "imported task %s (%s, id %s)\n", task.Qualify(task.Name), task.Language, task.ID); err != nil {
 							return err
 						}
 					}
@@ -258,6 +283,7 @@ func newTasksImportGitCommand(app *App) *cobra.Command {
 	cmd.Flags().StringVar(&body.Path, "path", "", `folder inside the repository to search (server default ".")`)
 	cmd.Flags().StringVar(&body.CredentialID, "credential", "", "id of a git credential for private repositories")
 	cmd.Flags().StringSliceVar(&body.Select, "select", nil, "import these candidate folders (repeatable)")
+	cmd.Flags().StringVar(&body.Group, "group", "", "import into this group's space (id or name) instead of your personal space")
 	return cmd
 }
 
@@ -269,29 +295,91 @@ func newTasksPullCommand(app *App) *cobra.Command {
 		Long: "Fetch the git source of an imported task and replace its workspace folder when the remote is a " +
 			"fast-forward. Fails with gitDiverged when the workspace has local changes since the last import or " +
 			"pull, or when the remote history diverged; --force replaces the folder anyway. Pull never publishes " +
-			"a revision. " + apiTaskArgHelp,
-		Example: "  scantor tasks pull echo",
+			"a revision. The task's git credential must belong to the task's space: after a move, pull with " +
+			"--credential and a credential of the task's space, or with --no-credential; the pull stores that " +
+			"choice for later pulls. " + apiTaskArgHelp,
+		Example: "  scantor tasks pull echo\n  scantor tasks pull team-a/echo --credential 3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if body.CredentialID != "" && !apiIsUUID(body.CredentialID) {
+				return UsageError(fmt.Errorf("--credential %q is not a credential id", apiTruncate(body.CredentialID, 80)))
+			}
 			client, err := app.APIClient()
 			if err != nil {
 				return err
 			}
 			res, err := client.PullGitTask(cmd.Context(), args[0], body)
 			if err != nil {
-				return apiWithHint(err, api.CodeGitDiverged, "re-run with --force to discard local changes")
+				return apiPullHint(apiWithHint(err, api.CodeGitDiverged, "re-run with --force to discard local changes"))
 			}
 			return app.Output().Print(res, func(w io.Writer) error {
 				if !res.Changed {
-					_, err := fmt.Fprintf(w, "%s is up to date at %s\n", res.Task.Name, apiShortCommit(res.Commit))
+					_, err := fmt.Fprintf(w, "%s is up to date at %s\n", res.Task.Qualify(res.Task.Name), apiShortCommit(res.Commit))
 					return err
 				}
-				_, err := fmt.Fprintf(w, "%s: %s → %s\n", res.Task.Name, apiShortCommit(res.PreviousCommit), apiShortCommit(res.Commit))
+				_, err := fmt.Fprintf(w, "%s: %s → %s\n", res.Task.Qualify(res.Task.Name), apiShortCommit(res.PreviousCommit), apiShortCommit(res.Commit))
 				return err
 			})
 		},
 	}
 	cmd.Flags().BoolVar(&body.Force, "force", false, "replace the workspace folder even with local changes or a diverged remote")
+	cmd.Flags().StringVar(&body.CredentialID, "credential", "", "pull with this git credential of the task's space (an id) and store it for later pulls")
+	cmd.Flags().BoolVar(&body.NoCredential, "no-credential", false, "pull without a git credential and clear the stored one")
+	cmd.MarkFlagsMutuallyExclusive("credential", "no-credential")
+	return cmd
+}
+
+// apiPullHint explains a pull refused because the task's stored git credential lies in another space
+// (invalidState, reason credentialNotInSpace): only a credential chosen with the pull fixes it.
+func apiPullHint(err error) error {
+	apiErr, ok := api.AsError(err)
+	if !ok || apiErr.Code != api.CodeInvalidState {
+		return err
+	}
+	var details struct {
+		Reason string `json:"reason"`
+	}
+	if apiErr.DecodeDetails(&details) != nil || details.Reason != "credentialNotInSpace" {
+		return err
+	}
+	return apiWithHint(err, api.CodeInvalidState, "re-run with --credential <id of a credential of the task's space> or --no-credential")
+}
+
+func newTasksMoveCommand(app *App) *cobra.Command {
+	var target apiTargetFlags
+	cmd := &cobra.Command{
+		Use:   "move <task>",
+		Short: "Move a task into a group or into your personal space",
+		Long: "Move a task with its workspace folder, revisions, test runs and bundles into another space. " + apiMoveHelp +
+			" The task's name must be free in the target space (alreadyExists otherwise), its folder must fit into " +
+			"the target workspace (payloadTooLarge), and a task that is being deleted or moved is refused " +
+			"(invalidState). Scans of the task stay where they are. Afterwards the task " +
+			"is addressed by its name in the new space (<group>/<name>, or the bare name for your personal space). " +
+			apiTaskArgHelp,
+		Example: `  scantor tasks move echo --group team-a
+  scantor tasks move team-a/echo --personal`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body, err := target.moveTarget()
+			if err != nil {
+				return err
+			}
+			client, err := app.APIClient()
+			if err != nil {
+				return err
+			}
+			task, err := client.MoveTask(cmd.Context(), args[0], body)
+			if err != nil {
+				return interruptedOr(cmd.Context(), err)
+			}
+			return app.Output().Print(task, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "task %s is in %s\n", task.Qualify(task.Name), apiMoveTargetText(task.SpaceFields))
+				return err
+			})
+		},
+	}
+	target.addGroup(cmd, "move the task into this group (id or name)")
+	target.addPersonal(cmd, "move the task into your personal space")
 	return cmd
 }
 

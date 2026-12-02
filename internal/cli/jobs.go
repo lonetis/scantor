@@ -21,13 +21,18 @@ func newJobsListCommand(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List background jobs",
-		Long: "List your background jobs, newest first: revision builds, test runs, scan deletions, retry-failed " +
-			"runs, exports, task deletions and (admins) user purges.",
+		Long: "List background jobs, newest first: revision builds, test runs, scan deletions, retry-failed " +
+			"runs, exports, task deletions and (admins) user purges and group deletions. A job belongs to the space " +
+			"of the resource it works on. " + apiSpaceListHelp,
 		Example: `  scantor jobs list
-  scantor jobs list --kind scanDelete --state running`,
+  scantor jobs list --kind scanDelete --state running
+  scantor jobs list --group team-a`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := apiCheckLimit(query.Limit, 200); err != nil {
+				return err
+			}
+			if err := apiCheckSpaceSelector(query.SpaceSelector); err != nil {
 				return err
 			}
 			client, err := app.APIClient()
@@ -51,9 +56,9 @@ func newJobsListCommand(app *App) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&query.Kind, "kind", "", "only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge)")
+	cmd.Flags().StringVar(&query.Kind, "kind", "", "only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge, groupDelete)")
 	cmd.Flags().StringVar(&query.State, "state", "", "only jobs in this state (queued, running, succeeded, failed, cancelled)")
-	cmd.Flags().StringVar(&query.UserID, "user", "", "only jobs of this user id (admins)")
+	apiSpaceListFlags(cmd, &query.SpaceSelector, "jobs")
 	apiPageFlags(cmd, &query.PageQuery, 200)
 	return cmd
 }
@@ -111,6 +116,7 @@ func apiWriteJob(w io.Writer, job *api.Job) error {
 	kv.add("job", job.ID)
 	kv.add("kind", job.Kind)
 	kv.add("subject", job.Subject.Kind+" "+job.Subject.ID)
+	apiAddGroupRow(&kv, job.SpaceFields)
 	kv.add("state", job.State)
 	kv.add("progress", apiJobProgress(job.Progress))
 	kv.add("attempts", fmt.Sprintf("%d", job.Attempts))

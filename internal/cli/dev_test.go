@@ -54,6 +54,8 @@ func remoteFake(t *testing.T, final map[string]any) *apiFake {
 		"files": []any{map[string]any{"id": "f1", "name": "report.txt", "size": len(content), "sha256": hex.EncodeToString(sum[:]), "contentType": "text/plain"}},
 	}
 	f.reply("POST", "/api/tasks/upload", http.StatusCreated, map[string]any{"task": testTaskJSON("echo"), "revision": nil, "created": false})
+	// After an upload the test run starts by the task id; inside the editor by the folder's name.
+	f.reply("POST", "/api/tasks/"+testTaskID+"/test-runs", http.StatusCreated, testRunJSON("queued", [3]int{}, nil))
 	f.reply("POST", "/api/tasks/echo/test-runs", http.StatusCreated, testRunJSON("queued", [3]int{}, nil))
 	f.on("GET", "/api/test-runs/"+testRunID+"/stream", func(w http.ResponseWriter, _ *http.Request) {
 		sse(w,
@@ -88,7 +90,10 @@ func TestDevRunRemote(t *testing.T) {
 	if up.Query.Get("publish") != "false" || up.Query.Get("force") != "true" {
 		t.Fatalf("upload query %v", up.Query)
 	}
-	apiJSONEqual(t, f.last("POST", "/api/tasks/echo/test-runs").Body, `{"taskConfig":{"greeting":"Hi"},"limit":2,"maxAttempts":1,"timeoutMs":30000}`)
+	apiJSONEqual(t, f.last("POST", "/api/tasks/"+testTaskID+"/test-runs").Body, `{"taskConfig":{"greeting":"Hi"},"limit":2,"maxAttempts":1,"timeoutMs":30000}`)
+	if len(f.calls("POST", "/api/tasks/echo/test-runs")) != 0 {
+		t.Fatal("after an upload the test run must start by the task id")
+	}
 	for _, want := range []string{"[-] build: #1 [1/2] FROM python", "[#0] stderr: [info] greeting Hi", "[#0] attempt 1 failed: taskError: boom; retrying", `[#0] succeeded (attempt 2, 0ms): {"text":"Hi"}`, "done (completed): 1 analysis, 1 succeeded, 0 failed"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, out)

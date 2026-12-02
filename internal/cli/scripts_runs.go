@@ -175,17 +175,20 @@ func scriptsSecrets(app *App, values []string) (map[string]string, error) {
 
 // ── run ──────────────────────────────────────────────────────────────────────
 
-// scriptsTarget is the script `scripts run` starts: a name or id, or a folder that is uploaded first.
+// scriptsTarget is the script `scripts run` starts: a name, qualified name or id, or a folder that is
+// uploaded first.
 type scriptsTarget struct {
 	name string
 	dir  string
 }
 
-// scriptsResolveTarget decides what the argument of `scripts run` names. A directory that holds
-// scantor-script.yaml, the current directory (no argument) and any argument that looks like a path (".",
-// "..", or with a path separator) are script folders; anything else is a script name or id. A folder
-// inside the editor workspace is the script's folder already, so only its name is used.
-func scriptsResolveTarget(workspaceRoot string, args []string) (scriptsTarget, error) {
+// scriptsResolveTarget decides what the argument of `scripts run` names. An existing directory wins: one
+// that holds scantor-script.yaml, the current directory (no argument) and any directory given as a path
+// (".", "..", or with a path separator) are script folders. Otherwise a script name or id, or a group's
+// script <group>/<name>, is a reference: so a local folder team-a/csp shadows the script team-a/csp
+// (address that one by its id, or run from another directory). A folder inside an editor workspace is the
+// script's folder already, so only its name is used (<group>/<name> below the group workspaces).
+func scriptsResolveTarget(roots editorRoots, args []string) (scriptsTarget, error) {
 	arg := "."
 	if len(args) == 1 {
 		arg = args[0]
@@ -203,20 +206,25 @@ func scriptsResolveTarget(workspaceRoot string, args []string) (scriptsTarget, e
 	switch {
 	case !pathLike && !hasManifest:
 		return scriptsTarget{name: arg}, nil
+	case !isDir && apiIsQualifiedRef(arg):
+		return scriptsTarget{name: arg}, nil
 	case !isDir:
-		return scriptsTarget{}, ValidationError(fmt.Errorf("%s is not a directory; give a script folder or a script name", arg))
+		return scriptsTarget{}, ValidationError(fmt.Errorf("%s is not a directory; give a script folder, a script name or <group>/<name>", arg))
 	}
-	folder, inEditor, err := editorFolder(workspaceRoot, arg)
+	folder, inEditor, err := editorFolder(roots, arg)
 	if err != nil {
 		return scriptsTarget{}, err
 	}
 	if inEditor {
 		if folder.kind != editorKindScript {
-			return scriptsTarget{}, UsageError(fmt.Errorf("%s belongs to task %s, not to a script", arg, folder.name))
+			return scriptsTarget{}, UsageError(fmt.Errorf("%s belongs to task %s, not to a script", arg, folder.ref()))
 		}
-		return scriptsTarget{name: folder.name}, nil
+		return scriptsTarget{name: folder.ref()}, nil
 	}
 	if !hasManifest {
+		if apiIsQualifiedRef(arg) {
+			return scriptsTarget{}, ValidationError(fmt.Errorf("%s is a local directory without %s, which shadows the script %s; give its id or run the command from another directory", arg, manifest.ScriptFileName, arg))
+		}
 		return scriptsTarget{}, ValidationError(fmt.Errorf("%s has no %s; give a script folder or a script name", arg, manifest.ScriptFileName))
 	}
 	if hasTask, err := hasRegularFile(arg, manifest.FileName); err != nil {
@@ -228,6 +236,7 @@ func scriptsResolveTarget(workspaceRoot string, args []string) (scriptsTarget, e
 }
 
 type scriptsRunOptions struct {
+	group             string
 	scans             []string
 	config            string
 	secrets           []string
@@ -242,9 +251,13 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run [<script>|dir]",
 		Short: "Start a run of a script on scans",
-		Long: "Start a run of a script on one or more of your scans (--scan, up to 20). The argument is a script " +
-			"name or id, or a script folder: a folder (also the current directory when no argument is given) is " +
-			"uploaded first like 'scantor scripts push'; inside the editor the folder's script is used as it is.\n\n" +
+		Long: "Start a run of a script on one or more scans of the script's space (--scan, up to 20): your personal " +
+			"scans for a script of your personal space, the group's scans for a script of a group ('scantor scans " +
+			"move' brings a scan into a group). The argument is a script name or id, <group>/<name> for a script of " +
+			"one of your groups, or a script folder: a folder (also the current directory when no argument is given) " +
+			"is uploaded first like 'scantor scripts push' (with --group into that group's space); inside the editor " +
+			"the folder's script is used as it is. An existing directory wins over a script of the same name: a " +
+			"local folder team-a/csp-report is uploaded, not the script team-a/csp-report.\n\n" +
 			"The run executes the script folder as it is now: the platform snapshots it, builds its image and runs " +
 			"one container that reads the scans' results and files. --config is the script's config (a JSON " +
 			"object inline, as @file or - for stdin); --secret NAME=VALUE (or NAME=@file, the file's exact " +
@@ -258,7 +271,8 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 			scriptsRunExitHelp,
 		Example: `  scantor scripts run csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --limit 100 --follow
   scantor scripts run ./csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --config '{"minBytes":1024}' --cpus 4 --memory 4GiB
-  scantor scripts run csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --secret API_TOKEN=@token.txt --follow`,
+  scantor scripts run csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --secret API_TOKEN=@token.txt --follow
+  scantor scripts run team-a/csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(o.scans) == 0 {
@@ -266,6 +280,11 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 			}
 			if o.cancelOnInterrupt && !o.follow {
 				return UsageError(errors.New("--cancel-on-interrupt needs --follow"))
+			}
+			if o.group != "" {
+				if err := apiCheckGroupRef("--group", o.group); err != nil {
+					return err
+				}
 			}
 			body := api.StartScriptRun{Scans: o.scans, Confirm: o.yes}
 			in := newAPIInputs(app)
@@ -283,9 +302,12 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			target, err := scriptsResolveTarget(cfg.Workspace, args)
+			target, err := scriptsResolveTarget(editorRootsOf(cfg), args)
 			if err != nil {
 				return err
+			}
+			if o.group != "" && target.dir == "" {
+				return UsageError(errors.New("--group applies to a script folder that is uploaded first; address a group's script as <group>/<name>"))
 			}
 			client, err := app.APIClient()
 			if err != nil {
@@ -294,17 +316,18 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 			ctx := cmd.Context()
 			out := app.Output()
 			if target.dir != "" {
-				up, _, err := scriptsUploadFolder(ctx, app, client, target.dir, false)
+				up, _, err := scriptsUploadFolder(ctx, app, client, target.dir, false, o.group)
 				if err != nil {
 					return err
 				}
-				target.name = up.Script.Name
+				// By id: a group's script never resolves by its bare name, which means the personal space.
+				target.name = up.Script.ID
 				if !out.JSON() {
 					verb := "uploaded the folder of script"
 					if up.Created {
 						verb = "created script"
 					}
-					out.Infof("%s %s", verb, up.Script.Name)
+					out.Infof("%s %s", verb, up.Script.Qualify(up.Script.Name))
 				}
 			}
 			run, err := client.StartScriptRun(ctx, target.name, body, 0)
@@ -313,7 +336,7 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 			}
 			if !o.follow {
 				return out.Print(run, func(w io.Writer) error {
-					_, err := fmt.Fprintf(w, "started script run %s (%s, %s)\nfollow it with: scantor scripts runs logs %s --follow\n", run.ID, run.ScriptName, run.State, run.ID)
+					_, err := fmt.Fprintf(w, "started script run %s (%s, %s)\nfollow it with: scantor scripts runs logs %s --follow\n", run.ID, run.Qualify(run.ScriptName), run.State, run.ID)
 					return err
 				})
 			}
@@ -321,7 +344,8 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringSliceVar(&o.scans, "scan", nil, "id of a scan the run reads (repeatable, up to 20)")
+	f.StringVar(&o.group, "group", "", "with a script folder: upload it into this group's space (id or name)")
+	f.StringSliceVar(&o.scans, "scan", nil, "id of a scan of the script's space the run reads (repeatable, up to 20)")
 	f.StringVar(&o.config, "config", "", "script config: JSON object, @file or - (stdin)")
 	f.StringArrayVar(&o.secrets, "secret", nil, "secret NAME=VALUE or NAME=@file (repeatable)")
 	o.settings.add(cmd)
@@ -336,7 +360,7 @@ func newScriptsRunCommand(app *App) *cobra.Command {
 func scriptsFollowRun(ctx context.Context, app *App, client *api.Client, run *api.ScriptRun, cancelOnInterrupt bool) error {
 	out := app.Output()
 	if !out.JSON() {
-		out.Infof("started script run %s (%s); following its log…", run.ID, run.ScriptName)
+		out.Infof("started script run %s (%s); following its log…", run.ID, run.Qualify(run.ScriptName))
 	}
 	err := scriptsFollowLog(ctx, app, client, run.ID, 0, !out.JSON())
 	var final *api.ScriptRun
@@ -616,6 +640,7 @@ func newScriptsRunsCancelCommand(app *App) *cobra.Command {
 func newScriptsRunsRestartCommand(app *App) *cobra.Command {
 	var resume, noLimit bool
 	var config string
+	var secrets []string
 	var settings scriptsSettingsFlags
 	cmd := &cobra.Command{
 		Use:   "restart <run>",
@@ -624,7 +649,8 @@ func newScriptsRunsRestartCommand(app *App) *cobra.Command {
 			"earlier run. --config replaces the config; --timeout, --cpus, --memory and --limit override the " +
 			"settings, and --no-limit turns a sample run into a full one. --resume (only for a run that has " +
 			"ended) hands the earlier run's last checkpoint and its outputs to the new run, so the script can " +
-			"continue where it stopped.",
+			"continue where it stopped. The earlier run's secrets are reused only when you started it; to restart " +
+			"another group member's run, pass every secret again with --secret (validationFailed names the missing ones).",
 		Example: `  scantor scripts runs restart 4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8 --resume
   scantor scripts runs restart 6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c --no-limit --memory 8GiB`,
 		Args: cobra.ExactArgs(1),
@@ -635,6 +661,9 @@ func newScriptsRunsRestartCommand(app *App) *cobra.Command {
 			body := api.RestartScriptRun{Resume: resume}
 			var err error
 			if body.Config, err = newAPIInputs(app).object("--config", config); err != nil {
+				return err
+			}
+			if body.Secrets, err = scriptsSecrets(app, secrets); err != nil {
 				return err
 			}
 			timeout, err := settings.timeoutMs(cmd)
@@ -661,13 +690,14 @@ func newScriptsRunsRestartCommand(app *App) *cobra.Command {
 				return apiWithHint(err, api.CodeInvalidState, "--resume needs a run that has ended")
 			}
 			return app.Output().Print(run, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "started script run %s (%s, %s)\nfollow it with: scantor scripts runs logs %s --follow\n", run.ID, run.ScriptName, run.State, run.ID)
+				_, err := fmt.Fprintf(w, "started script run %s (%s, %s)\nfollow it with: scantor scripts runs logs %s --follow\n", run.ID, run.Qualify(run.ScriptName), run.State, run.ID)
 				return err
 			})
 		},
 	}
 	cmd.Flags().BoolVar(&resume, "resume", false, "hand the earlier run's checkpoint and outputs to the new run")
 	cmd.Flags().StringVar(&config, "config", "", "replace the config: JSON object, @file or - (stdin)")
+	cmd.Flags().StringArrayVar(&secrets, "secret", nil, "secret NAME=VALUE or NAME=@file (repeatable; replaces the earlier run's secrets)")
 	settings.add(cmd)
 	cmd.Flags().BoolVar(&noLimit, "no-limit", false, "remove the earlier run's --limit (a full run)")
 	return cmd
@@ -884,7 +914,7 @@ func scriptsMarshalCompact(v any) ([]byte, error) {
 func scriptsWriteRun(w io.Writer, run *api.ScriptRun, withLog bool) error {
 	var kv apiKV
 	kv.add("script run", run.ID)
-	kv.add("script", fmt.Sprintf("%s (%s)", run.ScriptName, run.ScriptID))
+	kv.add("script", fmt.Sprintf("%s (%s)", run.Qualify(run.ScriptName), run.ScriptID))
 	kv.add("state", scriptsRunState(run))
 	scans := make([]string, len(run.Scans))
 	for i, s := range run.Scans {

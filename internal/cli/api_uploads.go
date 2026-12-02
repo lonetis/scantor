@@ -20,20 +20,29 @@ func init() {
 	registerCommand("uploads", newUploadsListCommand)
 	registerCommand("uploads", newUploadsGetCommand)
 	registerCommand("uploads", newUploadsDeleteCommand)
+	registerCommand("uploads", newUploadsMoveCommand)
 }
 
 func newUploadsCreateCommand(app *App) *cobra.Command {
-	var name string
+	var name, group string
 	cmd := &cobra.Command{
 		Use:   "create <file>",
 		Short: "Upload a newline-separated list file",
 		Long: "Upload a newline-separated list file (- reads stdin). Every non-empty line, trimmed, becomes one " +
-			"analysis of a list-template scan that references the upload by id in its scan config. Uploads are " +
-			"content-addressed: uploading the same content again returns the existing upload.",
+			"analysis of a list-template scan that references the upload by id in its scan config. The upload is " +
+			"stored in your personal space, or with --group in that group's space; a scan can only use uploads of " +
+			"its own space. Uploads are content-addressed per space: uploading the same content into the same " +
+			"space again returns the existing upload.",
 		Example: `  scantor uploads create domains.txt
+  scantor uploads create domains.txt --group team-a
   scantor scans start origins@latest --scan-config '{"upload": "<upload id>"}'`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if group != "" {
+				if err := apiCheckGroupRef("--group", group); err != nil {
+					return err
+				}
+			}
 			source := args[0]
 			data := app.Stdin
 			if source != "-" {
@@ -57,7 +66,7 @@ func newUploadsCreateCommand(app *App) *cobra.Command {
 				return err
 			}
 			ctx := cmd.Context()
-			upload, err := client.CreateUpload(ctx, name, "text/plain", data)
+			upload, err := client.CreateUpload(ctx, api.CreateUploadOptions{Name: name, ContentType: "text/plain", Group: group}, data)
 			if err != nil {
 				if ctx.Err() != nil {
 					return Interrupted()
@@ -72,6 +81,7 @@ func newUploadsCreateCommand(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "display name (default: the file name)")
+	cmd.Flags().StringVar(&group, "group", "", "store the upload in this group's space (id or name) instead of your personal space")
 	return cmd
 }
 
@@ -83,21 +93,28 @@ func apiUploadName(u *api.Upload) string {
 }
 
 func newUploadsListCommand(app *App) *cobra.Command {
-	var page api.PageQuery
+	var query api.ListUploadsQuery
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List uploaded files",
-		Long:  "List your uploaded list files, newest first.",
-		Args:  cobra.NoArgs,
+		Long: "List the uploaded list files of one space, newest first: your personal space, or with --group the " +
+			"space of one of your groups (admins: any group).",
+		Example: "  scantor uploads list\n  scantor uploads list --group team-a",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := apiCheckLimit(page.Limit, 200); err != nil {
+			if err := apiCheckLimit(query.Limit, 200); err != nil {
 				return err
+			}
+			if query.Group != "" {
+				if err := apiCheckGroupRef("--group", query.Group); err != nil {
+					return err
+				}
 			}
 			client, err := app.APIClient()
 			if err != nil {
 				return err
 			}
-			list, err := client.ListUploads(cmd.Context(), page)
+			list, err := client.ListUploads(cmd.Context(), query)
 			if err != nil {
 				return err
 			}
@@ -115,7 +132,8 @@ func newUploadsListCommand(app *App) *cobra.Command {
 			return err
 		},
 	}
-	apiPageFlags(cmd, &page, 200)
+	cmd.Flags().StringVar(&query.Group, "group", "", "list the uploads of this group (id or name) instead of your personal ones")
+	apiPageFlags(cmd, &query.PageQuery, 200)
 	return cmd
 }
 
@@ -138,6 +156,7 @@ func newUploadsGetCommand(app *App) *cobra.Command {
 				var kv apiKV
 				kv.add("upload", upload.ID)
 				kv.add("name", apiUploadName(upload))
+				apiAddGroupRow(&kv, upload.SpaceFields)
 				kv.add("kind", upload.Kind)
 				kv.add("size", fmt.Sprintf("%d lines, %s (%s)", upload.Lines, HumanBytes(upload.Bytes), upload.ContentType))
 				kv.add("sha256", upload.SHA256)
@@ -169,4 +188,39 @@ func newUploadsDeleteCommand(app *App) *cobra.Command {
 			})
 		},
 	}
+}
+
+func newUploadsMoveCommand(app *App) *cobra.Command {
+	var target apiTargetFlags
+	cmd := &cobra.Command{
+		Use:   "move <upload>",
+		Short: "Move an uploaded file into a group or into your personal space",
+		Long: "Move an uploaded list file into another space. " + apiMoveHelp + " The target space must not hold " +
+			"an upload with the same content (alreadyExists), and an upload that a scan or a running test run " +
+			"outside the target space uses is refused (uploadInUse).",
+		Example: `  scantor uploads move 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f --group team-a
+  scantor uploads move 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f --personal`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body, err := target.moveTarget()
+			if err != nil {
+				return err
+			}
+			client, err := app.APIClient()
+			if err != nil {
+				return err
+			}
+			upload, err := client.MoveUpload(cmd.Context(), args[0], body)
+			if err != nil {
+				return apiWithHint(err, api.CodeUploadInUse, "scans or test runs outside the target space use it")
+			}
+			return app.Output().Print(upload, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "upload %s is in %s\n", upload.ID, apiMoveTargetText(upload.SpaceFields))
+				return err
+			})
+		},
+	}
+	target.addGroup(cmd, "move the upload into this group (id or name)")
+	target.addPersonal(cmd, "move the upload into your personal space")
+	return cmd
 }

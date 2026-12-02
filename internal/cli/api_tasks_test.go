@@ -178,6 +178,37 @@ func TestAPITasksGit(t *testing.T) {
 		t.Fatalf("pull: exit %d, out %q", code, out)
 	}
 	apiJSONEqual(t, f.last("POST", "/api/tasks/echo/git/pull").Body, `{"force":true}`)
+
+	// A credential chosen with the pull replaces the stored one; --no-credential clears it (null).
+	const credentialID = "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+	if code, _, errOut := f.exec("tasks", "pull", "echo", "--credential", credentialID); code != 0 {
+		t.Fatalf("pull --credential: exit %d, err %q", code, errOut)
+	}
+	apiJSONEqual(t, f.last("POST", "/api/tasks/echo/git/pull").Body, `{"credentialId":"`+credentialID+`"}`)
+	if code, _, errOut := f.exec("tasks", "pull", "echo", "--no-credential", "--force"); code != 0 {
+		t.Fatalf("pull --no-credential: exit %d, err %q", code, errOut)
+	}
+	apiJSONEqual(t, f.last("POST", "/api/tasks/echo/git/pull").Body, `{"force":true,"credentialId":null}`)
+	before := len(f.calls("POST", "/api/tasks/echo/git/pull"))
+	if code, _, _ := f.exec("tasks", "pull", "echo", "--credential", credentialID, "--no-credential"); code != ExitValidation {
+		t.Fatalf("--credential with --no-credential: exit %d", code)
+	}
+	if code, _, _ := f.exec("tasks", "pull", "echo", "--credential", "cred-1"); code != ExitValidation {
+		t.Fatalf("--credential that is no id: exit %d", code)
+	}
+	if n := len(f.calls("POST", "/api/tasks/echo/git/pull")); n != before {
+		t.Fatalf("invalid flags reached the API (%d calls, want %d)", n, before)
+	}
+	// A stored credential of another space (the task moved) is fixed only by a credential chosen with the pull.
+	f.fail("POST", "/api/tasks/echo/git/pull", 409, "invalidState", "the git credential of task echo is not in the task's space", map[string]any{"reason": "credentialNotInSpace"})
+	code, _, errOut = f.exec("tasks", "pull", "echo")
+	if code != ExitValidation || !strings.Contains(errOut, "re-run with --credential") || !strings.Contains(errOut, "--no-credential") {
+		t.Fatalf("credential not in space: exit %d, err %q", code, errOut)
+	}
+	f.fail("POST", "/api/tasks/echo/git/pull", 409, "invalidState", "task echo is being deleted", map[string]any{"state": "deleting"})
+	if code, _, errOut = f.exec("tasks", "pull", "echo"); code != ExitValidation || strings.Contains(errOut, "--credential") {
+		t.Fatalf("other invalidState: exit %d, err %q", code, errOut)
+	}
 }
 
 func TestAPIMissingToken(t *testing.T) {

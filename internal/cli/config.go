@@ -54,6 +54,9 @@ type Config struct {
 	DevMode DevMode
 	// Workspace is the editor's workspace root (SCANTOR_WORKSPACE); inside it `push` only publishes.
 	Workspace string
+	// GroupWorkspaces is the folder of the editor's group workspaces (SCANTOR_GROUP_WORKSPACES): below it,
+	// <group>/<task> and <group>/.scripts/<name> are the folders of a group's tasks and scripts.
+	GroupWorkspaces string
 	// Images is the SCANTOR_IMAGE_PREFIX/SCANTOR_IMAGE_TAG override of image references (active only
 	// when the tag is set).
 	Images version.ImageOverride
@@ -96,11 +99,12 @@ type PipelineConfig struct {
 func LoadConfig(getenv func(string) string) (Config, error) {
 	r := envconf.NewReader(getenv)
 	cfg := Config{
-		URL:       r.URL("SCANTOR_URL", DefaultURL, []string{"http", "https"}, envconf.Security()),
-		Token:     strings.TrimSpace(r.String("SCANTOR_TOKEN", "")),
-		CACert:    r.PEMCertificates("SCANTOR_CA_CERT", envconf.Security()),
-		DevMode:   DevMode(r.Enum("SCANTOR_DEV_MODE", string(DevModeLocal), []string{string(DevModeLocal), string(DevModeRemote)}, envconf.Security())),
-		Workspace: strings.TrimSpace(r.String("SCANTOR_WORKSPACE", "")),
+		URL:             r.URL("SCANTOR_URL", DefaultURL, []string{"http", "https"}, envconf.Security()),
+		Token:           strings.TrimSpace(r.String("SCANTOR_TOKEN", "")),
+		CACert:          r.PEMCertificates("SCANTOR_CA_CERT", envconf.Security()),
+		DevMode:         DevMode(r.Enum("SCANTOR_DEV_MODE", string(DevModeLocal), []string{string(DevModeLocal), string(DevModeRemote)}, envconf.Security())),
+		Workspace:       strings.TrimSpace(r.String("SCANTOR_WORKSPACE", "")),
+		GroupWorkspaces: strings.TrimSpace(r.String("SCANTOR_GROUP_WORKSPACES", "")),
 		Images: version.ImageOverride{
 			Prefix: strings.TrimSpace(r.String("SCANTOR_IMAGE_PREFIX", "")),
 			Tag:    strings.TrimSpace(r.String("SCANTOR_IMAGE_TAG", "")),

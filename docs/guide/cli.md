@@ -48,10 +48,12 @@ scantor [flags]
 
 * [scantor analyses](#scantor-analyses)	 - Inspect and query the analyses of a scan
 * [scantor completion](#scantor-completion)	 - Generate the autocompletion script for the specified shell
+* [scantor credentials](#scantor-credentials)	 - Manage git credentials for private repositories
 * [scantor dev](#scantor-dev)	 - Run and debug a task folder
 * [scantor export](#scantor-export)	 - Export the analyses of a scan as JSONL or CSV
 * [scantor exports](#scantor-exports)	 - Manage background exports of scan results
 * [scantor files](#scantor-files)	 - Download the files attached to analyses
+* [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
 * [scantor init](#scantor-init)	 - Create a task folder from a scaffold
 * [scantor instance](#scantor-instance)	 - Show the orchestrator's version, URLs, features and limits
 * [scantor jobs](#scantor-jobs)	 - Inspect background jobs (deletions, retries, exports, builds)
@@ -463,6 +465,185 @@ scantor completion zsh [flags]
 * [scantor completion](#scantor-completion)	 - Generate the autocompletion script for the specified shell
 
 
+## scantor credentials
+
+Manage git credentials for private repositories
+
+```
+scantor credentials [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for credentials
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor](#scantor)	 - Run scanning tasks at scale
+* [scantor credentials create](#scantor-credentials-create)	 - Store a git token for private repositories
+* [scantor credentials delete](#scantor-credentials-delete)	 - Delete a git credential
+* [scantor credentials list](#scantor-credentials-list)	 - List git credentials
+* [scantor credentials move](#scantor-credentials-move)	 - Move a git credential into a group or into your personal space
+
+
+## scantor credentials create
+
+Store a git token for private repositories
+
+### Synopsis
+
+Store an HTTPS token for 'scantor tasks import-git --credential' and 'scantor tasks pull', encrypted at rest. --host is the exact host[:port] the token is sent to (as Basic auth with --username, default x-access-token, which works for GitHub and most forges). The token is read from --token-file, or from stdin with --token-file - (one trailing line break is dropped), never from the command line, and is never shown again. The credential is stored in your personal space, or with --group in that group's space, where every member's tasks of the group can use it; names are unique per space.
+
+```
+scantor credentials create <name> [flags]
+```
+
+### Examples
+
+```
+  scantor credentials create github --host github.com --token-file token.txt
+  printf %s "$GITHUB_TOKEN" | scantor credentials create github --host github.com --token-file - --group team-a
+```
+
+### Options
+
+```
+      --group string        store the credential in this group's space (id or name) instead of your personal space
+  -h, --help                help for create
+      --host string         host[:port] the token is sent to, for example github.com
+      --token-file string   file with the token, or - for stdin
+      --username string     Basic auth username (server default x-access-token)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor credentials](#scantor-credentials)	 - Manage git credentials for private repositories
+
+
+## scantor credentials delete
+
+Delete a git credential
+
+### Synopsis
+
+Delete a git credential. Tasks imported with it pull without a credential afterwards, which fails for private repositories. A credential is addressed by its id ('scantor credentials list' shows it).
+
+```
+scantor credentials delete <credential> [flags]
+```
+
+### Examples
+
+```
+  scantor credentials delete 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+```
+
+### Options
+
+```
+  -h, --help   help for delete
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor credentials](#scantor-credentials)	 - Manage git credentials for private repositories
+
+
+## scantor credentials list
+
+List git credentials
+
+### Synopsis
+
+List the git credentials of one space, sorted by name: your personal space, or with --group the space of one of your groups (admins: any group). Tokens are never shown, only their last 4 characters.
+
+```
+scantor credentials list [flags]
+```
+
+### Examples
+
+```
+  scantor credentials list
+  scantor credentials list --group team-a
+```
+
+### Options
+
+```
+      --group string   list the credentials of this group (id or name) instead of your personal ones
+  -h, --help           help for list
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor credentials](#scantor-credentials)	 - Manage git credentials for private repositories
+
+
+## scantor credentials move
+
+Move a git credential into a group or into your personal space
+
+### Synopsis
+
+Move a git credential into another space. --group moves it into one of your groups (an id or a name; admins: any group) and --personal into your own personal space. Moving changes who can see and use it: the members of the target group, or only you, and nobody of the old space any more. A resource that already is in the target space is left as it is. A target you cannot create in is notFound (exit 2). Its name must be free in the target space (alreadyExists), and a credential that a task outside the target space uses for its git pulls is refused (invalidState). A credential is addressed by its id ('scantor credentials list' shows it).
+
+```
+scantor credentials move <credential> [flags]
+```
+
+### Examples
+
+```
+  scantor credentials move 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e --group team-a
+  scantor credentials move 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e --personal
+```
+
+### Options
+
+```
+      --group string   move the credential into this group (id or name)
+  -h, --help           help for move
+      --personal       move the credential into your personal space
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor credentials](#scantor-credentials)	 - Manage git credentials for private repositories
+
+
 ## scantor dev
 
 Run and debug a task folder
@@ -540,7 +721,7 @@ Build and run a task folder (locally, or as a platform test run)
 
 Build the task folder on the local Docker daemon (as validate, without the type check), describe it, validate the configs against its schemas with defaults filled, and run it in the runtime's local mode: schedule (at most --limit analyses), then run. Nothing is bind-mounted; files the task produces are copied to .scantor/out/&lt;timestamp&gt;/files/ in the folder.
 
-With --remote, or SCANTOR_DEV_MODE=remote (set in the editor), the run is a test run on the platform: outside the editor the folder is first uploaded into the task's workspace without publishing (--force replaces unpublished workspace changes), then the test run is followed and its files are downloaded. Through a tunnel URL (SCANTOR_URL is the master's Cloudflare Tunnel) the files are not downloaded, because their presigned links point at S3, which only the public URL reaches: a warning names that URL, and the exit code is the test run's.
+With --remote, or SCANTOR_DEV_MODE=remote (set in the editor), the run is a test run on the platform: outside the editor the folder is first uploaded into the task's workspace without publishing (--force replaces unpublished workspace changes; --group uploads into that group's task instead of your personal one), then the test run is followed and its files are downloaded; inside the editor the folder names the task (&lt;group&gt;/&lt;task&gt; below the group workspaces). Through a tunnel URL (SCANTOR_URL is the master's Cloudflare Tunnel) the files are not downloaded, because their presigned links point at S3, which only the public URL reaches: a warning names that URL, and the exit code is the test run's.
 
 Events are printed as they happen; with -o json one JSON object per line (local: the runtime's local-mode events; remote: {"type": &lt;event&gt;, "data": &lt;payload&gt;} per test-run event). Exit codes: 0 all analyses succeeded, 1 some failed, 2 invalid task or configs, 3 platform failure. A test run reports a connector that cannot start, or a scan config the connector rejects, as a schedule error, so --remote exits 1 where a local run exits 2.
 
@@ -562,6 +743,7 @@ scantor dev run [dir] [flags]
 ```
       --analysis-config string   run once with this analysis config and skip schedule: JSON, @file or - (stdin)
       --force                    with --remote: replace unpublished changes of the platform workspace
+      --group string             with --remote: upload into this group's space (id or name) instead of your personal space
   -h, --help                     help for run
       --limit int                maximum number of analyses taken from the schedule (default 5)
       --max-attempts int         attempts per analysis (default 1)
@@ -733,7 +915,7 @@ List background exports
 
 ### Synopsis
 
-List your background exports, newest first.
+List background exports, newest first. An export belongs to the space of its scan. Without a filter you see your personal space and the spaces of your groups; admins see every space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups.
 
 ```
 scantor exports list [flags]
@@ -743,15 +925,19 @@ scantor exports list [flags]
 
 ```
   scantor exports list --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f
+  scantor exports list --group team-a
 ```
 
 ### Options
 
 ```
       --cursor string   continue a previous listing (the cursor it printed)
+      --group string    only exports of this group (id or name)
   -h, --help            help for list
       --limit int       maximum number of items (server default 50, max 200)
+      --mine            only exports of your personal space and your groups (for admins, who otherwise see every space)
       --scan string     only exports of this scan
+      --user string     only exports of this user's personal space (a user id; others than admins only their own)
 ```
 
 ### Options inherited from parent commands
@@ -827,6 +1013,326 @@ scantor files get <analysis> <file> [flags]
 ### SEE ALSO
 
 * [scantor files](#scantor-files)	 - Download the files attached to analyses
+
+
+## scantor groups
+
+List your groups; admins manage groups and their members
+
+```
+scantor groups [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for groups
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor](#scantor)	 - Run scanning tasks at scale
+* [scantor groups create](#scantor-groups-create)	 - Create a group (admins)
+* [scantor groups delete](#scantor-groups-delete)	 - Delete an empty group (admins)
+* [scantor groups get](#scantor-groups-get)	 - Show a group
+* [scantor groups list](#scantor-groups-list)	 - List groups
+* [scantor groups members](#scantor-groups-members)	 - Add and remove the members of a group (admins)
+* [scantor groups update](#scantor-groups-update)	 - Change a group (admins)
+
+
+## scantor groups create
+
+Create a group (admins)
+
+### Synopsis
+
+Create a group. Admins only. The name follows the task-name rules (lowercase letters, digits and hyphens) and never changes: it is the &lt;group&gt; of the qualified names &lt;group&gt;/&lt;name&gt; and the folder of the group's workspace in the editor. --member adds members (repeatable); --privileged lets the group's space run privileged revisions; --max-workers caps the active workers of the group's scans (0 = unlimited; default: the deployment's per-user default). A user is given by id or by email address. A group is a set of users that share a space: its members see and use its tasks, scripts, scans, uploads and git credentials, all with the same rights. A group's task or script is addressed as &lt;group&gt;/&lt;name&gt; (team-a/echo, and team-a/echo@3 for a revision); a bare name always means your personal space.
+
+```
+scantor groups create <name> [flags]
+```
+
+### Examples
+
+```
+  scantor groups create team-a --description "Team A" --member ada@example.org --member grace@example.org
+  scantor groups create lab --max-workers 20 --privileged
+```
+
+### Options
+
+```
+      --description string   short description
+  -h, --help                 help for create
+      --max-workers int      cap on the active workers of the group's scans (0 = unlimited; default: the deployment default)
+      --member stringArray   add this user (id or email; repeatable)
+      --privileged           let the group's space run privileged revisions
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
+
+
+## scantor groups delete
+
+Delete an empty group (admins)
+
+### Synopsis
+
+Delete a group whose space holds nothing any more. Admins only. While the group still has tasks, scripts, scans (until they are deleted), uploads or credentials the command fails with groupInUse and names how many; move them out ('scantor tasks move … --personal', …) or delete them first. Otherwise the group disappears at once and a background job stops the members' editors and removes the group's workspace. A group is addressed by its name or its id.
+
+```
+scantor groups delete <group> [flags]
+```
+
+### Examples
+
+```
+  scantor groups delete team-a --wait
+```
+
+### Options
+
+```
+  -h, --help               help for delete
+      --timeout duration   give up waiting after this duration (0 = no limit)
+      --wait               wait until the deletion has finished
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
+
+
+## scantor groups get
+
+Show a group
+
+### Synopsis
+
+Show a group you are a member of (admins: any group): its members, whether its space may run privileged revisions, and its cap on active workers. Admins also see the members' email addresses and how many tasks, scripts, scans, uploads and credentials the group's space holds. A group you are not a member of is notFound. A group is addressed by its name or its id.
+
+```
+scantor groups get <group> [flags]
+```
+
+### Examples
+
+```
+  scantor groups get team-a
+```
+
+### Options
+
+```
+  -h, --help   help for get
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
+
+
+## scantor groups list
+
+List groups
+
+### Synopsis
+
+List the groups you are a member of, newest first; admins see every group, also those being deleted, and may keep the groups of one member with --user. A group is a set of users that share a space: its members see and use its tasks, scripts, scans, uploads and git credentials, all with the same rights. A group's task or script is addressed as &lt;group&gt;/&lt;name&gt; (team-a/echo, and team-a/echo@3 for a revision); a bare name always means your personal space.
+
+```
+scantor groups list [flags]
+```
+
+### Examples
+
+```
+  scantor groups list
+  scantor groups list --search team -o json
+```
+
+### Options
+
+```
+      --cursor string   continue a previous listing (the cursor it printed)
+  -h, --help            help for list
+      --limit int       maximum number of items (server default 50, max 200)
+      --search string   only groups whose name starts with this text
+      --user string     only groups with this member (a user id; admins)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
+
+
+## scantor groups members
+
+Add and remove the members of a group (admins)
+
+```
+scantor groups members [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for members
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
+* [scantor groups members add](#scantor-groups-members-add)	 - Add members to a group (admins)
+* [scantor groups members remove](#scantor-groups-members-remove)	 - Remove members from a group (admins)
+
+
+## scantor groups members add
+
+Add members to a group (admins)
+
+### Synopsis
+
+Add users to a group; a user who is a member already stays one. Admins only. A new member can use the group's space with the next request; a running editor shows the group's folder after a restart. A user is given by id or by email address. A group is addressed by its name or its id.
+
+```
+scantor groups members add <group> <user>... [flags]
+```
+
+### Examples
+
+```
+  scantor groups members add team-a ada@example.org 0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11
+```
+
+### Options
+
+```
+  -h, --help   help for add
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups members](#scantor-groups-members)	 - Add and remove the members of a group (admins)
+
+
+## scantor groups members remove
+
+Remove members from a group (admins)
+
+### Synopsis
+
+Remove users from a group; removing a user who is no member is no error. Admins only. A removed member loses access to the group's space with the next request, and a running editor of theirs that shows the group's folder stops. What they created in the group stays with the group. A user is given by id or by email address. A group is addressed by its name or its id.
+
+```
+scantor groups members remove <group> <user>... [flags]
+```
+
+### Examples
+
+```
+  scantor groups members remove team-a ada@example.org
+```
+
+### Options
+
+```
+  -h, --help   help for remove
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups members](#scantor-groups-members)	 - Add and remove the members of a group (admins)
+
+
+## scantor groups update
+
+Change a group (admins)
+
+### Synopsis
+
+Change the description of a group, whether its space may run privileged revisions (--privileged or --privileged=false) and the cap on its active workers (--max-workers, 0 = unlimited). Admins only; the name of a group never changes. A group is addressed by its name or its id.
+
+```
+scantor groups update <group> [flags]
+```
+
+### Examples
+
+```
+  scantor groups update team-a --description "Team A of the lab"
+  scantor groups update team-a --privileged=false --max-workers 10
+```
+
+### Options
+
+```
+      --clear-description    remove the description
+      --description string   new description
+  -h, --help                 help for update
+      --max-workers int      cap on the active workers of the group's scans (0 = unlimited)
+      --privileged           let the group's space run privileged revisions (--privileged=false forbids it)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
 
 
 ## scantor init
@@ -970,7 +1476,7 @@ List background jobs
 
 ### Synopsis
 
-List your background jobs, newest first: revision builds, test runs, scan deletions, retry-failed runs, exports, task deletions and (admins) user purges.
+List background jobs, newest first: revision builds, test runs, scan deletions, retry-failed runs, exports, task deletions and (admins) user purges and group deletions. A job belongs to the space of the resource it works on. Without a filter you see your personal space and the spaces of your groups; admins see every space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups.
 
 ```
 scantor jobs list [flags]
@@ -981,17 +1487,20 @@ scantor jobs list [flags]
 ```
   scantor jobs list
   scantor jobs list --kind scanDelete --state running
+  scantor jobs list --group team-a
 ```
 
 ### Options
 
 ```
       --cursor string   continue a previous listing (the cursor it printed)
+      --group string    only jobs of this group (id or name)
   -h, --help            help for list
-      --kind string     only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge)
+      --kind string     only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge, groupDelete)
       --limit int       maximum number of items (server default 50, max 200)
+      --mine            only jobs of your personal space and your groups (for admins, who otherwise see every space)
       --state string    only jobs in this state (queued, running, succeeded, failed, cancelled)
-      --user string     only jobs of this user id (admins)
+      --user string     only jobs of this user's personal space (a user id; others than admins only their own)
 ```
 
 ### Options inherited from parent commands
@@ -1626,11 +2135,11 @@ Upload a task or script folder (and publish a task revision)
 
 ### Synopsis
 
-Pack the task folder locally and upload it (docs/tasks.md §13); the instance applies its own file count and size limits to the upload. The manifest name selects or creates the task, the upload replaces its platform workspace, and a revision is published and built on the server unless --no-publish is given. The upload fails with workspaceDirty when the platform workspace has changes that were never published or synced (for example editor edits); --force replaces them.
+Pack the task folder locally and upload it (docs/tasks.md §13); the instance applies its own file count and size limits to the upload. The manifest name selects or creates the task in your personal space, or with --group in that group's space (a group id or name), the upload replaces its platform workspace, and a revision is published and built on the server unless --no-publish is given. The upload fails with workspaceDirty when the platform workspace has changes that were never published or synced (for example editor edits); --force replaces them.
 
-Inside the editor (SCANTOR_WORKSPACE set and the folder inside it) the folder already is the workspace, so push only publishes a revision. With --wait the command waits for the build and exits 2 when the revision failed on its content, 3 on a platform failure.
+Inside the editor (SCANTOR_WORKSPACE set and the folder inside it, or SCANTOR_GROUP_WORKSPACES set and the folder inside &lt;group&gt;/&lt;task&gt; of a group workspace) the folder already is the workspace, so push only publishes a revision of that task (&lt;group&gt;/&lt;task&gt; for a group's); there the folder decides the space, so --group may only name the folder's own group. With --wait the command waits for the build and exits 2 when the revision failed on its content, 3 on a platform failure.
 
-A folder with a scantor-script.yaml is a script folder: push uploads it like 'scantor scripts push' (only --force applies). A folder with both scantor.yaml and scantor-script.yaml is refused.
+A folder with a scantor-script.yaml is a script folder: push uploads it like 'scantor scripts push' (only --force and --group apply). A folder with both scantor.yaml and scantor-script.yaml is refused.
 
 ```
 scantor push [dir] [flags]
@@ -1642,12 +2151,14 @@ scantor push [dir] [flags]
   scantor push
   scantor push ./echo -m "add greeting option" --wait
   scantor push --no-publish
+  scantor push ./echo --group team-a
 ```
 
 ### Options
 
 ```
       --force              replace a platform workspace with unpublished changes
+      --group string       upload into this group's space (id or name) instead of your personal space
   -h, --help               help for push
   -m, --message string     revision message
       --no-publish         only update the platform workspace; publish no revision
@@ -1702,9 +2213,9 @@ Create and download a bundle of a revision
 
 ### Synopsis
 
-Create a bundle of a ready revision and download it. A bundle is a gzip Docker image archive of the revision with the runtime and the revision's defaults baked in; it runs on any machine with only Docker, without the platform. A queued, running or ready bundle of the revision is reused; --rebuild replaces a ready one. The command waits until the bundle is ready (at most --timeout), then saves it under its file name &lt;task&gt;-&lt;number&gt;-&lt;os&gt;-&lt;arch&gt;.bundle.tar.gz in the current directory unless --file names another path (- writes to stdout), verifying its size and SHA-256; an existing file is only replaced with --force. A failed bundle exits with code 3. Privileged revisions cannot be bundled.
+Create a bundle of a ready revision and download it. A bundle is a gzip Docker image archive of the revision with the runtime and the revision's defaults baked in; it runs on any machine with only Docker, without the platform. A queued, running or ready bundle of the revision is reused; --rebuild replaces a ready one. The command waits until the bundle is ready (at most --timeout), then saves it under its file name &lt;task&gt;-&lt;number&gt;-&lt;os&gt;-&lt;arch&gt;.bundle.tar.gz in the current directory unless --file names another path (- writes to stdout), verifying its size and SHA-256; an existing file is only replaced with --force. A failed bundle exits with code 3. Privileged revisions cannot be bundled. Neither the file name nor the image name carries the group of a group's task (team-a/echo@3 gives echo-3-&lt;os&gt;-&lt;arch&gt;.bundle.tar.gz and localhost/scantor/echo:3), so give the bundles of same-named tasks different --file names.
 
-The recipient loads the archive once with 'docker load -i &lt;file&gt;' and runs it with 'docker run --rm -v "$PWD:/work" localhost/scantor/&lt;task&gt;:&lt;number&gt;'; the command prints these lines on stderr. A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest).
+The recipient loads the archive once with 'docker load -i &lt;file&gt;' and runs it with 'docker run --rm -v "$PWD:/work" localhost/scantor/&lt;task&gt;:&lt;number&gt;'; the command prints these lines on stderr. A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest), where &lt;task&gt; is a task name, &lt;group&gt;/&lt;name&gt; for a task of one of your groups (team-a/echo@3), or a task id.
 
 ```
 scantor revisions bundle <task>[@<revision>] [flags]
@@ -1746,7 +2257,7 @@ Show a revision
 
 ### Synopsis
 
-Show a revision: state, source, image, described schedule, settings defaults and structured errors. With --wait the command waits until the revision is ready or failed. A failed build exits with code 2 when the task content is invalid (pack, static, build, describe or check errors) and 3 when it failed for a platform reason (push, platform). A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest).
+Show a revision: state, source, image, described schedule, settings defaults and structured errors. With --wait the command waits until the revision is ready or failed. A failed build exits with code 2 when the task content is invalid (pack, static, build, describe or check errors) and 3 when it failed for a platform reason (push, platform). A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest), where &lt;task&gt; is a task name, &lt;group&gt;/&lt;name&gt; for a task of one of your groups (team-a/echo@3), or a task id.
 
 ```
 scantor revisions get <task>[@<revision>] [flags]
@@ -1757,6 +2268,7 @@ scantor revisions get <task>[@<revision>] [flags]
 ```
   scantor revisions get echo@3
   scantor revisions get echo@latest -o json
+  scantor revisions get team-a/echo@3
 ```
 
 ### Options
@@ -1784,7 +2296,7 @@ List the revisions of a task
 
 ### Synopsis
 
-List the revisions of a task, newest first. A task is addressed by its name or its id.
+List the revisions of a task, newest first. A task is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor revisions list <task> [flags]
@@ -1822,7 +2334,7 @@ Print the build log of a revision
 
 ### Synopsis
 
-Print the build log of a revision: one entry per task-pipeline event (pack, static checks, image build, describe, type check, push), ending with the result. --follow keeps printing new entries until the build has finished. With -o json every entry is printed as one JSON object per line. A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest).
+Print the build log of a revision: one entry per task-pipeline event (pack, static checks, image build, describe, type check, push), ending with the result. --follow keeps printing new entries until the build has finished. With -o json every entry is printed as one JSON object per line. A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest), where &lt;task&gt; is a task name, &lt;group&gt;/&lt;name&gt; for a task of one of your groups (team-a/echo@3), or a task id.
 
 ```
 scantor revisions logs <task>[@<revision>] [flags]
@@ -1860,7 +2372,7 @@ Publish the task's workspace as a new revision
 
 ### Synopsis
 
-Snapshot the task's current workspace on the platform and build it into a new numbered revision. When a queued, building or ready revision with the same content exists, that revision is returned instead. With --wait the command waits for the build. A failed build exits with code 2 when the task content is invalid (pack, static, build, describe or check errors) and 3 when it failed for a platform reason (push, platform). To publish a local folder, use 'scantor push'. A task is addressed by its name or its id.
+Snapshot the task's current workspace on the platform and build it into a new numbered revision. When a queued, building or ready revision with the same content exists, that revision is returned instead. With --wait the command waits for the build. A failed build exits with code 2 when the task content is invalid (pack, static, build, describe or check errors) and 3 when it failed for a platform reason (push, platform). To publish a local folder, use 'scantor push'. A task is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor revisions publish <task> [flags]
@@ -1922,6 +2434,7 @@ scantor scans [flags]
 * [scantor scans get](#scantor-scans-get)	 - Show a scan
 * [scantor scans inflight](#scantor-scans-inflight)	 - List the analyses running right now
 * [scantor scans list](#scantor-scans-list)	 - List scans
+* [scantor scans move](#scantor-scans-move)	 - Move a scan into a group or into your personal space
 * [scantor scans pause](#scantor-scans-pause)	 - Pause a running scan
 * [scantor scans restart](#scantor-scans-restart)	 - Start a new scan with the same revision, configs and settings
 * [scantor scans resume](#scantor-scans-resume)	 - Resume a paused scan
@@ -2141,7 +2654,7 @@ List scans
 
 ### Synopsis
 
-List your scans, newest first. Deleted scans are omitted unless --state names deleting or deleted. Admins see every user's scans and may filter with --user.
+List scans, newest first. Deleted scans are omitted unless --state names deleting or deleted. The GROUP column names the group a scan belongs to (- for a personal scan). Without a filter you see your personal space and the spaces of your groups; admins see every space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups.
 
 ```
 scantor scans list [flags]
@@ -2152,17 +2665,58 @@ scantor scans list [flags]
 ```
   scantor scans list --state running,paused
   scantor scans list --task origins -o json
+  scantor scans list --group team-a --task team-a/origins
 ```
 
 ### Options
 
 ```
       --cursor string   continue a previous listing (the cursor it printed)
+      --group string    only scans of this group (id or name)
   -h, --help            help for list
       --limit int       maximum number of items (server default 50, max 200)
+      --mine            only scans of your personal space and your groups (for admins, who otherwise see every space)
       --state strings   only scans in these states (comma-separated: creating, running, paused, completed, failed, cancelled, deleting, deleted)
-      --task string     only scans of this task (name or id)
-      --user string     only scans of this user id (admins)
+      --task string     only scans of this task (name, <group>/<name> or id)
+      --user string     only scans of this user's personal space (a user id; others than admins only their own)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor scans](#scantor-scans)	 - Start, follow and control scans
+
+
+## scantor scans move
+
+Move a scan into a group or into your personal space
+
+### Synopsis
+
+Move a scan with its analyses, files, workers, exports and events into another space; only who can see and control it changes, a running scan keeps running. --group moves it into one of your groups (an id or a name; admins: any group) and --personal into your own personal space. Moving changes who can see and use it: the members of the target group, or only you, and nobody of the old space any more. A resource that already is in the target space is left as it is. A target you cannot create in is notFound (exit 2). A scan that is being deleted, or that a script run which has not ended reads, is refused (invalidState).
+
+```
+scantor scans move <scan> [flags]
+```
+
+### Examples
+
+```
+  scantor scans move 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --group team-a
+  scantor scans move 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --personal
+```
+
+### Options
+
+```
+      --group string   move the scan into this group (id or name)
+  -h, --help           help for move
+      --personal       move the scan into your personal space
 ```
 
 ### Options inherited from parent commands
@@ -2350,7 +2904,9 @@ Start a scan of a revision
 
 ### Synopsis
 
-Start a scan of a ready revision. A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest). A bare revision id works too.
+Start a scan of a ready revision. A revision is addressed as &lt;task&gt;@&lt;number&gt;, &lt;task&gt;@latest (the newest ready revision), &lt;task&gt;@&lt;revisionId&gt; or &lt;task&gt; (= &lt;task&gt;@latest), where &lt;task&gt; is a task name, &lt;group&gt;/&lt;name&gt; for a task of one of your groups (team-a/echo@3), or a task id. A bare revision id works too.
+
+The scan lands in the space of the revision's task (a group's task: that group, where every member sees it); --group starts it in another of your groups and --personal in your personal space. Uploads the scan config references must belong to the scan's space.
 
 The task and scan configs are JSON objects given inline, as @file or as - (stdin); they are validated against the revision's schemas and completed with their defaults. A list file for the list template is uploaded with 'scantor uploads create' and referenced by its id. Settings not given come from the task's manifest defaults; --settings takes a partial settings object (timeoutMs, maxAttempts, backoff, resources, maxAnalysesPerProcess, nodeSelector), and --workers and --processes override it.
 
@@ -2368,14 +2924,17 @@ scantor scans start [revision] [flags]
   scantor scans start echo@latest
   scantor scans start origins@3 --scan-config '{"list":"latest","limit":100000}' --workers 4 --confirm
   scantor scans start --revision power@2 --task-config @task-config.json --wait
+  scantor scans start team-a/echo@latest --personal
 ```
 
 ### Options
 
 ```
       --confirm              confirm a scan above the instance's confirmation threshold
+      --group string         start the scan in this group's space (id or name; default: the space of the revision's task)
   -h, --help                 help for start
       --name string          scan name (≤ 100 characters)
+      --personal             start the scan in your personal space (default: the space of the revision's task)
       --processes int        connector processes per worker
       --revision string      revision to scan (alternative to the argument)
       --scan-config string   scan config: JSON object, @file or - (stdin)
@@ -2567,6 +3126,7 @@ scantor scripts [flags]
 * [scantor scripts get](#scantor-scripts-get)	 - Show a script
 * [scantor scripts init](#scantor-scripts-init)	 - Create a script folder from the scaffold
 * [scantor scripts list](#scantor-scripts-list)	 - List scripts
+* [scantor scripts move](#scantor-scripts-move)	 - Move a script into a group or into your personal space
 * [scantor scripts push](#scantor-scripts-push)	 - Upload a script folder
 * [scantor scripts run](#scantor-scripts-run)	 - Start a run of a script on scans
 * [scantor scripts runs](#scantor-scripts-runs)	 - Inspect and control script runs
@@ -2578,7 +3138,7 @@ Create a script from the scaffold
 
 ### Synopsis
 
-Create a script on the platform and scaffold its folder (a working example that reads the results of a scan). Edit it in the browser editor, with 'scantor scripts files' or locally (see 'scantor scripts init' and 'scantor scripts push').
+Create a script on the platform and scaffold its folder (a working example that reads the results of a scan). The script is created in your personal space, or with --group in that group's space, where every member can use it as &lt;group&gt;/&lt;name&gt; and it reads the group's scans; names are unique per space. Edit it in the browser editor, with 'scantor scripts files' or locally (see 'scantor scripts init' and 'scantor scripts push').
 
 ```
 scantor scripts create <name> [flags]
@@ -2588,12 +3148,14 @@ scantor scripts create <name> [flags]
 
 ```
   scantor scripts create csp-report --description "Count the sites that send a CSP header"
+  scantor scripts create csp-report --group team-a
 ```
 
 ### Options
 
 ```
       --description string   short description
+      --group string         create the script in this group's space (id or name) instead of your personal space
   -h, --help                 help for create
 ```
 
@@ -2614,7 +3176,7 @@ Delete a script with its runs
 
 ### Synopsis
 
-Delete a script: a background job cancels its active runs and removes their outputs, logs and snapshots, the script's images and its folder. A script is addressed by its name or its id.
+Delete a script: a background job cancels its active runs and removes their outputs, logs and snapshots, the script's images and its folder. A script is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor scripts delete <script> [flags]
@@ -2680,7 +3242,7 @@ Delete a file or folder of a script folder
 
 ### Synopsis
 
-Delete one file of the script folder, or a folder with --recursive. A script is addressed by its name or its id.
+Delete one file of the script folder, or a folder with --recursive. A script is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor scripts files delete <script> <path> [flags]
@@ -2717,7 +3279,7 @@ List the files of a script folder
 
 ### Synopsis
 
-List the files below a folder of the script (default: the script root). At most 5000 entries are returned. A script is addressed by its name or its id.
+List the files below a folder of the script (default: the script root). At most 5000 entries are returned. A script is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor scripts files list <script> [path] [flags]
@@ -2825,7 +3387,7 @@ Show a script
 
 ### Synopsis
 
-Show a script with its cached folder status, the schemas its code reported and its recent runs. A script is addressed by its name or its id.
+Show a script with its cached folder status, the schemas its code reported and its recent runs. A script is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor scripts get <script> [flags]
@@ -2835,6 +3397,7 @@ scantor scripts get <script> [flags]
 
 ```
   scantor scripts get csp-report
+  scantor scripts get team-a/csp-report
 ```
 
 ### Options
@@ -2901,7 +3464,7 @@ List scripts
 
 ### Synopsis
 
-List your scripts, newest first. Admins see every user's scripts and may filter with --user.
+List scripts, newest first. Scripts of a group are shown as &lt;group&gt;/&lt;name&gt;, the name that addresses them. Without a filter you see your personal space and the spaces of your groups; admins see every space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups.
 
 ```
 scantor scripts list [flags]
@@ -2912,16 +3475,57 @@ scantor scripts list [flags]
 ```
   scantor scripts list
   scantor scripts list --search csp -o json
+  scantor scripts list --group team-a
 ```
 
 ### Options
 
 ```
       --cursor string   continue a previous listing (the cursor it printed)
+      --group string    only scripts of this group (id or name)
   -h, --help            help for list
       --limit int       maximum number of items (server default 50, max 200)
+      --mine            only scripts of your personal space and your groups (for admins, who otherwise see every space)
       --search string   only scripts whose name or description contains this text
-      --user string     only scripts of this user id (admins)
+      --user string     only scripts of this user's personal space (a user id; others than admins only their own)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor scripts](#scantor-scripts)	 - Manage scripts, their files and their runs
+
+
+## scantor scripts move
+
+Move a script into a group or into your personal space
+
+### Synopsis
+
+Move a script with its folder and runs into another space. --group moves it into one of your groups (an id or a name; admins: any group) and --personal into your own personal space. Moving changes who can see and use it: the members of the target group, or only you, and nobody of the old space any more. A resource that already is in the target space is left as it is. A target you cannot create in is notFound (exit 2). The script's name must be free in the target space (alreadyExists otherwise) and its folder must fit into the target workspace (payloadTooLarge); a script that is being deleted or moved, or that has an active run, is refused (invalidState). Its runs then read only scans of the new space. A script is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
+
+```
+scantor scripts move <script> [flags]
+```
+
+### Examples
+
+```
+  scantor scripts move csp-report --group team-a
+  scantor scripts move team-a/csp-report --personal
+```
+
+### Options
+
+```
+      --group string   move the script into this group (id or name)
+  -h, --help           help for move
+      --personal       move the script into your personal space
 ```
 
 ### Options inherited from parent commands
@@ -2941,9 +3545,9 @@ Upload a script folder
 
 ### Synopsis
 
-Pack the script folder locally and upload it. The name in scantor-script.yaml selects or creates the script, and the upload replaces its folder on the platform. The upload fails with workspaceDirty when the platform folder has changes that were never uploaded (for example editor edits); --force replaces them. Scripts have no revisions: the next run uses the uploaded folder.
+Pack the script folder locally and upload it. The name in scantor-script.yaml selects or creates the script in your personal space, or with --group in that group's space, and the upload replaces its folder on the platform. The upload fails with workspaceDirty when the platform folder has changes that were never uploaded (for example editor edits); --force replaces them. Scripts have no revisions: the next run uses the uploaded folder.
 
-Inside the editor (SCANTOR_WORKSPACE set and the folder below .scripts/) the folder already is the script's folder, so nothing is uploaded.
+Inside the editor (SCANTOR_WORKSPACE set and the folder below .scripts/, or SCANTOR_GROUP_WORKSPACES set and the folder below &lt;group&gt;/.scripts/) the folder already is the script's folder, so nothing is uploaded.
 
 ```
 scantor scripts push [dir] [flags]
@@ -2954,13 +3558,15 @@ scantor scripts push [dir] [flags]
 ```
   scantor scripts push
   scantor scripts push ./csp-report --force
+  scantor scripts push ./csp-report --group team-a
 ```
 
 ### Options
 
 ```
-      --force   replace a platform folder with changes that were never uploaded
-  -h, --help    help for push
+      --force          replace a platform folder with changes that were never uploaded
+      --group string   upload into this group's space (id or name) instead of your personal space
+  -h, --help           help for push
 ```
 
 ### Options inherited from parent commands
@@ -2980,7 +3586,7 @@ Start a run of a script on scans
 
 ### Synopsis
 
-Start a run of a script on one or more of your scans (--scan, up to 20). The argument is a script name or id, or a script folder: a folder (also the current directory when no argument is given) is uploaded first like 'scantor scripts push'; inside the editor the folder's script is used as it is.
+Start a run of a script on one or more scans of the script's space (--scan, up to 20): your personal scans for a script of your personal space, the group's scans for a script of a group ('scantor scans move' brings a scan into a group). The argument is a script name or id, &lt;group&gt;/&lt;name&gt; for a script of one of your groups, or a script folder: a folder (also the current directory when no argument is given) is uploaded first like 'scantor scripts push' (with --group into that group's space); inside the editor the folder's script is used as it is. An existing directory wins over a script of the same name: a local folder team-a/csp-report is uploaded, not the script team-a/csp-report.
 
 The run executes the script folder as it is now: the platform snapshots it, builds its image and runs one container that reads the scans' results and files. --config is the script's config (a JSON object inline, as @file or - for stdin); --secret NAME=VALUE (or NAME=@file, the file's exact content) passes a secret the script reads as ctx.secrets[NAME], stored encrypted and never shown again. --limit N makes a sample run: every analysis stream ends after N analyses. --timeout, --cpus and --memory override the manifest defaults within the instance's limits. --yes confirms a run that needs a confirmation.
 
@@ -2998,6 +3604,7 @@ scantor scripts run [<script>|dir] [flags]
   scantor scripts run csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --limit 100 --follow
   scantor scripts run ./csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --config '{"minBytes":1024}' --cpus 4 --memory 4GiB
   scantor scripts run csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --secret API_TOKEN=@token.txt --follow
+  scantor scripts run team-a/csp-report --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f
 ```
 
 ### Options
@@ -3007,10 +3614,11 @@ scantor scripts run [<script>|dir] [flags]
       --config string         script config: JSON object, @file or - (stdin)
       --cpus float            CPUs of the run's container (default: the manifest default)
       --follow                print the run's log until the run ends
+      --group string          with a script folder: upload it into this group's space (id or name)
   -h, --help                  help for run
       --limit int             sample run: every analysis stream ends after this many analyses
       --memory string         memory of the run's container, for example 512MiB or 4GiB (default: the manifest default)
-      --scan strings          id of a scan the run reads (repeatable, up to 20)
+      --scan strings          id of a scan of the script's space the run reads (repeatable, up to 20)
       --secret stringArray    secret NAME=VALUE or NAME=@file (repeatable)
       --timeout duration      maximum duration of the run (for example 12h; default: the manifest default, capped by the instance)
       --yes                   confirm a run that needs a confirmation
@@ -3140,7 +3748,7 @@ List the runs of a script
 
 ### Synopsis
 
-List the runs of a script, newest first. A script is addressed by its name or its id.
+List the runs of a script, newest first. A script is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor scripts runs list <script> [flags]
@@ -3279,7 +3887,7 @@ Start a new run like an earlier one
 
 ### Synopsis
 
-Start a new run of the script's current folder with the scans, config, secrets and settings of an earlier run. --config replaces the config; --timeout, --cpus, --memory and --limit override the settings, and --no-limit turns a sample run into a full one. --resume (only for a run that has ended) hands the earlier run's last checkpoint and its outputs to the new run, so the script can continue where it stopped.
+Start a new run of the script's current folder with the scans, config, secrets and settings of an earlier run. --config replaces the config; --timeout, --cpus, --memory and --limit override the settings, and --no-limit turns a sample run into a full one. --resume (only for a run that has ended) hands the earlier run's last checkpoint and its outputs to the new run, so the script can continue where it stopped. The earlier run's secrets are reused only when you started it; to restart another group member's run, pass every secret again with --secret (validationFailed names the missing ones).
 
 ```
 scantor scripts runs restart <run> [flags]
@@ -3295,14 +3903,15 @@ scantor scripts runs restart <run> [flags]
 ### Options
 
 ```
-      --config string      replace the config: JSON object, @file or - (stdin)
-      --cpus float         CPUs of the run's container (default: the manifest default)
-  -h, --help               help for restart
-      --limit int          sample run: every analysis stream ends after this many analyses
-      --memory string      memory of the run's container, for example 512MiB or 4GiB (default: the manifest default)
-      --no-limit           remove the earlier run's --limit (a full run)
-      --resume             hand the earlier run's checkpoint and outputs to the new run
-      --timeout duration   maximum duration of the run (for example 12h; default: the manifest default, capped by the instance)
+      --config string        replace the config: JSON object, @file or - (stdin)
+      --cpus float           CPUs of the run's container (default: the manifest default)
+  -h, --help                 help for restart
+      --limit int            sample run: every analysis stream ends after this many analyses
+      --memory string        memory of the run's container, for example 512MiB or 4GiB (default: the manifest default)
+      --no-limit             remove the earlier run's --limit (a full run)
+      --resume               hand the earlier run's checkpoint and outputs to the new run
+      --secret stringArray   secret NAME=VALUE or NAME=@file (repeatable; replaces the earlier run's secrets)
+      --timeout duration     maximum duration of the run (for example 12h; default: the manifest default, capped by the instance)
 ```
 
 ### Options inherited from parent commands
@@ -3383,6 +3992,7 @@ scantor tasks [flags]
 * [scantor tasks get](#scantor-tasks-get)	 - Show a task
 * [scantor tasks import-git](#scantor-tasks-import-git)	 - Import tasks from a git repository
 * [scantor tasks list](#scantor-tasks-list)	 - List tasks
+* [scantor tasks move](#scantor-tasks-move)	 - Move a task into a group or into your personal space
 * [scantor tasks pull](#scantor-tasks-pull)	 - Fast-forward a git-imported task to its remote
 
 
@@ -3392,7 +4002,7 @@ Create a task from a scaffold
 
 ### Synopsis
 
-Create a task on the platform and scaffold its workspace for a language and a template ("custom" for a hand-written schedule). Edit it in the browser editor, with 'scantor tasks files' or locally (see 'scantor init' and 'scantor push').
+Create a task on the platform and scaffold its workspace for a language and a template ("custom" for a hand-written schedule). The task is created in your personal space, or with --group in that group's space, where every member can use it as &lt;group&gt;/&lt;name&gt;; names are unique per space. Edit it in the browser editor, with 'scantor tasks files' or locally (see 'scantor init' and 'scantor push').
 
 ```
 scantor tasks create <name> [flags]
@@ -3403,12 +4013,14 @@ scantor tasks create <name> [flags]
 ```
   scantor tasks create echo --language python
   scantor tasks create origins --language typescript --template tranco --description "HTTP origins of the Tranco list"
+  scantor tasks create echo --language python --group team-a
 ```
 
 ### Options
 
 ```
       --description string   short description
+      --group string         create the task in this group's space (id or name) instead of your personal space
   -h, --help                 help for create
       --language string      task language (python, typescript, javascript, go)
       --template string      schedule template, or "custom" (server default "single")
@@ -3431,7 +4043,7 @@ Delete a task with its revisions, images and test runs
 
 ### Synopsis
 
-Delete a task: its workspace folder, revisions, snapshots, task images and test runs are removed by a background job. Fails while a scan of the task is not finished. A task is addressed by its name or its id.
+Delete a task: its workspace folder, revisions, snapshots, task images and test runs are removed by a background job. Fails while a scan of the task is not finished. A task is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor tasks delete <task> [flags]
@@ -3647,7 +4259,7 @@ Show a task
 
 ### Synopsis
 
-Show a task with its source, cached workspace status and latest revisions. A task is addressed by its name or its id.
+Show a task with its source, cached workspace status and latest revisions. A task is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor tasks get <task> [flags]
@@ -3657,6 +4269,7 @@ scantor tasks get <task> [flags]
 
 ```
   scantor tasks get echo
+  scantor tasks get team-a/echo
 ```
 
 ### Options
@@ -3682,7 +4295,7 @@ Import tasks from a git repository
 
 ### Synopsis
 
-Clone an https git repository on the platform and import the task folder below --path. When several task folders exist, the candidates are listed and nothing is imported until you choose them with --select. Private repositories need a git credential (created in the web UI), passed with --credential.
+Clone an https git repository on the platform and import the task folder below --path. When several task folders exist, the candidates are listed and nothing is imported until you choose them with --select. Private repositories need a git credential ('scantor credentials create' or the web UI), passed with --credential. The tasks are imported into your personal space, or with --group into that group's space; the credential must belong to the same space.
 
 ```
 scantor tasks import-git <url> [flags]
@@ -3699,6 +4312,7 @@ scantor tasks import-git <url> [flags]
 
 ```
       --credential string   id of a git credential for private repositories
+      --group string        import into this group's space (id or name) instead of your personal space
   -h, --help                help for import-git
       --path string         folder inside the repository to search (server default ".")
       --ref string          branch, tag or commit (server default "HEAD")
@@ -3722,7 +4336,7 @@ List tasks
 
 ### Synopsis
 
-List your tasks, newest first. Admins see every user's tasks and may filter with --user.
+List tasks, newest first. Tasks of a group are shown as &lt;group&gt;/&lt;name&gt;, the name that addresses them. Without a filter you see your personal space and the spaces of your groups; admins see every space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups.
 
 ```
 scantor tasks list [flags]
@@ -3733,17 +4347,58 @@ scantor tasks list [flags]
 ```
   scantor tasks list
   scantor tasks list --language python -o json
+  scantor tasks list --group team-a
 ```
 
 ### Options
 
 ```
       --cursor string     continue a previous listing (the cursor it printed)
+      --group string      only tasks of this group (id or name)
   -h, --help              help for list
       --language string   only tasks of this language
       --limit int         maximum number of items (server default 50, max 200)
+      --mine              only tasks of your personal space and your groups (for admins, who otherwise see every space)
       --search string     only tasks whose name or description contains this text
-      --user string       only tasks of this user id (admins)
+      --user string       only tasks of this user's personal space (a user id; others than admins only their own)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor tasks](#scantor-tasks)	 - Manage tasks and their workspace files
+
+
+## scantor tasks move
+
+Move a task into a group or into your personal space
+
+### Synopsis
+
+Move a task with its workspace folder, revisions, test runs and bundles into another space. --group moves it into one of your groups (an id or a name; admins: any group) and --personal into your own personal space. Moving changes who can see and use it: the members of the target group, or only you, and nobody of the old space any more. A resource that already is in the target space is left as it is. A target you cannot create in is notFound (exit 2). The task's name must be free in the target space (alreadyExists otherwise), its folder must fit into the target workspace (payloadTooLarge), and a task that is being deleted or moved is refused (invalidState). Scans of the task stay where they are. Afterwards the task is addressed by its name in the new space (&lt;group&gt;/&lt;name&gt;, or the bare name for your personal space). A task is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
+
+```
+scantor tasks move <task> [flags]
+```
+
+### Examples
+
+```
+  scantor tasks move echo --group team-a
+  scantor tasks move team-a/echo --personal
+```
+
+### Options
+
+```
+      --group string   move the task into this group (id or name)
+  -h, --help           help for move
+      --personal       move the task into your personal space
 ```
 
 ### Options inherited from parent commands
@@ -3763,7 +4418,7 @@ Fast-forward a git-imported task to its remote
 
 ### Synopsis
 
-Fetch the git source of an imported task and replace its workspace folder when the remote is a fast-forward. Fails with gitDiverged when the workspace has local changes since the last import or pull, or when the remote history diverged; --force replaces the folder anyway. Pull never publishes a revision. A task is addressed by its name or its id.
+Fetch the git source of an imported task and replace its workspace folder when the remote is a fast-forward. Fails with gitDiverged when the workspace has local changes since the last import or pull, or when the remote history diverged; --force replaces the folder anyway. Pull never publishes a revision. The task's git credential must belong to the task's space: after a move, pull with --credential and a credential of the task's space, or with --no-credential; the pull stores that choice for later pulls. A task is addressed by its name, by &lt;group&gt;/&lt;name&gt; when it belongs to one of your groups (a bare name always means your personal space), or by its id.
 
 ```
 scantor tasks pull <task> [flags]
@@ -3773,13 +4428,16 @@ scantor tasks pull <task> [flags]
 
 ```
   scantor tasks pull echo
+  scantor tasks pull team-a/echo --credential 3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c
 ```
 
 ### Options
 
 ```
-      --force   replace the workspace folder even with local changes or a diverged remote
-  -h, --help    help for pull
+      --credential string   pull with this git credential of the task's space (an id) and store it for later pulls
+      --force               replace the workspace folder even with local changes or a diverged remote
+  -h, --help                help for pull
+      --no-credential       pull without a git credential and clear the stored one
 ```
 
 ### Options inherited from parent commands
@@ -3924,6 +4582,7 @@ scantor uploads [flags]
 * [scantor uploads delete](#scantor-uploads-delete)	 - Delete an uploaded file
 * [scantor uploads get](#scantor-uploads-get)	 - Show an uploaded file
 * [scantor uploads list](#scantor-uploads-list)	 - List uploaded files
+* [scantor uploads move](#scantor-uploads-move)	 - Move an uploaded file into a group or into your personal space
 
 
 ## scantor uploads create
@@ -3932,7 +4591,7 @@ Upload a newline-separated list file
 
 ### Synopsis
 
-Upload a newline-separated list file (- reads stdin). Every non-empty line, trimmed, becomes one analysis of a list-template scan that references the upload by id in its scan config. Uploads are content-addressed: uploading the same content again returns the existing upload.
+Upload a newline-separated list file (- reads stdin). Every non-empty line, trimmed, becomes one analysis of a list-template scan that references the upload by id in its scan config. The upload is stored in your personal space, or with --group in that group's space; a scan can only use uploads of its own space. Uploads are content-addressed per space: uploading the same content into the same space again returns the existing upload.
 
 ```
 scantor uploads create <file> [flags]
@@ -3942,14 +4601,16 @@ scantor uploads create <file> [flags]
 
 ```
   scantor uploads create domains.txt
+  scantor uploads create domains.txt --group team-a
   scantor scans start origins@latest --scan-config '{"upload": "<upload id>"}'
 ```
 
 ### Options
 
 ```
-  -h, --help          help for create
-      --name string   display name (default: the file name)
+      --group string   store the upload in this group's space (id or name) instead of your personal space
+  -h, --help           help for create
+      --name string    display name (default: the file name)
 ```
 
 ### Options inherited from parent commands
@@ -4027,18 +4688,64 @@ List uploaded files
 
 ### Synopsis
 
-List your uploaded list files, newest first.
+List the uploaded list files of one space, newest first: your personal space, or with --group the space of one of your groups (admins: any group).
 
 ```
 scantor uploads list [flags]
+```
+
+### Examples
+
+```
+  scantor uploads list
+  scantor uploads list --group team-a
 ```
 
 ### Options
 
 ```
       --cursor string   continue a previous listing (the cursor it printed)
+      --group string    list the uploads of this group (id or name) instead of your personal ones
   -h, --help            help for list
       --limit int       maximum number of items (server default 50, max 200)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor uploads](#scantor-uploads)	 - Upload list files for scans of the list template
+
+
+## scantor uploads move
+
+Move an uploaded file into a group or into your personal space
+
+### Synopsis
+
+Move an uploaded list file into another space. --group moves it into one of your groups (an id or a name; admins: any group) and --personal into your own personal space. Moving changes who can see and use it: the members of the target group, or only you, and nobody of the old space any more. A resource that already is in the target space is left as it is. A target you cannot create in is notFound (exit 2). The target space must not hold an upload with the same content (alreadyExists), and an upload that a scan or a running test run outside the target space uses is refused (uploadInUse).
+
+```
+scantor uploads move <upload> [flags]
+```
+
+### Examples
+
+```
+  scantor uploads move 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f --group team-a
+  scantor uploads move 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f --personal
+```
+
+### Options
+
+```
+      --group string   move the upload into this group (id or name)
+  -h, --help           help for move
+      --personal       move the upload into your personal space
 ```
 
 ### Options inherited from parent commands
@@ -4127,7 +4834,7 @@ Show the account of SCANTOR_TOKEN
 
 ### Synopsis
 
-Show which orchestrator the CLI talks to (SCANTOR_URL) and the account the API key in SCANTOR_TOKEN belongs to. Useful to check the CLI configuration.
+Show which orchestrator the CLI talks to (SCANTOR_URL) and the account the API key in SCANTOR_TOKEN belongs to, with the groups you are a member of. Useful to check the CLI configuration.
 
 ```
 scantor whoami [flags]

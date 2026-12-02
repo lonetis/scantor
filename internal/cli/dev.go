@@ -38,6 +38,7 @@ const (
 // devOptions are the flags of `dev run` and `dev debug` (docs/tasks.md §11.4).
 type devOptions struct {
 	taskConfig, scanConfig, analysisConfig string
+	group                                  string
 	limit, maxAttempts                     int
 	timeout                                time.Duration
 	remote, force, debug                   bool
@@ -88,7 +89,9 @@ const devRunLong = "Build the task folder on the local Docker daemon (as validat
 	"to .scantor/out/<timestamp>/files/ in the folder.\n\n" +
 	"With --remote, or SCANTOR_DEV_MODE=remote (set in the editor), the run is a test run on the platform: " +
 	"outside the editor the folder is first uploaded into the task's workspace without publishing (--force " +
-	"replaces unpublished workspace changes), then the test run is followed and its files are downloaded. " +
+	"replaces unpublished workspace changes; --group uploads into that group's task instead of your personal " +
+	"one), then the test run is followed and its files are downloaded; inside the editor the folder names " +
+	"the task (<group>/<task> below the group workspaces). " +
 	"Through a tunnel URL (SCANTOR_URL is the master's Cloudflare Tunnel) the files are not downloaded, because " +
 	"their presigned links point at S3, which only the public URL reaches: a warning names that URL, and the " +
 	"exit code is the test run's.\n\n" +
@@ -116,6 +119,7 @@ func newDevRunCommand(app *App) *cobra.Command {
 	opts.addFlags(cmd, 5)
 	cmd.Flags().BoolVar(&opts.remote, "remote", false, "run a test run on the platform instead of local Docker")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "with --remote: replace unpublished changes of the platform workspace")
+	cmd.Flags().StringVar(&opts.group, "group", "", "with --remote: upload into this group's space (id or name) instead of your personal space")
 	return cmd
 }
 
@@ -148,6 +152,14 @@ func devCommand(cmd *cobra.Command, app *App, args []string, opts devOptions) er
 		return err
 	}
 	remote := opts.remote || cfg.DevMode == DevModeRemote
+	if opts.group != "" {
+		if !remote {
+			return UsageError(errors.New("--group needs --remote: a local run uses no platform space"))
+		}
+		if err := apiCheckGroupRef("--group", opts.group); err != nil {
+			return err
+		}
+	}
 	if opts.debug && remote {
 		return PlatformError(errors.New("debugging needs local Docker; SCANTOR_DEV_MODE=remote runs test runs on the platform, which cannot be debugged"))
 	}
@@ -293,7 +305,15 @@ func moreSuffix(n int) string {
 // ── remote mode ──────────────────────────────────────────────────────────────
 
 func devRemote(ctx context.Context, app *App, cfg Config, dir string, opts devOptions, configs devConfigs, printer *devPrinter) error {
-	task, inEditor, err := editorTask(cfg.Workspace, dir)
+	roots := editorRootsOf(cfg)
+	folder, inEditor, err := editorFolder(roots, dir)
+	if err != nil {
+		return err
+	}
+	if err := editorCheckGroup(ctx, app, folder, inEditor, opts.group); err != nil {
+		return err
+	}
+	task, _, err := editorTask(roots, dir)
 	if err != nil {
 		return err
 	}
@@ -302,11 +322,12 @@ func devRemote(ctx context.Context, app *App, cfg Config, dir string, opts devOp
 		return err
 	}
 	if !inEditor {
-		up, _, err := uploadFolder(ctx, app, client, dir, api.UploadTaskOptions{NoPublish: true, Force: opts.force})
+		up, _, err := uploadFolder(ctx, app, client, dir, api.UploadTaskOptions{NoPublish: true, Force: opts.force, Group: opts.group})
 		if err != nil {
 			return err
 		}
-		task = up.Task.Name
+		// By id: a group's task never resolves by its bare name, which means the personal space.
+		task = up.Task.ID
 	}
 	body := api.TestTask{
 		TaskConfig:     configs.task,
@@ -662,7 +683,7 @@ func (p *devPrinter) filesWritten(n int) {
 
 func (p *devPrinter) testRunCreated(run *api.TestRun) {
 	if !p.out.JSON() {
-		p.out.Infof("test run %s of task %s: %s", run.ID, run.TaskName, run.State)
+		p.out.Infof("test run %s of task %s: %s", run.ID, run.Qualify(run.TaskName), run.State)
 	}
 }
 

@@ -47,10 +47,12 @@ type RevisionPointer struct {
 	CreatedAt  Time   `json:"createdAt"`
 }
 
-// Task is the API representation of a task (docs/api.md §2).
+// Task is the API representation of a task (docs/api.md §2). UserID is the creator; the space fields say
+// where it lives, and Qualify(Name) is the name that addresses it.
 type Task struct {
-	ID                  string           `json:"id"`
-	UserID              string           `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	Name                string           `json:"name"`
 	Language            string           `json:"language"`
 	Description         string           `json:"description,omitempty"`
@@ -64,12 +66,14 @@ type Task struct {
 	UpdatedAt           Time             `json:"updatedAt"`
 }
 
-// CreateTask is the body of createTask.
+// CreateTask is the body of createTask. Group (id or name) creates the task in that group space; empty
+// means the caller's personal space.
 type CreateTask struct {
 	Name        string `json:"name"`
 	Language    string `json:"language"`
 	Template    string `json:"template,omitempty"`
 	Description string `json:"description,omitempty"`
+	Group       string `json:"group,omitempty"`
 }
 
 // UploadTaskOptions are the query parameters of uploadTask.
@@ -79,6 +83,9 @@ type UploadTaskOptions struct {
 	Force     bool
 	Message   string
 	Wait      int
+	// Group (id or name) is the space the manifest name is looked up and created in; empty means the
+	// caller's personal space.
+	Group string
 }
 
 // UploadTaskResult is the response of uploadTask.
@@ -165,10 +172,12 @@ const (
 )
 
 // Revision is the API representation of a revision (docs/api.md §2). Manifest is the normalised
-// manifest as stored (internal/manifest.Manifest).
+// manifest as stored (internal/manifest.Manifest). UserID is the publisher; the space is the task's, and
+// Ref is qualified (<group>/<task>@<number>) for a task of a group.
 type Revision struct {
-	ID               string             `json:"id"`
-	UserID           string             `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	TaskID           string             `json:"taskId"`
 	TaskName         string             `json:"taskName"`
 	Number           int                `json:"number"`
@@ -278,10 +287,12 @@ const (
 	TestRunCancelled = "cancelled"
 )
 
-// TestRun is the API representation of a test run (docs/api.md §2).
+// TestRun is the API representation of a test run (docs/api.md §2). UserID is the user who started it;
+// the space is the task's.
 type TestRun struct {
-	ID          string            `json:"id"`
-	UserID      string            `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	TaskID      string            `json:"taskId"`
 	TaskName    string            `json:"taskName"`
 	State       string            `json:"state"`
@@ -400,9 +411,11 @@ type ScaffoldInfo struct {
 	Templates []string `json:"templates"`
 }
 
-// Upload is an uploaded list file (docs/api.md §4.9).
+// Upload is an uploaded list file (docs/api.md §4.9), content-addressed per space. UserID is the creator.
 type Upload struct {
-	ID          string `json:"id"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	Kind        string `json:"kind"`
 	Name        string `json:"name"`
 	ContentType string `json:"contentType"`
@@ -413,9 +426,12 @@ type Upload struct {
 	CreatedAt   Time   `json:"createdAt"`
 }
 
-// GitCredential is a stored git credential (never with its secret).
+// GitCredential is a stored git credential (never with its secret); its name is unique per space. UserID
+// is the creator.
 type GitCredential struct {
-	ID         string `json:"id"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
 	Host       string `json:"host"`

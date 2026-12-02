@@ -22,7 +22,8 @@ func init() {
 }
 
 const apiRevisionRefHelp = "A revision is addressed as <task>@<number>, <task>@latest (the newest ready revision), " +
-	"<task>@<revisionId> or <task> (= <task>@latest)."
+	"<task>@<revisionId> or <task> (= <task>@latest), where <task> is a task name, <group>/<name> for a task of " +
+	"one of your groups (team-a/echo@3), or a task id."
 
 const apiRevisionFailedHelp = "A failed build exits with code 2 when the task content is invalid (pack, " +
 	"static, build, describe or check errors) and 3 when it failed for a platform reason (push, platform)."
@@ -75,7 +76,8 @@ func newRevisionsGetCommand(app *App) *cobra.Command {
 			"errors. With --wait the command waits until the revision is ready or failed. " + apiRevisionFailedHelp +
 			" " + apiRevisionRefHelp,
 		Example: `  scantor revisions get echo@3
-  scantor revisions get echo@latest -o json`,
+  scantor revisions get echo@latest -o json
+  scantor revisions get team-a/echo@3`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := wait.validate(); err != nil {
@@ -142,7 +144,7 @@ func newRevisionsPublishCommand(app *App) *cobra.Command {
 				if !out.JSON() {
 					out.Infof("published %s; waiting for the build…", rev.Ref)
 				}
-				if rev, err = apiWaitRevision(ctx, client, args[0], rev.ID, wait.timeout); err != nil {
+				if rev, err = apiWaitRevisionOf(ctx, client, rev, wait.timeout); err != nil {
 					return err
 				}
 			}
@@ -172,6 +174,22 @@ func apiWaitRevision(ctx context.Context, client *api.Client, task, revision str
 			return nil, false, err
 		}
 		return rev, apiRevisionSettled(rev.State), nil
+	})
+}
+
+// apiWaitRevisionOf waits for a revision addressed by its task id and its id, so neither a move of the
+// task nor a task of the same name in another space can redirect the wait.
+func apiWaitRevisionOf(ctx context.Context, client *api.Client, rev *api.Revision, timeout time.Duration) (*api.Revision, error) {
+	task := rev.TaskID
+	if task == "" {
+		task = rev.TaskName
+	}
+	return apiPollUntil(ctx, timeout, "revision "+rev.Ref, func(ctx context.Context, wait int) (*api.Revision, bool, error) {
+		next, err := client.GetRevision(ctx, task, rev.ID, wait)
+		if err != nil {
+			return nil, false, err
+		}
+		return next, apiRevisionSettled(next.State), nil
 	})
 }
 

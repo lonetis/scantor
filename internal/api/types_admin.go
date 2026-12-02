@@ -102,7 +102,9 @@ type Account struct {
 	CanRunPrivileged bool               `json:"canRunPrivileged"`
 	MaxWorkers       int                `json:"maxWorkers"`
 	Credentials      AccountCredentials `json:"credentials"`
-	CreatedAt        Time               `json:"createdAt"`
+	// Groups are the groups the user is a member of.
+	Groups    []GroupRef `json:"groups"`
+	CreatedAt Time       `json:"createdAt"`
 }
 
 // APIKey is the API representation of an API key (never with the key itself).

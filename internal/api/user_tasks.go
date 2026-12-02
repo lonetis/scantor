@@ -67,13 +67,15 @@ type DeleteTaskFilesResult struct {
 	Workspace WorkspaceRef `json:"workspace"`
 }
 
-// ImportGitTask is the body of importGitTask.
+// ImportGitTask is the body of importGitTask. Group (id or name) imports into that group space (the
+// credential must be in it too); empty means the caller's personal space.
 type ImportGitTask struct {
 	URL          string   `json:"url"`
 	Ref          string   `json:"ref,omitempty"`
 	Path         string   `json:"path,omitempty"`
 	CredentialID string   `json:"credentialId,omitempty"`
 	Select       []string `json:"select,omitempty"`
+	Group        string   `json:"group,omitempty"`
 }
 
 // GitCandidate is a task folder found by importGitTask.
@@ -91,9 +93,29 @@ type ImportGitResult struct {
 	Candidates []GitCandidate `json:"candidates"`
 }
 
-// PullGitTask is the body of pullGitTask.
+// PullGitTask is the body of pullGitTask. CredentialID (a credential of the task's space) replaces the
+// stored git credential and NoCredential (sent as `"credentialId": null`) clears it; neither keeps the
+// stored one. NoCredential wins over CredentialID.
 type PullGitTask struct {
-	Force bool `json:"force,omitempty"`
+	Force        bool   `json:"force,omitempty"`
+	CredentialID string `json:"-"`
+	NoCredential bool   `json:"-"`
+}
+
+// MarshalJSON writes the three-state credential: omitted, a credential id, or null (NoCredential).
+func (b PullGitTask) MarshalJSON() ([]byte, error) {
+	type plain PullGitTask
+	out := struct {
+		plain
+		CredentialID any `json:"credentialId,omitempty"`
+	}{plain: plain(b)}
+	switch {
+	case b.NoCredential:
+		out.CredentialID = nullValue{}
+	case b.CredentialID != "":
+		out.CredentialID = b.CredentialID
+	}
+	return marshalNoEscape(out)
 }
 
 // PullGitResult is the response of pullGitTask.

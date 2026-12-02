@@ -35,10 +35,13 @@ type apiFake struct {
 
 type apiFakeRequest struct {
 	Method string
-	Path   string
-	Query  url.Values
-	Header http.Header
-	Body   []byte
+	// Path is the decoded path the routes match: a group's qualified name team-a%2Fecho reads team-a/echo.
+	Path string
+	// EscapedPath is the path as sent, so tests can tell a %2F inside a segment from a separator.
+	EscapedPath string
+	Query       url.Values
+	Header      http.Header
+	Body        []byte
 }
 
 func newAPIFake(t *testing.T) *apiFake {
@@ -49,7 +52,7 @@ func newAPIFake(t *testing.T) *apiFake {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		key := r.Method + " " + r.URL.Path
 		f.mu.Lock()
-		f.requests = append(f.requests, apiFakeRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body})
+		f.requests = append(f.requests, apiFakeRequest{Method: r.Method, Path: r.URL.Path, EscapedPath: r.URL.EscapedPath(), Query: r.URL.Query(), Header: r.Header.Clone(), Body: body})
 		h := f.handlers[key]
 		f.mu.Unlock()
 		if h == nil {

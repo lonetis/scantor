@@ -26,7 +26,7 @@ func newWhoamiCommand(app *App) *cobra.Command {
 		Use:   "whoami",
 		Short: "Show the account of SCANTOR_TOKEN",
 		Long: "Show which orchestrator the CLI talks to (SCANTOR_URL) and the account the API key in " +
-			"SCANTOR_TOKEN belongs to. Useful to check the CLI configuration.",
+			"SCANTOR_TOKEN belongs to, with the groups you are a member of. Useful to check the CLI configuration.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := app.APIClient()
@@ -46,6 +46,11 @@ func newWhoamiCommand(app *App) *cobra.Command {
 				kv.add("role", account.Role)
 				kv.add("privileged", apiYesNo(account.CanRunPrivileged))
 				kv.add("max workers", apiUserWorkerCap(account.MaxWorkers))
+				names := make([]string, 0, len(account.Groups))
+				for _, g := range account.Groups {
+					names = append(names, g.Name)
+				}
+				kv.add("groups", strings.Join(names, ", "))
 				return kv.write(w)
 			})
 		},

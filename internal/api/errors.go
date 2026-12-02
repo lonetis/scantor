@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Error codes of the REST API error envelope (docs/api.md §1.7).
@@ -29,6 +30,7 @@ const (
 	CodeGitDiverged                = "gitDiverged"
 	CodeTaskInUse                  = "taskInUse"
 	CodeUploadInUse                = "uploadInUse"
+	CodeGroupInUse                 = "groupInUse"
 	CodeRevisionNotReady           = "revisionNotReady"
 	CodeRevisionUnavailable        = "revisionUnavailable"
 	CodeBundleUnsupported          = "bundleUnsupported"
@@ -226,8 +228,16 @@ func decodeError(status int, method, path, requestID string, body []byte) *Error
 	}
 	e.Code = codeForStatus(status)
 	e.Message = truncate(string(body), 512)
+	if (status == http.StatusBadRequest || status == http.StatusNotFound) && strings.Contains(path, "%2F") {
+		e.Message = strings.TrimSpace(e.Message + " " + encodedSlashHint)
+	}
 	return e
 }
+
+// encodedSlashHint explains a non-scantor 400 or 404 of a path with a <group>/<name> reference, which
+// travels as one segment with its slash encoded: a proxy that refuses or decodes %2F breaks it.
+const encodedSlashHint = "(this answer did not come from scantor: a proxy in front of it may refuse or decode the %2F of a " +
+	"<group>/<name> reference; it must pass encoded slashes unchanged)"
 
 func codeForStatus(status int) string {
 	switch status {

@@ -33,25 +33,32 @@ func init() {
 	registerCommand("scripts", newScriptsDeleteCommand)
 	registerCommand("scripts", newScriptsInitCommand)
 	registerCommand("scripts", newScriptsPushCommand)
+	registerCommand("scripts", newScriptsMoveCommand)
 	registerCommand("scripts files", newScriptsFilesListCommand)
 	registerCommand("scripts files", newScriptsFilesReadCommand)
 	registerCommand("scripts files", newScriptsFilesWriteCommand)
 	registerCommand("scripts files", newScriptsFilesDeleteCommand)
 }
 
-const scriptsArgHelp = "A script is addressed by its name or its id."
+const scriptsArgHelp = "A script is addressed by its name, by <group>/<name> when it belongs to one of your groups " +
+	"(a bare name always means your personal space), or by its id."
 
 func newScriptsListCommand(app *App) *cobra.Command {
 	var query api.ListScriptsQuery
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List scripts",
-		Long:  "List your scripts, newest first. Admins see every user's scripts and may filter with --user.",
+		Long: "List scripts, newest first. Scripts of a group are shown as <group>/<name>, the name that " +
+			"addresses them. " + apiSpaceListHelp,
 		Example: `  scantor scripts list
-  scantor scripts list --search csp -o json`,
+  scantor scripts list --search csp -o json
+  scantor scripts list --group team-a`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := apiCheckLimit(query.Limit, 200); err != nil {
+				return err
+			}
+			if err := apiCheckSpaceSelector(query.SpaceSelector); err != nil {
 				return err
 			}
 			client, err := app.APIClient()
@@ -69,7 +76,7 @@ func newScriptsListCommand(app *App) *cobra.Command {
 					if r := s.LatestRun; r != nil {
 						run, state = r.ID, r.State
 					}
-					t.Add(s.Name, s.Language, run, state, apiTimeValue(s.UpdatedAt))
+					t.Add(s.Qualify(s.Name), s.Language, run, state, apiTimeValue(s.UpdatedAt))
 				}
 				return t.Write(w)
 			})
@@ -80,7 +87,7 @@ func newScriptsListCommand(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&query.Q, "search", "", "only scripts whose name or description contains this text")
-	cmd.Flags().StringVar(&query.UserID, "user", "", "only scripts of this user id (admins)")
+	apiSpaceListFlags(cmd, &query.SpaceSelector, "scripts")
 	apiPageFlags(cmd, &query.PageQuery, 200)
 	return cmd
 }
@@ -90,7 +97,7 @@ func newScriptsGetCommand(app *App) *cobra.Command {
 		Use:     "get <script>",
 		Short:   "Show a script",
 		Long:    "Show a script with its cached folder status, the schemas its code reported and its recent runs. " + scriptsArgHelp,
-		Example: "  scantor scripts get csp-report",
+		Example: "  scantor scripts get csp-report\n  scantor scripts get team-a/csp-report",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := app.APIClient()
@@ -108,8 +115,9 @@ func newScriptsGetCommand(app *App) *cobra.Command {
 
 func scriptsWriteScript(w io.Writer, s *api.Script) error {
 	var kv apiKV
-	kv.add("name", s.Name)
+	kv.add("name", s.Qualify(s.Name))
 	kv.add("id", s.ID)
+	apiAddGroupRow(&kv, s.SpaceFields)
 	kv.add("language", s.Language)
 	kv.add("description", apiDeref(s.Description))
 	kv.add("source", s.Source.Kind)
@@ -156,11 +164,19 @@ func newScriptsCreateCommand(app *App) *cobra.Command {
 		Use:   "create <name>",
 		Short: "Create a script from the scaffold",
 		Long: "Create a script on the platform and scaffold its folder (a working example that reads the results " +
-			"of a scan). Edit it in the browser editor, with 'scantor scripts files' or locally (see 'scantor " +
+			"of a scan). The script is created in your personal space, or with --group in that group's space, " +
+			"where every member can use it as <group>/<name> and it reads the group's scans; names are unique per " +
+			"space. Edit it in the browser editor, with 'scantor scripts files' or locally (see 'scantor " +
 			"scripts init' and 'scantor scripts push').",
-		Example: `  scantor scripts create csp-report --description "Count the sites that send a CSP header"`,
-		Args:    cobra.ExactArgs(1),
+		Example: `  scantor scripts create csp-report --description "Count the sites that send a CSP header"
+  scantor scripts create csp-report --group team-a`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if body.Group != "" {
+				if err := apiCheckGroupRef("--group", body.Group); err != nil {
+					return err
+				}
+			}
 			body.Name = args[0]
 			client, err := app.APIClient()
 			if err != nil {
@@ -171,12 +187,13 @@ func newScriptsCreateCommand(app *App) *cobra.Command {
 				return err
 			}
 			return app.Output().Print(script, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "created script %s (%s, id %s)\n", script.Name, script.Language, script.ID)
+				_, err := fmt.Fprintf(w, "created script %s (%s, id %s)\n", script.Qualify(script.Name), script.Language, script.ID)
 				return err
 			})
 		},
 	}
 	cmd.Flags().StringVar(&body.Description, "description", "", "short description")
+	cmd.Flags().StringVar(&body.Group, "group", "", "create the script in this group's space (id or name) instead of your personal space")
 	return cmd
 }
 
@@ -333,18 +350,24 @@ type scriptsPushResult struct {
 
 func newScriptsPushCommand(app *App) *cobra.Command {
 	var force bool
+	var target apiTargetFlags
 	cmd := &cobra.Command{
 		Use:   "push [dir]",
 		Short: "Upload a script folder",
 		Long: "Pack the script folder locally and upload it. The name in scantor-script.yaml selects or creates " +
-			"the script, and the upload replaces its folder on the platform. The upload fails with workspaceDirty " +
+			"the script in your personal space, or with --group in that group's space, and the upload replaces " +
+			"its folder on the platform. The upload fails with workspaceDirty " +
 			"when the platform folder has changes that were never uploaded (for example editor edits); --force " +
 			"replaces them. Scripts have no revisions: the next run uses the uploaded folder.\n\n" +
-			"Inside the editor (SCANTOR_WORKSPACE set and the folder below .scripts/) the folder already is the " +
-			"script's folder, so nothing is uploaded.",
-		Example: "  scantor scripts push\n  scantor scripts push ./csp-report --force",
+			"Inside the editor (SCANTOR_WORKSPACE set and the folder below .scripts/, or SCANTOR_GROUP_WORKSPACES " +
+			"set and the folder below <group>/.scripts/) the folder already is the script's folder, so nothing is " +
+			"uploaded.",
+		Example: "  scantor scripts push\n  scantor scripts push ./csp-report --force\n  scantor scripts push ./csp-report --group team-a",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := target.validate(); err != nil {
+				return err
+			}
 			dir := "."
 			if len(args) == 1 {
 				dir = args[0]
@@ -353,26 +376,30 @@ func newScriptsPushCommand(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			folder, inEditor, err := pushFolderKind(cfg.Workspace, dir)
+			folder, inEditor, err := pushFolderKind(editorRootsOf(cfg), dir)
 			if err != nil {
+				return err
+			}
+			if err := editorCheckGroup(cmd.Context(), app, folder, inEditor, target.group); err != nil {
 				return err
 			}
 			if folder.kind != editorKindScript {
 				if inEditor {
-					return UsageError(fmt.Errorf("%s belongs to task %s; push it with 'scantor push'", dir, folder.name))
+					return UsageError(fmt.Errorf("%s belongs to task %s; push it with 'scantor push'", dir, folder.ref()))
 				}
 				return ValidationError(fmt.Errorf("%s has no %s; give a script folder", dir, manifest.ScriptFileName))
 			}
-			return scriptsPush(cmd.Context(), app, dir, folder.name, inEditor, force)
+			return scriptsPush(cmd.Context(), app, dir, folder.ref(), inEditor, force, target.group)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "replace a platform folder with changes that were never uploaded")
+	target.addGroup(cmd, "upload into this group's space (id or name) instead of your personal space")
 	return cmd
 }
 
-// scriptsPush uploads a script folder (or, inside the editor, only shows the script) and prints the
-// outcome.
-func scriptsPush(ctx context.Context, app *App, dir, name string, inEditor, force bool) error {
+// scriptsPush uploads a script folder into the personal space or group (or, inside the editor, only shows
+// the script named by its folder, <group>/<name> for a group's) and prints the outcome.
+func scriptsPush(ctx context.Context, app *App, dir, name string, inEditor, force bool, group string) error {
 	client, err := app.APIClient()
 	if err != nil {
 		return err
@@ -385,7 +412,7 @@ func scriptsPush(ctx context.Context, app *App, dir, name string, inEditor, forc
 		}
 		res.Script = script
 	} else {
-		up, summary, err := scriptsUploadFolder(ctx, app, client, dir, force)
+		up, summary, err := scriptsUploadFolder(ctx, app, client, dir, force, group)
 		if err != nil {
 			return err
 		}
@@ -399,17 +426,18 @@ func scriptsPush(ctx context.Context, app *App, dir, name string, inEditor, forc
 		case res.Created:
 			verb = "Created script"
 		}
-		_, err := fmt.Fprintf(w, "%s %s\nStart a run with 'scantor scripts run %s --scan <scanId>'\n", verb, res.Script.Name, res.Script.Name)
+		name := res.Script.Qualify(res.Script.Name)
+		_, err := fmt.Fprintf(w, "%s %s\nStart a run with 'scantor scripts run %s --scan <scanId>'\n", verb, name, name)
 		return err
 	})
 }
 
-// scriptsUploadFolder packs a script folder and streams it to uploadScript. Like uploadFolder it applies
-// the content rules but none of the instance's caps.
-func scriptsUploadFolder(ctx context.Context, app *App, client *api.Client, dir string, force bool) (*api.UploadScriptResult, *taskpipe.Summary, error) {
+// scriptsUploadFolder packs a script folder and streams it to uploadScript (into group's space when group is
+// set). Like uploadFolder it applies the content rules but none of the instance's caps.
+func scriptsUploadFolder(ctx context.Context, app *App, client *api.Client, dir string, force bool, group string) (*api.UploadScriptResult, *taskpipe.Summary, error) {
 	var res *api.UploadScriptResult
 	summary, err := uploadPack(ctx, app, dir, editorKindScript, func(body io.Reader) (err error) {
-		res, err = client.UploadScript(ctx, body, api.UploadScriptOptions{Force: force})
+		res, err = client.UploadScript(ctx, body, api.UploadScriptOptions{Force: force, Group: group})
 		return err
 	})
 	if err != nil {
@@ -417,6 +445,43 @@ func scriptsUploadFolder(ctx context.Context, app *App, client *api.Client, dir 
 			"the script folder on the platform has changes that were never uploaded; use 'scantor scripts push --force' to replace them"))
 	}
 	return res, summary, nil
+}
+
+func newScriptsMoveCommand(app *App) *cobra.Command {
+	var target apiTargetFlags
+	cmd := &cobra.Command{
+		Use:   "move <script>",
+		Short: "Move a script into a group or into your personal space",
+		Long: "Move a script with its folder and runs into another space. " + apiMoveHelp + " The script's name " +
+			"must be free in the target space (alreadyExists otherwise) and its folder must fit into the target " +
+			"workspace (payloadTooLarge); a script that is being deleted or moved, or that has an active run, is " +
+			"refused (invalidState). Its runs then read only scans of the new space. " +
+			scriptsArgHelp,
+		Example: `  scantor scripts move csp-report --group team-a
+  scantor scripts move team-a/csp-report --personal`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body, err := target.moveTarget()
+			if err != nil {
+				return err
+			}
+			client, err := app.APIClient()
+			if err != nil {
+				return err
+			}
+			script, err := client.MoveScript(cmd.Context(), args[0], body)
+			if err != nil {
+				return interruptedOr(cmd.Context(), err)
+			}
+			return app.Output().Print(script, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "script %s is in %s\n", script.Qualify(script.Name), apiMoveTargetText(script.SpaceFields))
+				return err
+			})
+		},
+	}
+	target.addGroup(cmd, "move the script into this group (id or name)")
+	target.addPersonal(cmd, "move the script into your personal space")
+	return cmd
 }
 
 // ── files ────────────────────────────────────────────────────────────────────

@@ -94,10 +94,12 @@ type Breaker struct {
 	WindowMs  int64   `json:"windowMs"`
 }
 
-// Scan is the API representation of a scan (docs/api.md §2).
+// Scan is the API representation of a scan (docs/api.md §2). UserID is the user who started it; the
+// space fields say where the scan lives (it may differ from the space of its task).
 type Scan struct {
-	ID          string          `json:"id"`
-	UserID      string          `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	Name        string          `json:"name,omitempty"`
 	Task        NamedRef        `json:"task"`
 	Revision    ScanRevision    `json:"revision"`
@@ -135,8 +137,9 @@ type ScanSummarySettings struct {
 
 // ScanSummary is the list representation of a scan.
 type ScanSummary struct {
-	ID              string              `json:"id"`
-	UserID          string              `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	Name            string              `json:"name,omitempty"`
 	Task            NamedRef            `json:"task"`
 	Revision        ScanRevisionRef     `json:"revision"`
@@ -191,7 +194,9 @@ type NodeSelectorPatch struct {
 	Labels map[string]string `json:"labels,omitzero"`
 }
 
-// StartScan is the body of startScan.
+// StartScan is the body of startScan. The scan lands in the space of the revision's task unless Group (a
+// group id or name) or Personal (the caller's personal space, sent as `"group": null`) says otherwise;
+// Personal wins over Group.
 type StartScan struct {
 	Revision   string          `json:"revision"`
 	Name       string          `json:"name,omitempty"`
@@ -199,14 +204,33 @@ type StartScan struct {
 	ScanConfig json.RawMessage `json:"scanConfig,omitempty"`
 	Settings   *SettingsPatch  `json:"settings,omitempty"`
 	Confirm    bool            `json:"confirm,omitempty"`
+	Group      string          `json:"-"`
+	Personal   bool            `json:"-"`
 }
 
-// ListScansQuery holds the parameters of listScans.
+// MarshalJSON writes the three-state group: omitted, a group id or name, or null (Personal).
+func (s StartScan) MarshalJSON() ([]byte, error) {
+	type plain StartScan
+	out := struct {
+		plain
+		Group any `json:"group,omitempty"`
+	}{plain: plain(s)}
+	switch {
+	case s.Personal:
+		out.Group = nullValue{}
+	case s.Group != "":
+		out.Group = s.Group
+	}
+	return marshalNoEscape(out)
+}
+
+// ListScansQuery holds the parameters of listScans. Task is a task id, name or qualified name; the space
+// selector keeps one space (Group, UserID) or the caller's own spaces (Mine).
 type ListScansQuery struct {
 	PageQuery
+	SpaceSelector
 	States []string
 	Task   string
-	UserID string
 	// Q filters by a case-insensitive substring of the scan name (≤ 64 characters).
 	Q string
 }
@@ -422,10 +446,11 @@ const (
 	ExportFailed  = "failed"
 )
 
-// Export is the API representation of a background export.
+// Export is the API representation of a background export; it lives in the space of its scan.
 type Export struct {
-	ID         string          `json:"id"`
-	UserID     string          `json:"userId"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	SpaceFields
 	ScanID     string          `json:"scanId"`
 	Format     string          `json:"format"`
 	Filter     json.RawMessage `json:"filter"`

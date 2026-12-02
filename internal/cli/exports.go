@@ -211,23 +211,27 @@ func apiWriteExport(w io.Writer, e *api.Export) error {
 }
 
 func newExportsListCommand(app *App) *cobra.Command {
-	var scanID string
-	var page api.PageQuery
+	var query api.ListExportsQuery
 	cmd := &cobra.Command{
-		Use:     "list",
-		Short:   "List background exports",
-		Long:    "List your background exports, newest first.",
-		Example: "  scantor exports list --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
-		Args:    cobra.NoArgs,
+		Use:   "list",
+		Short: "List background exports",
+		Long: "List background exports, newest first. An export belongs to the space of its scan. " +
+			apiSpaceListHelp,
+		Example: `  scantor exports list --scan 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f
+  scantor exports list --group team-a`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := apiCheckLimit(page.Limit, 200); err != nil {
+			if err := apiCheckLimit(query.Limit, 200); err != nil {
+				return err
+			}
+			if err := apiCheckSpaceSelector(query.SpaceSelector); err != nil {
 				return err
 			}
 			client, err := app.APIClient()
 			if err != nil {
 				return err
 			}
-			list, err := client.ListExports(cmd.Context(), scanID, page)
+			list, err := client.ListExports(cmd.Context(), query)
 			if err != nil {
 				return err
 			}
@@ -244,8 +248,9 @@ func newExportsListCommand(app *App) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&scanID, "scan", "", "only exports of this scan")
-	apiPageFlags(cmd, &page, 200)
+	cmd.Flags().StringVar(&query.ScanID, "scan", "", "only exports of this scan")
+	apiSpaceListFlags(cmd, &query.SpaceSelector, "exports")
+	apiPageFlags(cmd, &query.PageQuery, 200)
 	return cmd
 }
 
