@@ -147,6 +147,8 @@ export function workerDoc(id: string, overrides: Partial<WorkerDoc> = {}): Worke
   return {
     _id: id,
     userId: USER_ID,
+    spaceId: USER_ID,
+    groupId: null,
     scanId: SCAN_ID,
     role: 'runner',
     nodeId: NODE_ID,
@@ -178,6 +180,8 @@ export function scanDoc(overrides: Partial<ScanDoc> = {}): ScanDoc {
   return {
     _id: SCAN_ID,
     userId: USER_ID,
+    spaceId: USER_ID,
+    groupId: null,
     name: 'tranco top 100k',
     task: { id: TASK_ID, name: 'origins' },
     revision: {
