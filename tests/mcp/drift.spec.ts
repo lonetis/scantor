@@ -39,6 +39,7 @@ test.describe('MCP documentation drift', () => {
             'list_nodes',
             'start_script_run',
             'get_script_run_logs',
+            'list_groups',
           ]),
         )
         expect([...(mentioned.get('start_scan') ?? [])]).toEqual(expect.arrayContaining(['docs/guide/mcp.md', 'skills/scantor-scans/SKILL.md']))
@@ -55,7 +56,9 @@ test.describe('MCP documentation drift', () => {
 
   test('every scantor command mentioned in the skills and guides exists in the CLI reference', { tag: ['@MCP-017'] }, async () => {
     const commands = cliCommands()
-    expect([...commands.keys()]).toEqual(expect.arrayContaining(['', 'push', 'scans start', 'scans worker logs', 'dev run', 'uploads create']))
+    expect([...commands.keys()]).toEqual(
+      expect.arrayContaining(['', 'push', 'scans start', 'scans worker logs', 'dev run', 'uploads create', 'groups list', 'tasks move', 'credentials create']),
+    )
     const mentions = documents().flatMap(({ file, text }) => cliMentions(file, text))
     expect(mentions.filter((mention) => mention.words.join(' ') === 'dev run').length, 'the parser finds the documented dev run calls').toBeGreaterThan(0)
     const unknown = mentions

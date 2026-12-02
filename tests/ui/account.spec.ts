@@ -103,7 +103,7 @@ test.describe('account page of the tenant', () => {
 test.describe('account changes', () => {
   test.use({ pageUser: 'fresh' })
 
-  test('the profile saves the name, changes the email and shows role and limits', { tag: ['@UI-ACCT-002'] }, async ({ page, freshUser, freshApi }) => {
+  test('the profile saves the name, changes the email and shows role, limits and groups', { tag: ['@UI-ACCT-002'] }, async ({ page, freshUser, freshApi }) => {
     await openPage(page, '/account')
     const profile = section(page, 'Profile')
     const nameInput = profile.getByRole('textbox', { name: 'Name' })
@@ -112,12 +112,15 @@ test.describe('account changes', () => {
 
     const facts = profile.locator('dl')
     await expect(facts.locator('dt', { hasText: 'Role' }).locator('xpath=following-sibling::dd[1]')).toHaveText('user')
+    // The permission and the limit are those of the personal space; a group space has its own.
     await expect(facts.locator('dt', { hasText: 'Privileged tasks' }).locator('xpath=following-sibling::dd[1]')).toHaveText(
-      account.canRunPrivileged ? 'allowed' : 'not allowed',
+      `${account.canRunPrivileged ? 'allowed' : 'not allowed'} (personal space)`,
     )
     await expect(facts.locator('dt', { hasText: 'Worker limit' }).locator('xpath=following-sibling::dd[1]')).toHaveText(
-      account.maxWorkers === 0 ? 'unlimited' : new Intl.NumberFormat('en-US').format(account.maxWorkers),
+      `${account.maxWorkers === 0 ? 'unlimited' : new Intl.NumberFormat('en-US').format(account.maxWorkers)} (personal space)`,
     )
+    // A fresh user is in no group.
+    await expect(facts.locator('dt', { hasText: 'Groups' }).locator('xpath=following-sibling::dd[1]')).toHaveText('none; admins add you to groups')
     await expect(facts.locator('dt', { hasText: 'Member since' }).locator('xpath=following-sibling::dd[1]').locator('time')).toHaveText(/just now|min ago/)
 
     const newName = `Renamed ${unique('name')}`

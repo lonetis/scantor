@@ -52,6 +52,7 @@ test.describe('MCP instructions and guides', () => {
               'export_scan',
               'create_script',
               'start_script_run',
+              'list_groups',
             ]),
           )
           expect(

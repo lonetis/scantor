@@ -90,16 +90,17 @@ export interface UploadedTask {
 
 /**
  * Uploads a task folder under `name` and publishes a revision; waits (≤ timeoutMs) until the revision is built and
- * returns it. Fails with the revision's build errors unless `expectState` says otherwise.
+ * returns it. Fails with the revision's build errors unless `expectState` says otherwise. `group` (a group id or name)
+ * uploads into that group's space instead of the caller's personal space.
  */
 export async function uploadAndPublish(
   api: ApiClient,
   dir: string,
   name: string,
-  options: { timeoutMs?: number; expectState?: Revision['state'] } = {},
+  options: { timeoutMs?: number; expectState?: Revision['state']; group?: string } = {},
 ): Promise<UploadedTask> {
   const timeoutMs = options.timeoutMs ?? 300_000
-  const uploaded = ok(await api.uploadTask(await packTask(dir, { name }), { publish: true, wait: 120 }), 'uploadTask')
+  const uploaded = ok(await api.uploadTask(await packTask(dir, { name }), { publish: true, wait: 120, group: options.group }), 'uploadTask')
   if (!uploaded.revision) throw new Error(`uploadTask of ${name} published no revision`)
   const revision = await waitForRevision(api, uploaded.task.id, uploaded.revision.id, timeoutMs)
   expectRevisionState(revision, options.expectState ?? 'ready')

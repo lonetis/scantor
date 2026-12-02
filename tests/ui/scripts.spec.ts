@@ -258,16 +258,19 @@ test.describe('script pages', () => {
       ])
       await gotoApp(page, '/scripts')
       const table = uTable(page, 'Scripts')
-      await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Language', 'Source', 'Latest run', 'Updated'])
+      await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Group', 'Language', 'Source', 'Latest run', 'Updated'])
       const describedRow = row(table, described.id)
       await expect(describedRow.getByRole('link', { name: described.name, exact: true })).toHaveAttribute('href', `/scripts/${described.id}`)
       await expect(describedRow).toContainText(`Reads the ${marker} results.`)
       const cells = describedRow.getByRole('cell')
-      await expect(cells.nth(1)).toHaveText('python')
-      await expect(cells.nth(2)).toHaveText('scaffold')
-      await expect(cells.nth(3)).toHaveText('none')
+      await expect(cells.nth(1)).toHaveText('personal')
+      await expect(cells.nth(2)).toHaveText('python')
+      await expect(cells.nth(3)).toHaveText('scaffold')
+      await expect(cells.nth(4)).toHaveText('none')
       await expect(row(table, plain.id)).toBeVisible()
-      await expect(page.getByRole('switch', { name: 'Only mine' })).toHaveCount(0)
+      // A user without groups gets no group filter and no "Created by" column.
+      await expect(page.getByRole('button', { name: 'Filter by group' })).toHaveCount(0)
+      await expect(table.getByRole('columnheader', { name: 'Created by' })).toHaveCount(0)
 
       // The search asks the server (listScripts?q=) and matches descriptions too.
       const search = page.getByRole('textbox', { name: 'Search scripts' })
@@ -287,7 +290,7 @@ test.describe('script pages', () => {
       await expect(page.getByText('No scripts yet', { exact: true })).toHaveCount(0)
 
       await search.fill(described.name)
-      await row(table, described.id).getByRole('cell').nth(1).click()
+      await row(table, described.id).getByRole('cell').nth(2).click()
       await expect(page).toHaveURL((url) => url.pathname === `/scripts/${described.id}`)
       await expect(scriptTitle(page)).toContainText(described.name)
     },
@@ -335,7 +338,7 @@ test.describe('script pages', () => {
       await gotoApp(page, '/scripts/new')
       await page.getByLabel('Name').fill(name)
       await page.getByRole('button', { name: 'Create script', exact: true }).click()
-      await expect(page.getByText('A script with this name already exists.', { exact: true })).toBeVisible()
+      await expect(page.getByText('A script with this name already exists in your personal space.', { exact: true })).toBeVisible()
       await expect(page).toHaveURL((url) => url.pathname === '/scripts/new')
     },
   )
@@ -685,7 +688,7 @@ test.describe('script pages', () => {
     )
 
     test(
-      '"Run script" on a scan page searches the owner\'s scripts and opens the chosen script\'s run form with the scan',
+      '"Run script" on a scan page searches the scripts of the scan\'s space and opens the chosen script\'s run form with the scan',
       { tag: ['@UI-SCRIPT-008'] },
       async ({ page, user, openapi, uiScripts }) => {
         const scan = await filesScan(user, openapi)
@@ -693,7 +696,7 @@ test.describe('script pages', () => {
         await openScanPage(page, scan.id)
         await page.getByRole('button', { name: 'Run script', exact: true }).click()
         const dialog = page.getByRole('dialog', { name: 'Run script' })
-        await expect(dialog).toContainText(`Choose a script to evaluate ${scan.name}.`)
+        await expect(dialog).toContainText(`Choose a script of the personal space of the scan to evaluate ${scan.name}.`)
         const search = dialog.getByRole('textbox', { name: 'Search scripts' })
         await search.fill(unique('nothing'))
         await expect(dialog.getByText('No script matches', { exact: true })).toBeVisible()

@@ -292,7 +292,8 @@ test.describe('SCANTOR_SECRET change', () => {
         // A scan whose task config holds a writeOnly secret, encrypted with the old secret.
         const adminId = (await api.getAccount()).body.id
         const copied = await orchestrator.mongosh(
-          `const { revision, task } = EJSON.parse(${JSON.stringify(copyJson)}); revision.userId = '${adminId}'; task.userId = '${adminId}'; ` +
+          // The copies move into the admin's personal space: a scan start takes revisions of the caller's own spaces only.
+          `const { revision, task } = EJSON.parse(${JSON.stringify(copyJson)}); for (const doc of [revision, task]) { doc.userId = '${adminId}'; doc.spaceId = '${adminId}'; doc.groupId = null }; ` +
             `print(db.tasks.insertOne(task).acknowledged && db.revisions.insertOne(revision).acknowledged)`,
         )
         expect(copied).toBe('true')

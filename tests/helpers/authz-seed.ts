@@ -13,18 +13,30 @@ import { newApiContext } from './users'
 
 // The seeded principals and resources of the authorization matrix (docs/security.md §7, docs/testing.md §8.5): the
 // `authz-setup` project (authz/seed.setup.ts) writes them to .auth/authz.json, the matrix reads them, and the
-// `authz-teardown` project deletes them. Also the fingerprint of A's GET representations that must survive every one
-// of B's attempts unchanged.
+// `authz-teardown` project deletes them. Also the fingerprints of A's and of group G's GET representations that must
+// survive every attempt of a non-member unchanged.
 
 /**
- * The files of one run: .auth/authz-<run>-<name>.json, where <run> is a hash of the run's output directory, which
- * `just test-exec` makes unique per run and which the setup, matrix and teardown projects share. Concurrent runs
- * against the kept-alive stack therefore never read or delete each other's tenants.
+ * The id of one run: a hash of the run's output directory, which `just test-exec` makes unique per run and which the
+ * setup, matrix and teardown projects share.
+ */
+export function runId(testInfo: TestInfo): string {
+  return createHash('sha256').update(testInfo.project.outputDir).digest('hex').slice(0, 12)
+}
+
+/**
+ * The files of one run: .auth/authz-<run>-<name>.json. Concurrent runs against the kept-alive stack therefore never
+ * read or delete each other's tenants.
  */
 export function runFile(testInfo: TestInfo, name: string): string {
-  const run = createHash('sha256').update(testInfo.project.outputDir).digest('hex').slice(0, 12)
-  return join(env.paths.auth, `authz-${run}-${name}.json`)
+  return join(env.paths.auth, `authz-${runId(testInfo)}-${name}.json`)
 }
+
+/**
+ * The name prefix of every group a run creates (`authz-<run>-…`): groups are global and outlive their members, so the
+ * teardown deletes the run's groups by this prefix (also those a failed case left behind), never another run's.
+ */
+export const groupPrefix = (testInfo: TestInfo) => `authz-${runId(testInfo)}`
 
 /** The seed of this run (.auth/authz-<run>-seed.json; it holds credentials, so it never goes into test-results). */
 export const seedFile = (testInfo: TestInfo) => runFile(testInfo, 'seed')
@@ -91,16 +103,61 @@ export interface TenantB extends SeededUser {
   scriptName: string
 }
 
+/**
+ * Group G (docs/security.md §7): created by the admin with members A, M and X; X was removed again (the ex-member).
+ * Its space holds a resource of every kind, made by different members: A uploaded the task `alpha` (the name of A's
+ * personal task too: names are unique per space) and published its ready revision, and created the upload, the git
+ * credential, the script `alpha` and the export; M ran the test run, the scan of A's revision, the script run of A's
+ * script on M's scan and the bundle; X created an upload and started (and cancelled) a scan while still a member.
+ */
+export interface SeededGroup {
+  id: string
+  name: string
+  taskId: string
+  taskName: string
+  revisionId: string
+  revisionNumber: number
+  testRunId: string
+  testRunFileId: string
+  scanId: string
+  analysisId: string
+  fileId: string
+  exportId: string
+  uploadId: string
+  credentialId: string
+  jobId: string
+  /** the workers of G's (completed) scan */
+  workerIds: string[]
+  scriptId: string
+  scriptName: string
+  scriptRunId: string
+  outputId: string
+  /** the upload X created while a member */
+  xUploadId: string
+  /** the scan X started (and cancelled) while a member */
+  xScanId: string
+}
+
 export interface Seed {
   version: string
+  /** the name prefix of the run's groups (groupPrefix) */
+  groupPrefix: string
   admin: { id: string; email: string; storageState: string; key: string; keyId: string }
   a: TenantA
   b: TenantB
+  /** M: a member of G only (never promoted), with no personal resources */
+  m: SeededUser
+  /** X: a former member of G (removed during the seed) */
+  x: SeededUser
+  g: SeededGroup
   /** remote-1, used read-only as node N1 */
   n1: { id: string; name: string; pool: string; token: string }
   /** fingerprint of A's GET representations right after seeding, and the representations (for a diff) */
   fingerprint: string
   representations: Record<string, unknown>
+  /** fingerprint of G's GET representations (read as M) right after seeding, and the representations */
+  groupFingerprint: string
+  groupRepresentations: Record<string, unknown>
 }
 
 export async function saveSeed(testInfo: TestInfo, seed: Seed): Promise<void> {
@@ -186,6 +243,40 @@ export async function representationsOfA(api: ApiClient, a: TenantA): Promise<Re
     credential: normalize(credentials.body.items?.find((c) => c.id === a.credentialId) ?? null),
     job: part(await api.call('getJob', { path: { jobId: a.jobId } })),
     apiKey: normalize(keys.body.items?.find((k) => k.id === a.keyId) ?? null),
+    script: withoutUpdatedAt(await api.call('getScript', { path: script })),
+    scriptManifest: part(await api.call('readScriptFile', { path: script, query: { path: 'scantor-script.yaml' } })),
+    scriptFiles: part(await api.call('listScriptFiles', { path: script, query: { recursive: true } })),
+    scriptRuns: part(await api.call('listScriptRuns', { path: script })),
+    scriptRun: part(await api.call('getScriptRun', { path: scriptRun })),
+    scriptRunLogs: part(await api.call('getScriptRunLogs', { path: scriptRun })),
+  }
+}
+
+/**
+ * G's GET representations, read by a member: the group, its task, revision, manifest and file list, scan, analysis,
+ * test run, export, both uploads, credential (listCredentials of G), job, and script with its manifest, files, runs,
+ * the run and its log. Normalized like A's.
+ */
+export async function representationsOfGroup(api: ApiClient, g: SeededGroup): Promise<Record<string, unknown>> {
+  const task = { task: g.taskId }
+  const script = { script: g.scriptId }
+  const scriptRun = { scriptRunId: g.scriptRunId }
+  const credentials = await api.call<ItemList<Credential>>('listCredentials', { query: { group: g.id } })
+  return {
+    group: part(await api.call('getGroup', { path: { group: g.id } })),
+    task: withoutUpdatedAt(await api.call('getTask', { path: task })),
+    revision: part(await api.call('getRevision', { path: { ...task, revision: g.revisionId } })),
+    revisions: part(await api.call('listRevisions', { path: task })),
+    manifest: part(await api.call('readTaskFile', { path: task, query: { path: 'scantor.yaml' } })),
+    files: part(await api.call('listTaskFiles', { path: task, query: { recursive: true } })),
+    scan: part(await api.call('getScan', { path: { scanId: g.scanId } })),
+    analysis: part(await api.call('getAnalysis', { path: { analysisId: g.analysisId } })),
+    testRun: part(await api.call('getTestRun', { path: { testRunId: g.testRunId }, query: { analyses: true } })),
+    export: part(await api.call('getExport', { path: { exportId: g.exportId } })),
+    upload: part(await api.call('getUpload', { path: { uploadId: g.uploadId } })),
+    xUpload: part(await api.call('getUpload', { path: { uploadId: g.xUploadId } })),
+    credential: normalize(credentials.body.items?.find((c) => c.id === g.credentialId) ?? null),
+    job: part(await api.call('getJob', { path: { jobId: g.jobId } })),
     script: withoutUpdatedAt(await api.call('getScript', { path: script })),
     scriptManifest: part(await api.call('readScriptFile', { path: script, query: { path: 'scantor-script.yaml' } })),
     scriptFiles: part(await api.call('listScriptFiles', { path: script, query: { recursive: true } })),

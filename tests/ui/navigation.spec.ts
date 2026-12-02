@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
+import type { Group } from '#shared/types/groups'
 import type { Script } from '#shared/types/scripts'
 import { ok } from '../helpers/api-client'
 import { expectToast } from '../helpers/ui'
@@ -95,7 +96,7 @@ test.describe('sidebar of a user', () => {
       /Editor/,
     ])
     await expect(nav.getByText('Admin', { exact: true })).toHaveCount(0)
-    for (const name of ['Nodes', 'Users', 'Admin tools']) await expect(sidebarLink(page, name)).toHaveCount(0)
+    for (const name of ['Nodes', 'Users', 'Groups', 'Admin tools']) await expect(sidebarLink(page, name)).toHaveCount(0)
   })
 
   test(
@@ -302,7 +303,14 @@ test.describe('sidebar of a user', () => {
     await expect(page.getByRole('button', { name: 'Use dark theme' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  for (const path of ['/admin/nodes', '/admin/nodes/00000000-0000-4000-8000-000000000000', '/admin/users', '/admin/tools']) {
+  for (const path of [
+    '/admin/nodes',
+    '/admin/nodes/00000000-0000-4000-8000-000000000000',
+    '/admin/users',
+    '/admin/groups',
+    '/admin/groups/00000000-0000-4000-8000-000000000000',
+    '/admin/tools',
+  ]) {
     test(`a non-admin opening ${path} is sent to / with "Admins only"`, { tag: ['@UI-NAV-014'] }, async ({ page }) => {
       await openPage(page, path)
       await expect(page).toHaveURL((url) => url.pathname === '/')
@@ -315,7 +323,7 @@ test.describe('sidebar of a user', () => {
 test.describe('sidebar of an admin', () => {
   test.use({ role: 'admin' })
 
-  test('adds the Admin group with Nodes, Users and Admin tools', { tag: ['@UI-NAV-001'] }, async ({ page }) => {
+  test('adds the Admin group with Nodes, Users, Groups and Admin tools', { tag: ['@UI-NAV-001'] }, async ({ page }) => {
     await openPage(page, '/')
     const nav = mainNavigation(page)
     await expect(nav.getByText('Admin', { exact: true })).toBeVisible()
@@ -329,16 +337,20 @@ test.describe('sidebar of an admin', () => {
       ['Git credentials', '/account/credentials'],
       ['Nodes', '/admin/nodes'],
       ['Users', '/admin/users'],
+      ['Groups', '/admin/groups'],
       ['Admin tools', '/admin/tools'],
     ]) {
       await expect(sidebarLink(page, name!)).toHaveAttribute('href', path!)
     }
+    // The Admin group in its order: Groups follow Users.
+    await expect(nav.getByRole('link').filter({ hasText: /^(Nodes|Users|Groups|Admin tools)\b/ })).toHaveText([/^Nodes/, /^Users/, /^Groups/, /^Admin tools/])
   })
 
-  test('admin page titles use the page and the node name', { tag: ['@UI-NAV-010'] }, async ({ page, adminApi }) => {
+  test('admin page titles use the page, the node name and the group name', { tag: ['@UI-NAV-010'] }, async ({ page, adminApi }) => {
     for (const [path, title] of [
       ['/admin/nodes', 'Nodes · scantor'],
       ['/admin/users', 'Users · scantor'],
+      ['/admin/groups', 'Groups · scantor'],
       ['/admin/tools', 'Admin tools · scantor'],
     ]) {
       await openPage(page, path!)
@@ -348,6 +360,16 @@ test.describe('sidebar of an admin', () => {
     expect(builtin, 'the built-in node exists').toBeDefined()
     await openPage(page, `/admin/nodes/${builtin!.id}`)
     await expect(page).toHaveTitle(`${builtin!.name} · scantor`)
+
+    // An empty group of its own, deleted again.
+    const group = ok(await adminApi.call<Group>('createGroup', { body: { name: unique('title-group') } }), 'createGroup')
+    try {
+      await openPage(page, `/admin/groups/${group.id}`)
+      await expect(page).toHaveTitle(`${group.name} · scantor`)
+    } finally {
+      const deleted = await adminApi.call('deleteGroup', { path: { group: group.id } })
+      expect([202, 404], `deleteGroup answered ${deleted.status}`).toContain(deleted.status)
+    }
   })
 
   test('the Nodes badge counts offline nodes in the error color and is hidden at 0', { tag: ['@UI-NAV-005'] }, async ({ page, adminApi }) => {
@@ -378,12 +400,13 @@ test.describe('sidebar of an admin', () => {
 })
 
 test.describe('Scans badge', () => {
-  test('counts the own active scans, shows 200+ for a full page and is hidden at 0', { tag: ['@UI-NAV-004'] }, async ({ page }) => {
-    // The sidebar's query: the caller's creating, running and paused scans, at most one page of 200.
+  test('counts the active scans of the own spaces, shows 200+ for a full page and is hidden at 0', { tag: ['@UI-NAV-004'] }, async ({ page }) => {
+    // The sidebar's query: the creating, running and paused scans of the caller's personal space and groups (mine=true),
+    // at most one page of 200.
     let active: number | 'full' = 0
     const seen: URL[] = []
     await page.route(
-      (url) => url.pathname === '/api/scans' && url.searchParams.has('userId') && url.searchParams.get('limit') === '200',
+      (url) => url.pathname === '/api/scans' && url.searchParams.get('mine') === 'true' && url.searchParams.get('limit') === '200',
       (route) => {
         seen.push(new URL(route.request().url()))
         const count = active === 'full' ? 200 : active
@@ -495,7 +518,7 @@ test.describe('errors and toasts', () => {
       await dialog.getByLabel('Host').fill('git.example.test')
       await dialog.getByRole('textbox', { name: 'Token' }).fill('tok-other-5678')
       await dialog.getByRole('button', { name: 'Create credential' }).click()
-      await expect(dialog.getByText('A credential with this name already exists.')).toBeVisible()
+      await expect(dialog.getByText('A credential with this name already exists in your personal space.')).toBeVisible()
       await expect(openToasts(page)).toHaveCount(0)
     } finally {
       await deleteCredentialsNamed(api, names)
@@ -815,7 +838,7 @@ test.describe('UI preferences', () => {
       return url.pathname === '/api/scans' && url.searchParams.get('limit') === '50'
     })
 
-  const filters = { scans: { state: ['paused'], task: null, onlyMine: false } }
+  const filters = { scans: { state: ['paused'], task: null, group: 'all' } }
   const storedPrefs: [string, string, string | null][] = [
     ['valid preferences restore the scans filter', JSON.stringify({ v: 1, tables: {}, resultColumns: {}, queries: {}, testRunDrafts: {}, filters }), 'paused'],
     ['an unknown version is discarded', JSON.stringify({ v: 99, filters }), null],
@@ -844,9 +867,13 @@ test.describe('UI preferences', () => {
     await page.getByRole('option', { name: 'paused' }).click()
     await page.keyboard.press('Escape')
     await expect.poll(async () => page.evaluate(() => window.localStorage.getItem('scantor-ui'))).toMatch(/"v":1/)
-    const prefs = JSON.parse((await page.evaluate(() => window.localStorage.getItem('scantor-ui')))!) as { v: number; filters: { scans: { state: string[] } } }
+    const prefs = JSON.parse((await page.evaluate(() => window.localStorage.getItem('scantor-ui')))!) as {
+      v: number
+      filters: { scans: { state: string[]; task: string | null; group: string } }
+    }
     expect(prefs.v).toBe(1)
-    expect(prefs.filters.scans.state).toEqual(['paused'])
+    // The scans filters: state, task and the group filter ("all" for every accessible space).
+    expect(prefs.filters.scans).toEqual({ state: ['paused'], task: null, group: 'all' })
 
     const request = scansListRequest(page)
     await reloadPage(page)

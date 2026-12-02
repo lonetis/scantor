@@ -3,6 +3,7 @@ import { expect, type APIResponse, type Browser, type BrowserContext, type Page,
 import type { CreatedApiKey } from '#shared/types/account'
 import type { Analysis } from '#shared/types/analyses'
 import type { ItemList, Page as ListPage } from '#shared/types/common'
+import type { Group } from '#shared/types/groups'
 import type { Node } from '#shared/types/nodes'
 import type { Scan } from '#shared/types/scans'
 import type { Script, ScriptRun } from '#shared/types/scripts'
@@ -11,6 +12,7 @@ import type { TestRun } from '#shared/types/test-runs'
 import { ApiClient, ok } from './api-client'
 import { env } from './env'
 import { GIT_REPOS } from './fixtures-server'
+import { createGroup, deleteGroup } from './groups'
 import type { OpenApiIndex } from './openapi'
 import { SMALL_SETTINGS, startScan, waitForScanState } from './scans'
 import { exampleTaskDir, fixtureTaskDir, uploadAndPublish, type UploadedTask } from './tasks'
@@ -194,6 +196,36 @@ export async function createWorld(api: ApiClient, label: string, options: { slee
   return { ...zoo, ...files, failed, draft, git, sleep }
 }
 
+/** The group of the admin pages /admin/groups and /admin/groups/:groupId, with one member of its own. */
+export interface UiGroup {
+  group: Group
+  member: TestUser
+}
+
+/**
+ * An admin-made group whose only member is a throwaway user (not the tenant, whose pages stay those of a user without
+ * groups), so the group page lists a member. It holds no resources; {@link deleteUiGroup} removes both.
+ */
+export async function createUiGroup(adminApi: ApiClient, label: string): Promise<UiGroup> {
+  const member = await createUser(adminApi, { prefix: `${label}-member` })
+  try {
+    const group = await createGroup(adminApi, { name: unique(`${label}-group`), description: `The ${label} crawl's group.`, memberIds: [member.id] })
+    return { group, member }
+  } catch (error) {
+    await deleteUser(adminApi, member.id)
+    throw error
+  }
+}
+
+/** Deletes the crawl's group (empty, so at once) and then its member. */
+export async function deleteUiGroup(adminApi: ApiClient, uiGroup: UiGroup): Promise<void> {
+  try {
+    await deleteGroup(adminApi, uiGroup.group.id, { wait: false })
+  } finally {
+    await deleteUser(adminApi, uiGroup.member.id)
+  }
+}
+
 /** The built-in node (read-only: its detail page is only viewed). */
 export async function builtinNode(adminApi: ApiClient): Promise<Node> {
   const nodes = ok(await adminApi.call<ItemList<Node>>('listNodes'), 'listNodes').items
@@ -228,7 +260,7 @@ const button = (page: Page, name: string | RegExp) =>
   expect(page.getByRole('button', { name, exact: typeof name === 'string' }).first()).toBeVisible({ timeout: SLOW })
 
 /** Every route of docs/ui.md §4 (tabs of the detail pages included) with the world's ids. */
-export function uiPages(world: UiWorld, tenant: UiTenant, node: Node): UiPage[] {
+export function uiPages(world: UiWorld, tenant: UiTenant, node: Node, uiGroup: UiGroup): UiPage[] {
   const zoo = world.zoo.task
   const scan = world.scan
   const script = world.script
@@ -307,6 +339,9 @@ export function uiPages(world: UiWorld, tenant: UiTenant, node: Node): UiPage[] 
     // Any user row: the list is shared by every concurrent spec, so the tenant's own row may be on a later page.
     { name: 'users', path: '/admin/users', viewer: 'admin', ready: (p) => expect(p.locator('tr[data-row-id]').first()).toBeVisible({ timeout: SLOW }) },
     { name: 'admin tools', path: '/admin/tools', viewer: 'admin', ready: (p) => heading(p, 'Admin tools') },
+    // Any group row, like the users: the list is shared by every concurrent spec.
+    { name: 'groups', path: '/admin/groups', viewer: 'admin', ready: (p) => expect(p.locator('tr[data-row-id]').first()).toBeVisible({ timeout: SLOW }) },
+    { name: 'group', path: `/admin/groups/${uiGroup.group.id}`, viewer: 'admin', ready: (p) => row(p, uiGroup.member.id) },
   ]
 }
 

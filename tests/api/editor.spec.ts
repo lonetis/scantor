@@ -257,7 +257,15 @@ test.describe('editor state', () => {
     { tag: ['@EDIT-003', '@EDIT-006'] },
     async ({ freshApi, freshUser, origin }) => {
       test.setTimeout(180_000)
-      expect(await editorStatus(freshApi)).toEqual({ state: 'stopped', startedAt: null, lastActivityAt: null, idleTimeoutMs: IDLE_TIMEOUT_MS(), error: null })
+      expect(await editorStatus(freshApi)).toEqual({
+        state: 'stopped',
+        startedAt: null,
+        lastActivityAt: null,
+        idleTimeoutMs: IDLE_TIMEOUT_MS(),
+        error: null,
+        groups: [],
+        restartRequired: false,
+      })
 
       // Break the next start: code-server's user data directory (on the persistent home volume) becomes a file, so the
       // editor's entrypoint fails before code-server starts.
@@ -404,6 +412,8 @@ test.describe('inside the editor', () => {
         SCANTOR_TOKEN: expect.stringMatching(EDITOR_KEY),
         SCANTOR_DEV_MODE: 'remote',
         SCANTOR_WORKSPACE: WORKSPACE_ROOT,
+        // the CLI's mode selector for group folders (the root-owned tmpfs the group workspaces are mounted below)
+        SCANTOR_GROUP_WORKSPACES: '/home/coder/groups',
       })
       const key = scantorVariables.SCANTOR_TOKEN!
 

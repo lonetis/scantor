@@ -13,7 +13,8 @@ import { newApiContext } from './users'
 /**
  * The principals of docs/security.md §7. Sessions are cookies (storage states); keys and tokens are Bearer values.
  * `scriptRunToken` is the token of A's completed script run: the script runtime API refuses every request from outside
- * the scripts network before it looks at a token (403), and every other API never takes one (401).
+ * the scripts network before it looks at a token (403), and every other API never takes one (401). M is a member of
+ * group G, X a former member, B never one.
  */
 export type PrincipalName =
   | 'anonymous'
@@ -21,6 +22,10 @@ export type PrincipalName =
   | 'aKey'
   | 'bSession'
   | 'bKey'
+  | 'mSession'
+  | 'mKey'
+  | 'xSession'
+  | 'xKey'
   | 'adminSession'
   | 'adminKey'
   | 'nodeToken'
@@ -63,6 +68,14 @@ export class Principals {
         return newApiContext({ storageState: seed.b.storageState })
       case 'bKey':
         return bearer(seed.b.key)
+      case 'mSession':
+        return newApiContext({ storageState: seed.m.storageState })
+      case 'mKey':
+        return bearer(seed.m.key)
+      case 'xSession':
+        return newApiContext({ storageState: seed.x.storageState })
+      case 'xKey':
+        return bearer(seed.x.key)
       case 'adminSession':
         return newApiContext({ storageState: seed.admin.storageState })
       case 'adminKey':
@@ -88,10 +101,13 @@ export class Principals {
   }
 }
 
-/** A's seeded ids (the default target of every request). */
+/** A's seeded ids (the default target of every request); `{group}` is G, a group of A's. */
 export function idsOfA(seed: Seed, overrides: Partial<Ids> = {}): Ids {
   const { a } = seed
   return {
+    group: seed.g.id,
+    space: null,
+    groupPrefix: seed.groupPrefix,
     task: a.taskId,
     revision: a.revisionId,
     scanId: a.scanId,
@@ -122,11 +138,44 @@ export function idsOfA(seed: Seed, overrides: Partial<Ids> = {}): Ids {
   }
 }
 
+/**
+ * The ids of group G's space: the resources A and M made in G (helpers/authz-seed.ts SeededGroup). Account-scoped ids
+ * (API key, OAuth client) and the platform ids stay A's.
+ */
+export function idsOfG(seed: Seed, overrides: Partial<Ids> = {}): Ids {
+  const { g } = seed
+  return idsOfA(seed, {
+    group: g.id,
+    space: g.id,
+    task: g.taskId,
+    revision: g.revisionId,
+    scanId: g.scanId,
+    analysisId: g.analysisId,
+    fileId: g.fileId,
+    testRunId: g.testRunId,
+    testRunFileId: g.testRunFileId,
+    script: g.scriptId,
+    scriptRunId: g.scriptRunId,
+    outputId: g.outputId,
+    exportId: g.exportId,
+    uploadId: g.uploadId,
+    credentialId: g.credentialId,
+    jobId: g.jobId,
+    workerId: g.workerIds[0]!,
+    ...overrides,
+  })
+}
+
+/** The variants of a request: `valid`, the side-effect-free `safe`, and `intoGroup` (a create or move into `ids.group`). */
+export type RequestVariant = 'valid' | 'safe' | 'intoGroup'
+
 /** The full request of an operation; throws when authz/requests.ts lacks what the operation needs. */
-export function buildRequest(op: OpenApiOperation, ids: Ids, variant: 'valid' | 'safe' = 'valid'): RequestSpec {
+export function buildRequest(op: OpenApiOperation, ids: Ids, variant: RequestVariant = 'valid'): RequestSpec {
   const factory = REQUESTS[op.operationId]
   if (!factory) throw new Error(`authz/requests.ts has no request factory for ${op.operationId}`)
-  const spec = (variant === 'safe' && factory.safe ? factory.safe : factory.valid)(ids)
+  if (variant === 'intoGroup' && !factory.intoGroup) throw new Error(`authz/requests.ts has no intoGroup request for ${op.operationId}`)
+  const make = variant === 'intoGroup' ? factory.intoGroup! : variant === 'safe' && factory.safe ? factory.safe : factory.valid
+  const spec = make(ids)
   const path: Record<string, string | number> = {}
   for (const param of op.parameters.filter((p) => p.in === 'path')) {
     const value = spec.path?.[param.name] ?? PARAMS[param.name]?.(ids)
@@ -233,6 +282,19 @@ export function isDestructive(op: OpenApiOperation): boolean {
 
 export function isRead(op: OpenApiOperation): boolean {
   return op.method === 'get' || op.extensions['x-read-only'] === true
+}
+
+/**
+ * The operation takes a target space: a `group` field in its JSON body or a `group` query parameter, on anything but a
+ * read (lists select a space with `group` instead). Creates, uploads, moves and the editor's group folder.
+ */
+export function takesTargetSpace(op: OpenApiOperation, openapi: OpenApiIndex): boolean {
+  if (isRead(op)) return false
+  let body = op.requestBody?.content?.['application/json']?.schema as { $ref?: string; properties?: Record<string, unknown> } | undefined
+  // A body declared as a component (startScan's StartScan) is resolved inside the document.
+  const ref = body?.$ref?.match(/^#\/components\/schemas\/(.+)$/)?.[1]
+  if (ref) body = openapi.document.components?.schemas?.[ref] as typeof body
+  return body?.properties?.group !== undefined || op.parameters.some((p) => p.in === 'query' && p.name === 'group')
 }
 
 /** The operation addresses an owned resource in its path, or references owned documents in its body. */

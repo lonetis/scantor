@@ -21,6 +21,8 @@ export interface StartScanBody {
   scanConfig?: Record<string, unknown>
   settings?: Record<string, unknown>
   confirm?: boolean
+  /** the scan's space: omitted = the revision's task's space, null = the caller's personal space, else a group id or name */
+  group?: string | null
 }
 
 export async function startScan(api: ApiClient, body: StartScanBody): Promise<Scan> {

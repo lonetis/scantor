@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Page, Request } from '@playwright/test'
+import type { Locator, Page, Request } from '@playwright/test'
 import type { Revision } from '#shared/types/revisions'
 import type { Scan } from '#shared/types/scans'
 import { expect, test, unique } from '../fixtures'
@@ -51,7 +51,7 @@ test.beforeAll(async ({ user, openapi }) => {
 })
 test.afterEach(deleteOwnScans)
 
-const SCAN_ACTIONS = ['Open', 'Pause', 'Resume', 'Cancel', 'Restart', 'Delete'] as const
+const SCAN_ACTIONS = ['Open', 'Pause', 'Resume', 'Cancel', 'Restart', 'Move', 'Delete'] as const
 
 async function openRowMenu(page: Page, name: string): Promise<void> {
   await page.getByRole('button', { name: `Scan actions for ${name}` }).click()
@@ -72,7 +72,7 @@ async function enabledActions(page: Page): Promise<string[]> {
 const controls = (page: Page) => page.getByRole('toolbar', { name: 'Scan controls' })
 const control = (page: Page, name: string) => controls(page).getByRole('button', { name, exact: true })
 /** USelectMenu triggers are buttons named by their aria-label (USelect triggers are comboboxes). */
-const selectMenu = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const selectMenu = (scope: Page | Locator, name: string) => scope.getByRole('button', { name, exact: true })
 
 async function expectTooltip(page: Page, button: string, text: string): Promise<void> {
   await control(page, button).locator('..').hover()
@@ -98,7 +98,21 @@ test.describe('scans list', () => {
       await expect(stateFilter).toContainText('All states except deleted')
       await expect(taskFilter).toContainText('All tasks')
       const table = uTable(page, 'Scans')
-      await expect(table.getByRole('columnheader')).toHaveText(['Scan', 'Revision', 'State', 'Progress', 'Rate', 'ETA', 'Workers', 'Created', 'Finished', ''])
+      // A user without groups: no group filter and no "Created by" column, a "personal" badge in the Group column.
+      await expect(table.getByRole('columnheader')).toHaveText([
+        'Scan',
+        'Group',
+        'Revision',
+        'State',
+        'Progress',
+        'Rate',
+        'ETA',
+        'Workers',
+        'Created',
+        'Finished',
+        '',
+      ])
+      await expect(selectMenu(page, 'Filter by group')).toHaveCount(0)
       await expectAfterRefresh(page, async () => {
         await expect(row(table, pending.id).locator('[data-state="running"]')).toBeVisible({ timeout: 2000 })
       })
@@ -110,15 +124,16 @@ test.describe('scans list', () => {
         await expect(pendingRow).toContainText(/1\s*conditions/, { timeout: 2000 })
       })
       const cells = pendingRow.getByRole('cell')
-      await expect(cells.nth(4)).toHaveText('0 / min')
-      await expect(cells.nth(5)).toHaveText('–')
-      await expect(cells.nth(6)).toHaveText('1 × 1')
-      await expect(cells.nth(7)).toHaveText(/just now|min ago/)
-      await expect(cells.nth(8)).toHaveText('–')
+      await expect(cells.nth(1)).toHaveText('personal')
+      await expect(cells.nth(5)).toHaveText('0 / min')
+      await expect(cells.nth(6)).toHaveText('–')
+      await expect(cells.nth(7)).toHaveText('1 × 1')
+      await expect(cells.nth(8)).toHaveText(/just now|min ago/)
+      await expect(cells.nth(9)).toHaveText('–')
       const doneRow = row(table, done.id)
       await expect(badges(doneRow)).toHaveText('completed')
       await expect(doneRow).toContainText('4 / 4 · 100.0 %')
-      await expect(doneRow.getByRole('cell').nth(8)).toHaveText(/just now|min ago|h ago/)
+      await expect(doneRow.getByRole('cell').nth(9)).toHaveText(/just now|min ago|h ago/)
 
       // State filter.
       await stateFilter.click()
@@ -137,9 +152,7 @@ test.describe('scans list', () => {
       await expect(taskFilter).toContainText(throws.task.name)
       await expect(row(table, done.id)).toBeVisible()
       await expect(row(table, pending.id)).toHaveCount(0)
-      // Users get no "Only mine" switch and no owner column.
-      await expect(page.getByRole('switch', { name: 'Only mine' })).toHaveCount(0)
-      await expect(table.getByRole('columnheader', { name: 'Owner' })).toHaveCount(0)
+      await expect(table.getByRole('columnheader', { name: 'Created by' })).toHaveCount(0)
     },
   )
 
@@ -153,18 +166,28 @@ test.describe('scans list', () => {
     const table = uTable(page, 'Scans')
     await expect(row(table, scan.id).locator('[data-state="running"]')).toBeVisible()
     await openRowMenu(page, name)
-    expect(await enabledActions(page)).toEqual(['Open', 'Pause', 'Cancel', 'Restart'])
+    expect(await enabledActions(page)).toEqual(['Open', 'Pause', 'Cancel', 'Restart', 'Move'])
     await page.getByRole('menuitem', { name: 'Pause', exact: true }).click()
     await expectToast(page, 'Scan paused')
     await expect(row(table, scan.id).locator('[data-state="paused"]')).toBeVisible()
 
     await openRowMenu(page, name)
-    expect(await enabledActions(page)).toEqual(['Open', 'Resume', 'Cancel', 'Restart'])
+    expect(await enabledActions(page)).toEqual(['Open', 'Resume', 'Cancel', 'Restart', 'Move'])
     await page.getByRole('menuitem', { name: 'Restart', exact: true }).click()
     const restart = page.getByRole('dialog', { name: 'Restart scan' })
     await expect(restart.getByLabel('Name')).toHaveValue(`${name} (restart)`)
     await restart.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(restart).toHaveCount(0)
+
+    // "Move" opens the move dialog; a user without groups has no other space to move the scan to.
+    await openRowMenu(page, name)
+    await page.getByRole('menuitem', { name: 'Move', exact: true }).click()
+    const move = page.getByRole('dialog', { name: `Move scan ${name}` })
+    await expect(move).toContainText('You are not a member of any group, so there is no other space to move it to.')
+    await expect(selectMenu(move, 'Move to')).toContainText('Personal (current)')
+    await expect(move.getByRole('button', { name: 'Move scan', exact: true })).toBeDisabled()
+    await move.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(move).toHaveCount(0)
 
     await openRowMenu(page, name)
     await page.getByRole('menuitem', { name: 'Cancel', exact: true }).click()
@@ -175,7 +198,7 @@ test.describe('scans list', () => {
     await expect(row(table, scan.id).locator('[data-state="cancelled"]')).toBeVisible()
 
     await openRowMenu(page, name)
-    expect(await enabledActions(page)).toEqual(['Open', 'Restart', 'Delete'])
+    expect(await enabledActions(page)).toEqual(['Open', 'Restart', 'Move', 'Delete'])
     await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
     const remove = page.getByRole('dialog', { name: `Delete scan ${name}?` })
     const confirmDelete = remove.getByRole('button', { name: 'Delete scan', exact: true })
@@ -255,25 +278,50 @@ test.describe('scans list', () => {
 test.describe('scans list for admins', () => {
   test.use({ role: 'admin' })
 
-  test('admins see the owner column and can show only their own scans', { tag: ['@UI-SCAN-001', '@UI-SCAN-002'] }, async ({ page, user, openapi }) => {
-    // A scan of the tenant (the admin's own fixtures act as the admin); the newest scans come first.
+  test(
+    'admins see the creator and the personal space of other users\' scans, and "Only mine" is remembered',
+    { tag: ['@UI-SCAN-001', '@UI-SCAN-002', '@UI-GROUP-001', '@UI-GROUP-002'] },
+    async ({ page, user, openapi }) => {
+      // A scan of the tenant (the admin's own fixtures act as the admin); the newest scans come first.
+      const throws = await sharedTask(user, openapi, 'throws')
+      const foreign = await startOwnScan(user, openapi, { revision: throws.revision.id, name: unique('admin-foreign-scan'), settings: PENDING_SETTINGS })
+      await gotoApp(page, '/scans')
+      const table = uTable(page, 'Scans')
+      await expect(table.getByRole('columnheader', { name: 'Created by', exact: true })).toBeVisible()
+      await expectAfterRefresh(page, async () => {
+        await expect(row(table, foreign.id)).toContainText(user.email, { timeout: 2000 })
+      })
+      await expect(row(table, foreign.id).getByTestId('personal-badge')).toHaveText(`personal · ${user.email}`)
+
+      // "All spaces" is every user's scans for an admin; "Only mine" lists the admin's spaces (mine=true) and is remembered.
+      const filter = selectMenu(page, 'Filter by group')
+      await expect(filter).toContainText('All spaces')
+      const mine = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === '/api/scans' && new URL(request.url()).searchParams.get('mine') === 'true',
+      )
+      await filter.click()
+      await page.getByRole('option', { name: 'Only mine', exact: true }).click()
+      await mine
+      await expect(row(table, foreign.id)).toHaveCount(0)
+      await reloadApp(page)
+      await expect(selectMenu(page, 'Filter by group')).toContainText('Only mine')
+      await expect(row(table, foreign.id)).toHaveCount(0)
+    },
+  )
+})
+
+test.describe('new scan form for admins', () => {
+  test.use({ role: 'admin' })
+
+  test("the revision picker refuses a revision of another user's personal task", { tag: ['@UI-GROUP-009'] }, async ({ page, user, openapi }) => {
+    // Admins open tasks of every personal space by id, but scans start only in a space they can create in.
     const throws = await sharedTask(user, openapi, 'throws')
-    const foreign = await startOwnScan(user, openapi, { revision: throws.revision.id, name: unique('admin-foreign-scan'), settings: PENDING_SETTINGS })
-    await gotoApp(page, '/scans')
-    const table = uTable(page, 'Scans')
-    await expect(table.getByRole('columnheader', { name: 'Owner' })).toBeVisible()
-    await expectAfterRefresh(page, async () => {
-      await expect(row(table, foreign.id)).toContainText(user.email, { timeout: 2000 })
-    })
-    const onlyMine = page.getByRole('switch', { name: 'Only mine' })
-    await expect(onlyMine).not.toBeChecked()
-    await onlyMine.click()
-    await expect(onlyMine).toBeChecked()
-    await expect(row(table, foreign.id)).toHaveCount(0)
-    await expect(table.getByRole('columnheader', { name: 'Owner' })).toHaveCount(0)
-    await reloadApp(page)
-    await expect(page.getByRole('switch', { name: 'Only mine' })).toBeChecked()
-    await expect(row(table, foreign.id)).toHaveCount(0)
+    await gotoApp(page, `/scans/new?revision=${throws.task.id}@latest`)
+    await expect(
+      page.getByText('This task is in another user’s personal space. Scans start only on tasks of your personal space or of a group.', { exact: true }),
+    ).toBeVisible()
+    // The rest of the form (and with it "Start scan") appears only for a revision that can be scanned.
+    await expect(page.getByRole('button', { name: 'Start scan' })).toHaveCount(0)
   })
 })
 
@@ -302,7 +350,7 @@ test.describe('new scan form', () => {
       await expect(page.getByRole('button', { name: 'Start scan' })).toBeEnabled()
 
       await gotoApp(page, '/scans/new?revision=no-such-task-anywhere@latest')
-      await expect(page.getByText('Task no-such-task-anywhere was not found among your tasks.')).toBeVisible()
+      await expect(page.getByText('Task no-such-task-anywhere was not found, or you cannot access it.')).toBeVisible()
       await gotoApp(page, `/scans/new?revision=${draft}`)
       await expect(page.getByText('This task has no ready revision yet. Publish one first.')).toBeVisible()
       await gotoApp(page, `/scans/new?revision=${failed.task.name}@1`)
@@ -614,7 +662,9 @@ test.describe('new scan form', () => {
         await taskConfig.getByRole('button', { name: 'Edit as JSON' }).click()
         await taskConfig.getByRole('textbox', { name: 'taskConfig as JSON' }).fill('{"wordlist": "00000000-0000-4000-8000-0000000000aa"}')
         await taskConfig.getByRole('button', { name: 'Edit as JSON' }).click()
-        await expect(taskConfig.getByText('Upload 00000000 (not in your recent uploads)')).toBeVisible()
+        await expect(
+          taskConfig.getByText('Upload 00000000 (not among the recent uploads of your personal space; the server accepts only uploads of the same space)'),
+        ).toBeVisible()
       } finally {
         if (upload) await api.call('deleteUpload', { path: { uploadId: upload.id } })
       }
@@ -713,7 +763,9 @@ test.describe('scan detail', () => {
       await expect(header).toContainText(/Created (just now|\d+ min ago)/)
       await expect(header).toContainText(/Started (just now|\d+ min ago)/)
       await expect(header).not.toContainText('round')
-      await expect(header).not.toContainText('Owner')
+      // A personal scan of the viewer: a "personal" badge and no creator.
+      await expect(header.getByTestId('personal-badge')).toHaveText('personal')
+      await expect(header).not.toContainText('Created by')
       await expect(header).not.toContainText('privileged')
       await expect(headerState(page)).toHaveText('running')
 
@@ -721,7 +773,7 @@ test.describe('scan detail', () => {
         await controls(page)
           .getByRole('button')
           .evaluateAll((buttons) => buttons.filter((button) => !(button as HTMLButtonElement).disabled).map((button) => button.getAttribute('aria-label')))
-      expect(await enabled()).toEqual(['Pause scan', 'Scale scan', 'Cancel scan', 'Restart scan', 'Export results'])
+      expect(await enabled()).toEqual(['Pause scan', 'Scale scan', 'Cancel scan', 'Restart scan', 'Export results', 'Move scan'])
       await expectTooltip(page, 'Resume scan', 'Only paused scans can be resumed')
       await expectTooltip(page, 'Retry failed analyses', 'Needs finished scheduling and failed or lost analyses')
       await expectTooltip(page, 'Delete scan', 'Only completed, failed or cancelled scans can be deleted')
@@ -734,12 +786,12 @@ test.describe('scan detail', () => {
         await route.fallback()
       })
       await control(page, 'Pause scan').click()
-      await expect(controls(page).getByRole('button')).toHaveCount(8)
+      await expect(controls(page).getByRole('button')).toHaveCount(9)
       for (const button of await controls(page).getByRole('button').all()) await expect(button).toBeDisabled()
       release()
       await expectToast(page, 'Scan paused')
       await expect(headerState(page)).toHaveText(/paused/)
-      expect(await enabled()).toEqual(['Resume scan', 'Scale scan', 'Cancel scan', 'Restart scan', 'Export results'])
+      expect(await enabled()).toEqual(['Resume scan', 'Scale scan', 'Cancel scan', 'Restart scan', 'Export results', 'Move scan'])
       await page.unroute(`**/api/scans/${scan.id}/pause`)
 
       // The workers drain away.
@@ -779,7 +831,7 @@ test.describe('scan detail', () => {
       await cancel.getByRole('button', { name: 'Cancel scan', exact: true }).click()
       await expectToast(page, 'Scan cancelled')
       await expect(headerState(page)).toHaveText(/cancelled/)
-      expect(await enabled()).toEqual(['Restart scan', 'Export results', 'Delete scan'])
+      expect(await enabled()).toEqual(['Restart scan', 'Export results', 'Move scan', 'Delete scan'])
     },
   )
 

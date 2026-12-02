@@ -84,7 +84,7 @@ test.describe('git credentials page', () => {
       await dialog.getByLabel('Host').fill('git.example.test')
       await dialog.getByRole('textbox', { name: 'Token' }).fill('tok-dupe-2222')
       await dialog.getByRole('button', { name: 'Create credential' }).click()
-      await expect(dialog.getByText('A credential with this name already exists.')).toBeVisible()
+      await expect(dialog.getByText('A credential with this name already exists in your personal space.')).toBeVisible()
       await dialog.getByRole('button', { name: 'Cancel' }).click()
 
       // Editing with an empty token keeps the stored one.

@@ -33,6 +33,10 @@ function job(id: string, patch: Partial<Job>): Job {
   return {
     id,
     kind: 'taskDelete',
+    userId: null,
+    groupId: null,
+    group: null,
+    ownerId: null,
     subject: { kind: 'task', id: '7c9e6679-7425-40de-944b-e07fc1f90ae7' },
     state: 'succeeded',
     progress: { done: 1, total: 1 },

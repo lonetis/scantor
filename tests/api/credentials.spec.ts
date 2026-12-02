@@ -18,37 +18,46 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const randomToken = () => `tok-${token(12)}`
 
 test.describe('create', () => {
-  test('returns the credential with the last 4 characters of the token and stores it encrypted', { tag: ['@CRED-001'] }, async ({ api, credentials, docker }) => {
-    const secret = `ghp_${token(16)}`
-    const name = unique('cred')
-    const response = await credentials.create({ kind: 'gitToken', name, host: 'github.com', token: secret })
-    expect(response.status).toBe(201)
-    const credential = response.body
-    expect(credential).toEqual({
-      id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-      kind: 'gitToken',
-      name,
-      host: 'github.com',
-      username: 'x-access-token',
-      last4: secret.slice(-4),
-      lastUsedAt: null,
-      createdAt: expect.stringMatching(ISO),
-      updatedAt: expect.stringMatching(ISO),
-    })
-    expect(response.raw.toString('utf8')).not.toContain(secret)
+  test(
+    'returns the credential with the last 4 characters of the token and stores it encrypted',
+    { tag: ['@CRED-001'] },
+    async ({ api, credentials, docker, user }) => {
+      const secret = `ghp_${token(16)}`
+      const name = unique('cred')
+      const response = await credentials.create({ kind: 'gitToken', name, host: 'github.com', token: secret })
+      expect(response.status).toBe(201)
+      const credential = response.body
+      expect(credential).toEqual({
+        id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        // the creator, in their personal space (api/groups.spec.ts covers group credentials)
+        userId: user.id,
+        groupId: null,
+        group: null,
+        ownerId: user.id,
+        kind: 'gitToken',
+        name,
+        host: 'github.com',
+        username: 'x-access-token',
+        last4: secret.slice(-4),
+        lastUsedAt: null,
+        createdAt: expect.stringMatching(ISO),
+        updatedAt: expect.stringMatching(ISO),
+      })
+      expect(response.raw.toString('utf8')).not.toContain(secret)
 
-    const listed = ok(await api.call<{ items: Credential[] }>('listCredentials'), 'listCredentials')
-    expect(listed.items.find((item) => item.id === credential.id)).toEqual(credential)
-    expect(JSON.stringify(listed)).not.toContain(secret)
+      const listed = ok(await api.call<{ items: Credential[] }>('listCredentials'), 'listCredentials')
+      expect(listed.items.find((item) => item.id === credential.id)).toEqual(credential)
+      expect(JSON.stringify(listed)).not.toContain(secret)
 
-    // At rest the document holds only a ciphertext: no field carries the token in plain text.
-    const stored = await docker.mongosh(`print(EJSON.stringify(db.credentials.findOne({ _id: ${JSON.stringify(credential.id)} })))`, { as: 'root' })
-    expect(stored).not.toContain(secret)
-    const doc = JSON.parse(stored) as Record<string, unknown>
-    expect(doc).toMatchObject({ _id: credential.id, last4: secret.slice(-4) })
-    expect(doc.secretEnc).toBeTruthy()
-    expect(doc).not.toHaveProperty('token')
-  })
+      // At rest the document holds only a ciphertext: no field carries the token in plain text.
+      const stored = await docker.mongosh(`print(EJSON.stringify(db.credentials.findOne({ _id: ${JSON.stringify(credential.id)} })))`, { as: 'root' })
+      expect(stored).not.toContain(secret)
+      const doc = JSON.parse(stored) as Record<string, unknown>
+      expect(doc).toMatchObject({ _id: credential.id, last4: secret.slice(-4) })
+      expect(doc.secretEnc).toBeTruthy()
+      expect(doc).not.toHaveProperty('token')
+    },
+  )
 
   test('keeps an explicit username', { tag: ['@CRED-001'] }, async ({ credentials }) => {
     const credential = await credentials.add({ name: unique('cred'), host: 'gitlab.example.com', username: 'deploy-bot', token: randomToken() })
@@ -86,45 +95,71 @@ test.describe('create', () => {
     }
   })
 
-  test('a name is unique per user, also when renaming, while another user may reuse it', { tag: ['@CRED-003'] }, async ({ api, credentials, otherApi }) => {
-    const name = unique('cred')
-    await credentials.add({ name, host: 'github.com', token: randomToken() })
+  test(
+    'a name is unique per space, also when renaming, while another user’s personal space may reuse it',
+    { tag: ['@CRED-003'] },
+    async ({ api, credentials, otherApi }) => {
+      const name = unique('cred')
+      await credentials.add({ name, host: 'github.com', token: randomToken() })
 
-    const duplicate = await credentials.create({ name, host: 'gitlab.com', token: randomToken() })
-    expect(duplicate.status).toBe(409)
-    expect(errorOf(duplicate).code).toBe('alreadyExists')
+      const duplicate = await credentials.create({ name, host: 'gitlab.com', token: randomToken() })
+      expect(duplicate.status).toBe(409)
+      expect(errorOf(duplicate).code).toBe('alreadyExists')
 
-    const second = await credentials.add({ name: unique('cred'), host: 'gitlab.com', token: randomToken() })
-    const renamed = await api.call('updateCredential', { path: { credentialId: second.id }, body: { name } })
-    expect(renamed.status).toBe(409)
-    expect(errorOf(renamed).code).toBe('alreadyExists')
+      const second = await credentials.add({ name: unique('cred'), host: 'gitlab.com', token: randomToken() })
+      const renamed = await api.call('updateCredential', { path: { credentialId: second.id }, body: { name } })
+      expect(renamed.status).toBe(409)
+      expect(errorOf(renamed).code).toBe('alreadyExists')
 
-    const otherUsers = await credentials.create({ name, host: 'github.com', token: randomToken() }, otherApi)
-    expect(otherUsers.status).toBe(201)
-    expect(otherUsers.body.name).toBe(name)
-  })
+      const otherUsers = await credentials.create({ name, host: 'github.com', token: randomToken() }, otherApi)
+      expect(otherUsers.status).toBe(201)
+      expect(otherUsers.body.name).toBe(name)
+    },
+  )
 })
 
 test.describe('list', () => {
-  test('returns only the caller’s credentials sorted by name, without a cursor', { tag: ['@CRED-004'] }, async ({ api, adminApi, credentials, otherApi }) => {
-    const prefix = unique('list')
-    const created = []
-    for (const suffix of ['c', 'a', 'b']) created.push(await credentials.add({ name: `${prefix}-${suffix}`, host: 'github.com', token: randomToken() }))
-    const foreign = await credentials.add({ name: `${prefix}-0`, host: 'github.com', token: randomToken() }, otherApi)
+  test(
+    'returns the credentials of one space sorted by name, without a cursor: the caller’s personal space or ?userId',
+    { tag: ['@CRED-004'] },
+    async ({ api, adminApi, credentials, otherApi, user, otherUser }) => {
+      const prefix = unique('list')
+      const created = []
+      for (const suffix of ['c', 'a', 'b']) created.push(await credentials.add({ name: `${prefix}-${suffix}`, host: 'github.com', token: randomToken() }))
+      const foreign = await credentials.add({ name: `${prefix}-0`, host: 'github.com', token: randomToken() }, otherApi)
 
-    const response = await api.call<{ items: Credential[] }>('listCredentials')
-    expect(response.status).toBe(200)
-    expect(Object.keys(response.body)).toEqual(['items'])
-    const names = response.body.items.map((item) => item.name)
-    expect(names).toEqual([...names].sort())
-    expect(names.filter((name) => name.startsWith(prefix))).toEqual([`${prefix}-a`, `${prefix}-b`, `${prefix}-c`])
-    expect(response.body.items.map((item) => item.id)).not.toContain(foreign.id)
+      const response = await api.call<{ items: Credential[] }>('listCredentials')
+      expect(response.status).toBe(200)
+      expect(Object.keys(response.body)).toEqual(['items'])
+      const names = response.body.items.map((item) => item.name)
+      expect(names).toEqual([...names].sort())
+      expect(names.filter((name) => name.startsWith(prefix))).toEqual([`${prefix}-a`, `${prefix}-b`, `${prefix}-c`])
+      expect(response.body.items.map((item) => item.id)).not.toContain(foreign.id)
 
-    // Admins see only their own credentials as well.
-    const admins = ok(await adminApi.call<{ items: Credential[] }>('listCredentials'), 'listCredentials')
-    const adminIds = admins.items.map((item) => item.id)
-    for (const credential of [...created, foreign]) expect(adminIds).not.toContain(credential.id)
-  })
+      // Admins see only their own credentials as well.
+      const admins = ok(await adminApi.call<{ items: Credential[] }>('listCredentials'), 'listCredentials')
+      const adminIds = admins.items.map((item) => item.id)
+      for (const credential of [...created, foreign]) expect(adminIds).not.toContain(credential.id)
+
+      // ?userId names one personal space: the caller's own for a user, any user's for an admin (to pick the credential of
+      // that user's task); another user's id is 403, a non-uuid 400, and userId together with group 400.
+      const listed = async (client: typeof api, userId: string) =>
+        ok(await client.call<{ items: Credential[] }>('listCredentials', { query: { userId } }), 'listCredentials').items.map((item) => item.id)
+      expect(await listed(api, user.id)).toEqual(response.body.items.map((item) => item.id))
+      const ofUser = await listed(adminApi, user.id)
+      for (const credential of created) expect(ofUser).toContain(credential.id)
+      expect(ofUser).not.toContain(foreign.id)
+      expect(await listed(adminApi, otherUser.id)).toContain(foreign.id)
+      const forbidden = await api.call('listCredentials', { query: { userId: otherUser.id } })
+      expect(forbidden.status).toBe(403)
+      expect(errorOf(forbidden).code).toBe('adminRequired')
+      for (const query of [{ userId: 'not-a-uuid' }, { userId: user.id, group: 'no-such-group' }]) {
+        const invalid = await api.call('listCredentials', { query })
+        expect(invalid.status, JSON.stringify(query)).toBe(400)
+        expect(errorOf(invalid).code).toBe('validationFailed')
+      }
+    },
+  )
 })
 
 test.describe('update and delete', () => {

@@ -272,6 +272,7 @@ test.describe('users', () => {
     { tag: ['@USER-010', '@USER-011'] },
     async ({ adminApi, openapi }) => {
       test.setTimeout(180_000)
+      const admin = ok(await adminApi.getAccount(), 'getAccount')
       const target = await users.signedIn(adminApi, openapi, { prefix: 'purge' })
       const key = await createKey(target.api, 'purge-key')
       const upload = await target.api.call<{ id: string }>('createUpload', {
@@ -286,7 +287,7 @@ test.describe('users', () => {
       expect(credential.status, credential.raw.toString('utf8')).toBe(201)
 
       // A userPurge job that no runner claims yet: the user is "being deleted".
-      const jobId = await insertDelayedUserPurge(target.id)
+      const jobId = await insertDelayedUserPurge(target.id, admin.id)
       let released = false
       try {
         const path = { userId: target.id }
@@ -317,13 +318,24 @@ test.describe('users', () => {
           ['session', { userId: target.id }],
           ['account', { userId: target.id }],
           ['apikey', { referenceId: target.id }],
+          // the personal space (the user created nothing in a group: GROUP-017 covers what stays there)
+          ['uploads', { spaceId: target.id }],
           ['uploads', { userId: target.id }],
+          ['credentials', { spaceId: target.id }],
           ['credentials', { userId: target.id }],
         ] as const) {
           expect(await rootCount(collection, filter), `${collection} of the purged user`).toBe(0)
         }
+        // The job is the admin's, in the purged user's personal space, and outlives the purge.
         const job = ok(await adminApi.getJob(jobId), 'getJob') as Job
-        expect(job.kind).toBe('userPurge')
+        expect(job).toMatchObject({
+          kind: 'userPurge',
+          userId: admin.id,
+          groupId: null,
+          group: null,
+          ownerId: target.id,
+          subject: { kind: 'user', id: target.id },
+        })
       } finally {
         if (!released) await removeQueuedJob(jobId)
       }

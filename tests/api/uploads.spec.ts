@@ -9,7 +9,7 @@ import { apiResultsTest } from '../helpers/api-results-fixtures'
 const test = apiResultsTest(fixturesTest)
 
 // Uploaded list files (docs/api.md §4.9): raw bodies streamed into S3 under SCANTOR_MAX_UPLOAD_BYTES (100 MiB in the
-// test stack), de-duplicated per user by content hash, referenced from configs and protected while a scan uses them.
+// test stack), de-duplicated per space by content hash, referenced from configs and protected while a scan uses them.
 // Every test uploads content that contains a unique() token, so tests of the same tenant never share an upload.
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -36,7 +36,7 @@ async function listAllUploads(api: ApiClient): Promise<Upload[]> {
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
 
 test.describe('createUpload', () => {
-  test('stores a raw body and counts its non-blank lines', { tag: ['@UPL-001'] }, async ({ api }) => {
+  test('stores a raw body and counts its non-blank lines', { tag: ['@UPL-001'] }, async ({ api, user }) => {
     const token = unique('list')
     const content = `${token}-a\n\n   \nb\r\n\t\nc`
     const before = Date.now()
@@ -44,6 +44,11 @@ test.describe('createUpload', () => {
     expect(created.status).toBe(201)
     expect(created.body).toEqual({
       id: expect.any(String),
+      // the creator, in their personal space (api/groups.spec.ts covers group uploads)
+      userId: user.id,
+      groupId: null,
+      group: null,
+      ownerId: user.id,
       kind: 'list',
       name: 'targets.txt',
       contentType: 'text/plain',
@@ -113,37 +118,57 @@ test.describe('createUpload', () => {
 })
 
 test.describe('listUploads and getUpload', () => {
-  test('pages through the caller’s own uploads only, admins included', { tag: ['@UPL-004'] }, async ({ api, otherApi, adminApi }) => {
-    const token = unique('page')
-    const created: Upload[] = []
-    for (const n of [1, 2, 3]) created.push(ok(await createUpload(api, `${token}-${n}\n`, { name: `${token}-${n}.txt` }), 'createUpload'))
+  test(
+    'pages through the uploads of one space: the caller’s personal space, admins included, or ?userId',
+    { tag: ['@UPL-004'] },
+    async ({ api, otherApi, adminApi, user, otherUser }) => {
+      const token = unique('page')
+      const created: Upload[] = []
+      for (const n of [1, 2, 3]) created.push(ok(await createUpload(api, `${token}-${n}\n`, { name: `${token}-${n}.txt` }), 'createUpload'))
 
-    // Newest first, two per page, without overlap.
-    const first = ok(await api.call<Page<Upload>>('listUploads', { query: { limit: 2 } }), 'listUploads')
-    expect(first.items).toHaveLength(2)
-    expect(first.nextCursor).toEqual(expect.any(String))
-    const second = ok(await api.call<Page<Upload>>('listUploads', { query: { limit: 2, cursor: first.nextCursor! } }), 'listUploads')
-    expect(second.items.map((item) => item.id)).not.toEqual(expect.arrayContaining(first.items.map((item) => item.id)))
-    const all = await listAllUploads(api)
-    const mine = all.filter((upload) => upload.name.startsWith(token))
-    expect(mine.map((upload) => upload.id)).toEqual(created.map((upload) => upload.id).reverse())
-    const times = all.map((upload) => Date.parse(upload.createdAt))
-    expect(times).toEqual([...times].sort((a, b) => b - a))
+      // Newest first, two per page, without overlap.
+      const first = ok(await api.call<Page<Upload>>('listUploads', { query: { limit: 2 } }), 'listUploads')
+      expect(first.items).toHaveLength(2)
+      expect(first.nextCursor).toEqual(expect.any(String))
+      const second = ok(await api.call<Page<Upload>>('listUploads', { query: { limit: 2, cursor: first.nextCursor! } }), 'listUploads')
+      expect(second.items.map((item) => item.id)).not.toEqual(expect.arrayContaining(first.items.map((item) => item.id)))
+      const all = await listAllUploads(api)
+      const mine = all.filter((upload) => upload.name.startsWith(token))
+      expect(mine.map((upload) => upload.id)).toEqual(created.map((upload) => upload.id).reverse())
+      const times = all.map((upload) => Date.parse(upload.createdAt))
+      expect(times).toEqual([...times].sort((a, b) => b - a))
 
-    // Another user and the admin list only their own uploads.
-    const ids = new Set(created.map((upload) => upload.id))
-    expect((await listAllUploads(otherApi)).filter((upload) => ids.has(upload.id))).toEqual([])
-    expect((await listAllUploads(adminApi)).filter((upload) => ids.has(upload.id))).toEqual([])
+      // Another user and the admin list only their own uploads.
+      const ids = new Set(created.map((upload) => upload.id))
+      expect((await listAllUploads(otherApi)).filter((upload) => ids.has(upload.id))).toEqual([])
+      expect((await listAllUploads(adminApi)).filter((upload) => ids.has(upload.id))).toEqual([])
 
-    const one = ok(await api.call<Upload>('getUpload', { path: { uploadId: created[0]!.id } }), 'getUpload')
-    expect(one).toEqual(created[0])
-    const foreign = await otherApi.call('getUpload', { path: { uploadId: created[0]!.id } })
-    expect(foreign.status).toBe(404)
-    expect(foreign.body).toMatchObject({ error: { code: 'notFound' } })
-    for (const uploadId of ['not-a-uuid', '00000000-0000-4000-8000-000000000000']) {
-      expect((await api.call('getUpload', { path: { uploadId } })).status, uploadId).toBe(404)
-    }
-  })
+      // ?userId names one personal space: the caller's own for a user, any user's for an admin (to pick the uploads of that
+      // user's task); another user's id is 403, a non-uuid 400, and userId together with group 400.
+      const ofSpace = async (client: ApiClient, userId: string) =>
+        ok(await client.call<Page<Upload>>('listUploads', { query: { userId, limit: 200 } }), 'listUploads').items.filter((upload) => ids.has(upload.id))
+      expect((await ofSpace(api, user.id)).map((upload) => upload.id)).toEqual(mine.map((upload) => upload.id))
+      expect((await ofSpace(adminApi, user.id)).map((upload) => upload.id)).toEqual(mine.map((upload) => upload.id))
+      expect(await ofSpace(adminApi, otherUser.id)).toEqual([])
+      const forbidden = await api.call('listUploads', { query: { userId: otherUser.id } })
+      expect(forbidden.status).toBe(403)
+      expect(forbidden.body).toMatchObject({ error: { code: 'adminRequired' } })
+      for (const query of [{ userId: 'not-a-uuid' }, { userId: user.id, group: 'no-such-group' }]) {
+        const invalid = await api.call('listUploads', { query })
+        expect(invalid.status, JSON.stringify(query)).toBe(400)
+        expect(invalid.body).toMatchObject({ error: { code: 'validationFailed' } })
+      }
+
+      const one = ok(await api.call<Upload>('getUpload', { path: { uploadId: created[0]!.id } }), 'getUpload')
+      expect(one).toEqual(created[0])
+      const foreign = await otherApi.call('getUpload', { path: { uploadId: created[0]!.id } })
+      expect(foreign.status).toBe(404)
+      expect(foreign.body).toMatchObject({ error: { code: 'notFound' } })
+      for (const uploadId of ['not-a-uuid', '00000000-0000-4000-8000-000000000000']) {
+        expect((await api.call('getUpload', { path: { uploadId } })).status, uploadId).toBe(404)
+      }
+    },
+  )
 })
 
 test.describe('deleteUpload and scan references', () => {

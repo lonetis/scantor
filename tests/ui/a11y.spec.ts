@@ -5,10 +5,12 @@ import type { TestRun } from '#shared/types/test-runs'
 import { ok } from '../helpers/api-client'
 import {
   builtinNode,
+  createUiGroup,
   createUiTenant,
   createWorld,
   CRAWL_CONCURRENCY,
   CRAWL_TIMEOUT_MS,
+  deleteUiGroup,
   domFacts,
   labelShape,
   mapConcurrently,
@@ -23,6 +25,7 @@ import {
   Viewers,
   visit,
   type DomFacts,
+  type UiGroup,
   type UiPage,
   type UiTenant,
   type UiWorld,
@@ -53,6 +56,8 @@ const NO_FACTS: DomFacts = { tables: [], badges: [], testIds: [], iconButtons: [
 interface A11yWorker {
   uiTenant: UiTenant
   world: UiWorld
+  /** the group of the admin group pages */
+  uiGroup: UiGroup
   crawl: PageReport[]
 }
 
@@ -78,12 +83,23 @@ const test = base.extend<{ viewers: Viewers }, A11yWorker>({
     // The world's script run builds its image after the files scan has completed.
     { scope: 'worker', timeout: 240_000 },
   ],
+  uiGroup: [
+    async ({ adminApi }, use) => {
+      const uiGroup = await createUiGroup(adminApi, 'a11y')
+      try {
+        await use(uiGroup)
+      } finally {
+        await deleteUiGroup(adminApi, uiGroup)
+      }
+    },
+    { scope: 'worker', timeout: 60_000 },
+  ],
   crawl: [
-    async ({ browser, adminApi, openapi, uiTenant, world }, use) => {
+    async ({ browser, adminApi, openapi, uiTenant, world, uiGroup }, use) => {
       const node = await builtinNode(adminApi)
       const viewers = new Viewers(browser, uiTenant)
       try {
-        const reports = await crawlAll(viewers, uiPages(world, uiTenant, node))
+        const reports = await crawlAll(viewers, uiPages(world, uiTenant, node, uiGroup))
         await stopTenantEditor(uiTenant, openapi)
         await use(reports)
       } finally {
@@ -235,6 +251,16 @@ const CANONICAL_NAMES = [
   'Resume',
   'Download source',
   'Back to the script',
+  'Move task',
+  'Move script',
+  'Move scan',
+  'New group',
+  'Create group',
+  'Back to groups',
+  'Save group',
+  'Add member',
+  'Delete group',
+  'Group actions',
 ]
 
 /** A script that ticks once a second for an hour: its runs stay active until they are cancelled. */
@@ -307,6 +333,8 @@ test.describe('dashboard accessibility', () => {
         '/account',
         '/account/access',
         '/account/credentials',
+        '/admin/groups',
+        '/admin/groups/:id',
         '/admin/nodes',
         '/admin/nodes/:id',
         '/admin/tools',
@@ -368,7 +396,7 @@ test.describe('dashboard accessibility', () => {
     expect(missing).toEqual([])
   })
 
-  test('repeated controls carry their context in the name', { tag: ['@UI-NAV-023'] }, ({ crawl, world }) => {
+  test('repeated controls carry their context in the name', { tag: ['@UI-NAV-023'] }, ({ crawl, world, uiGroup }) => {
     expectComplete(crawl)
     const names = (name: string) => new Set(namesIn(crawl.find((r) => r.spec.name === name)!.snapshot).map((x) => x.name))
     expect([...names('scans')]).toEqual(expect.arrayContaining([`Scan actions for ${world.scan.name}`, `Scan actions for ${world.pendingScan.name}`]))
@@ -380,6 +408,12 @@ test.describe('dashboard accessibility', () => {
       [...names('nodes')].some((n) => /^Node actions for \S/.test(n)),
       'Node actions for <name>',
     ).toBe(true)
+    expect(
+      [...names('groups')].some((n) => /^Group actions for \S/.test(n)),
+      'Group actions for <name>',
+    ).toBe(true)
+    const { group, member } = uiGroup
+    expect([...names('group')]).toContain(`Remove ${member.email} from ${group.name}`)
     expect(
       [...names('scan workers')].some((n) => /^Show worker logs of \S/.test(n)),
       'Show worker logs of <id>',
@@ -485,6 +519,20 @@ test.describe('dashboard accessibility', () => {
     const admin = await (await viewers.context('admin')).newPage()
     dialogs.push(...forbidNativeDialogs(admin))
     try {
+      // The crawled group pages hold "New group", "Group actions for <name>", "Back to groups", "Save group", "Add member"
+      // and "Delete group"; the new-group dialog holds "Create group".
+      await open(
+        admin,
+        '/admin/groups',
+        (p) => expect(p.getByRole('button', { name: 'New group', exact: true }).first()).toBeVisible({ timeout: 20_000 }),
+        'admin',
+      )
+      await admin.getByRole('button', { name: 'New group', exact: true }).first().click()
+      const groupForm = admin.getByRole('dialog', { name: 'New group' })
+      await expect(groupForm.getByRole('button', { name: 'Create group', exact: true })).toBeVisible()
+      names.add('Create group')
+      await groupForm.getByRole('button', { name: 'Cancel', exact: true }).click()
+
       const nodeMenu = admin.getByRole('button', { name: `Node actions for ${created.node.name}` })
       await open(admin, '/admin/nodes', () => expect(nodeMenu).toBeVisible({ timeout: 20_000 }), 'admin')
       await nodeMenu.click()
@@ -529,6 +577,7 @@ test.describe('dashboard accessibility', () => {
         'API keys',
         'Scripts',
         'Script run history',
+        'Groups',
       ]),
     )
     expect(resources.filter((t) => t.rowsWithoutId > 0).map((t) => `${t.where} "${t.componentLabel}": ${t.rowsWithoutId} of ${t.dataRows} rows`)).toEqual([])

@@ -46,15 +46,24 @@ test.describe('jobs of the tenant', () => {
         'createdAt',
         'error',
         'finishedAt',
+        'group',
+        'groupId',
         'id',
         'kind',
+        'ownerId',
         'progress',
         'startedAt',
         'state',
         'subject',
+        'userId',
       ])
       expect(build).toMatchObject({
         kind: 'revisionBuild',
+        // the publisher, in the space of the task (the tenant's personal space)
+        userId: user.id,
+        groupId: null,
+        group: null,
+        ownerId: user.id,
         subject: { kind: 'revision', id: resultset.revision.id },
         state: 'succeeded',
         progress: { done: expect.any(Number) },
@@ -153,24 +162,36 @@ test.describe('jobs of the tenant', () => {
 test.describe('jobs without a user', () => {
   test('admins see jobs without a user and jobs of deleted users; users do not', { tag: ['@JOB-001', '@JOB-002'] }, async ({ api, adminApi, docker }) => {
     // White-box: no API creates a job without a user, so a finished one is inserted directly (removed afterwards; the
-    // TTL index would remove it within the hour anyway).
+    // TTL index would remove it within the hour anyway). A system job has no space: spaceId and groupId are null.
     const ownerless = randomUUID()
     const now = Date.now()
     await docker.mongosh(
-      `const now = new Date(${now}); db.jobs.insertOne({ _id: ${JSON.stringify(ownerless)}, kind: 'userPurge', userId: null, subject: { kind: 'user', id: ${JSON.stringify(randomUUID())} }, state: 'succeeded', active: false, params: {}, cursor: {}, progress: { done: 1, total: 1 }, attempts: 1, maxAttempts: 1, lease: null, notBefore: now, error: null, createdAt: now, startedAt: now, finishedAt: now, updatedAt: now, expiresAt: new Date(${now + 3_600_000}) })`,
+      `const now = new Date(${now}); db.jobs.insertOne({ _id: ${JSON.stringify(ownerless)}, kind: 'userPurge', userId: null, spaceId: null, groupId: null, subject: { kind: 'user', id: ${JSON.stringify(randomUUID())} }, state: 'succeeded', active: false, params: {}, cursor: {}, progress: { done: 1, total: 1 }, attempts: 1, maxAttempts: 1, lease: null, notBefore: now, error: null, createdAt: now, startedAt: now, finishedAt: now, updatedAt: now, expiresAt: new Date(${now + 3_600_000}) })`,
       { as: 'root' },
     )
     try {
-      // A user created and deleted by the admin (no sign-in needed): its userPurge job carries the deleted user's id.
+      // A user created and deleted by the admin (no sign-in needed): its userPurge job is the admin's, in the space of the
+      // deleted user (so the userId filter, that user's personal space, finds it).
       const gone = await createUser(adminApi, { prefix: 'jobs-gone' })
       const accepted = ok(await adminApi.call<JobAccepted>('deleteUser', { path: { userId: gone.id } }), 'deleteUser')
       const purgeId = accepted.job.id
+      const admin = ok(await adminApi.getAccount(), 'getAccount')
+      expect(ok(await adminApi.call<Job>('getJob', { path: { jobId: purgeId } }), 'getJob')).toMatchObject({
+        userId: admin.id,
+        groupId: null,
+        group: null,
+        ownerId: gone.id,
+      })
 
       const adminView = await allJobs(adminApi, { kind: 'userPurge' })
       expect(adminView.map((job) => job.id)).toEqual(expect.arrayContaining([ownerless, purgeId]))
       expect(ok(await adminApi.call<Job>('getJob', { path: { jobId: ownerless } }), 'getJob')).toMatchObject({
         id: ownerless,
         kind: 'userPurge',
+        userId: null,
+        groupId: null,
+        group: null,
+        ownerId: null,
         state: 'succeeded',
       })
       expect((await allJobs(adminApi, { kind: 'userPurge', userId: gone.id })).map((job) => job.id)).toEqual([purgeId])

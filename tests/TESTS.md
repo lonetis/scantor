@@ -10,7 +10,7 @@ test-index --check`); never edit it by hand.
 
 ## Playwright projects
 
-### api (302 tests)
+### api (321 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -25,6 +25,7 @@ test-index --check`); never edit it by hand.
 | `api/exports.spec.ts` | exports of a finished scan; exports of scans of their own | 7 |
 | `api/files.spec.ts` | analysis files | 2 |
 | `api/git.spec.ts` | import; pull; revisions of imported tasks | 19 |
+| `api/groups.spec.ts` | group administration; resources in a space; moves; a task being moved; script runs of a group; deletion and purge; policies of a group space | 19 |
 | `api/health.spec.ts` | health; setup status | 4 |
 | `api/info.spec.ts` | instance info; admin tools in the instance info; OpenAPI document | 9 |
 | `api/jobs.spec.ts` | jobs of the tenant; jobs without a user | 3 |
@@ -61,14 +62,14 @@ test-index --check`); never edit it by hand.
 |---|---|---|
 | `authz/seed.teardown.ts` | – | 1 |
 
-### authz (42 tests)
+### authz (57 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
-| `authz/matrix.spec.ts` | authorization matrix | 32 |
+| `authz/matrix.spec.ts` | authorization matrix | 47 |
 | `authz/openapi-lint.spec.ts` | OpenAPI lint | 10 |
 
-### security (223 tests)
+### security (224 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -81,7 +82,7 @@ test-index --check`); never edit it by hand.
 | `security/data-locations.spec.ts` | data locations | 2 |
 | `security/dockerfile-policy.spec.ts` | Dockerfile policy | 5 |
 | `security/downloads.spec.ts` | downloads | 5 |
-| `security/editor-isolation.spec.ts` | the editor container; editor sessions and cookies; editor listener; editor origin traffic | 6 |
+| `security/editor-isolation.spec.ts` | the editor container; group workspaces in the editor; editor sessions and cookies; editor listener; editor origin traffic | 7 |
 | `security/env-example.spec.ts` | lint-env | 36 |
 | `security/hostile-labels.spec.ts` | hostile labels | 3 |
 | `security/insecure-secrets.spec.ts` | startup guard; SCANTOR_SECRET change; secrets derived from SCANTOR_SECRET | 14 |
@@ -96,7 +97,7 @@ test-index --check`); never edit it by hand.
 | `security/traefik.spec.ts` | Traefik | 12 |
 | `security/tunnel.spec.ts` | tunnel requests; the tunnel URL setting | 6 |
 
-### mcp (54 tests)
+### mcp (55 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -107,17 +108,17 @@ test-index --check`); never edit it by hand.
 | `mcp/limits.spec.ts` | MCP response cap | 2 |
 | `mcp/oauth.spec.ts` | MCP OAuth discovery; MCP OAuth clients; MCP OAuth authorization; MCP OAuth revocation | 16 |
 | `mcp/smoke.spec.ts` | MCP plumbing; MCP transport | 5 |
-| `mcp/tools.spec.ts` | MCP tool catalogue; MCP tool calls | 14 |
+| `mcp/tools.spec.ts` | MCP tool catalogue; MCP tool calls | 15 |
 | `mcp/tunnel.spec.ts` | MCP through the tunnel URL | 4 |
 
-### e2e (200 tests)
+### e2e (201 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
 | `e2e/backpressure.spec.ts` | backpressure | 2 |
 | `e2e/breaker.spec.ts` | circuit breaker | 2 |
 | `e2e/bundles.spec.ts` | – | 10 |
-| `e2e/cli.spec.ts` | scans and results; platform commands; task pipeline commands; templates estimate; node daemon command; local development loop; configuration and containers; task, revision and node commands; script commands | 38 |
+| `e2e/cli.spec.ts` | scans and results; platform commands; task pipeline commands; templates estimate; node daemon command; local development loop; configuration and containers; task, revision and node commands; script commands; group commands | 39 |
 | `e2e/debug.spec.ts` | dev debug | 4 |
 | `e2e/examples.spec.ts` | example tasks; connectors and base images | 24 |
 | `e2e/files.spec.ts` | file references; file limits; storage quota | 4 |
@@ -134,13 +135,14 @@ test-index --check`); never edit it by hand.
 | `e2e/templates.spec.ts` | template single; template list; template range; template repeat; template tranco; template crux; template cidr; wrapped templates; resolution on resume; test runs and template data; data sources | 18 |
 | `e2e/workers.spec.ts` | crash loops and memory; drain and stop; process slots; image pulls | 11 |
 
-### ui (266 tests)
+### ui (280 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
 | `ui/a11y.spec.ts` | dashboard accessibility | 18 |
 | `ui/access.spec.ts` | CLI & MCP access: API keys; CLI & MCP access: downloads and MCP; CLI & MCP access: authorized apps; CLI & MCP access: revoking a real authorized app | 9 |
 | `ui/account.spec.ts` | account page of the tenant; account changes | 7 |
+| `ui/admin-groups.spec.ts` | groups list; group page; a group marked for deletion | 5 |
 | `ui/admin-nodes.spec.ts` | nodes table; adding a node; node actions; node page; node resolver and daemon configuration | 13 |
 | `ui/admin-tools.spec.ts` | infrastructure tools; API links, health and jobs | 8 |
 | `ui/admin-users.spec.ts` | users table; creating and editing users; banning and deleting users | 8 |
@@ -148,14 +150,15 @@ test-index --check`); never edit it by hand.
 | `ui/consent.spec.ts` | OAuth sign-in on the way to consent; OAuth consent page without a registered client; OAuth consent page with a registered client | 11 |
 | `ui/credentials.spec.ts` | git credentials page | 3 |
 | `ui/editor.spec.ts` | editor of a fresh user; editor page states; editor disabled | 6 |
+| `ui/groups.spec.ts` | groups of a member; the editor of a member | 6 |
 | `ui/headers.spec.ts` | dashboard security headers | 9 |
-| `ui/navigation.spec.ts` | sidebar of a user; sidebar of an admin; Scans badge; errors and toasts; polling; copy buttons, ids, times, sizes and confirmations; UI preferences | 35 |
+| `ui/navigation.spec.ts` | sidebar of a user; sidebar of an admin; Scans badge; errors and toasts; polling; copy buttons, ids, times, sizes and confirmations; UI preferences | 37 |
 | `ui/overview.spec.ts` | overview of a fresh user; overview of the tenant; overview of an admin | 4 |
 | `ui/passkeys.spec.ts` | passkeys | 2 |
 | `ui/revisions.spec.ts` | revision page; revision bundles | 9 |
 | `ui/scan-health.spec.ts` | scan health; crash loops of a user with a worker limit | 6 |
 | `ui/scan-results.spec.ts` | results of a finished scan; results of a running scan; results for admins; hostile task output | 20 |
-| `ui/scans.spec.ts` | scans list; scans list for admins; new scan form; privileged revisions; scan detail | 20 |
+| `ui/scans.spec.ts` | scans list; scans list for admins; new scan form for admins; new scan form; privileged revisions; scan detail | 21 |
 | `ui/schema-form.spec.ts` | schema forms | 7 |
 | `ui/scripts.spec.ts` | script pages; the editor on a script folder | 10 |
 | `ui/setup.spec.ts` | setup page | 4 |
@@ -257,19 +260,41 @@ test-index --check`); never edit it by hand.
 | USER-010 | DELETE /api/users/{userId} returns 202 with a userPurge job and locks the user out at once (banned, … | api/users.spec.ts › users › an admin cannot demote, re-password, ban or delete themselves<br>api/users.spec.ts › users › deleting a user locks them out at once, refuses changes during the purge and removes their data |
 | USER-011 | While a userPurge job for a user is active, updateUser, setUserPassword, banUser and unbanUser … | api/users.spec.ts › users › deleting a user locks them out at once, refuses changes during the purge and removes their data |
 | USER-012 | canRunPrivileged, maxWorkers and role cannot be changed through better-auth's own update-user … | security/auth-endpoints.spec.ts › sessions › passkey registration needs a fresh session, and better-auth cannot set the admin fields |
-| CRED-001 | POST /api/credentials {kind: "gitToken", name, host, username?, token} returns 201 {id, kind, name, … | api/credentials.spec.ts › create › returns the credential with the last 4 characters of the token and stores it encrypted<br>api/credentials.spec.ts › create › keeps an explicit username |
+| GROUP-001 | POST /api/groups {name, description?, memberIds?, canRunPrivileged?, maxWorkers?} (admin) returns … | api/groups.spec.ts › group administration › admins create, update and list groups; members read their groups without emails, everyone else gets 404 |
+| GROUP-002 | PATCH /api/groups/{group} (admin; {group} is an id or a name) changes description (null clears it), … | api/groups.spec.ts › group administration › admins create, update and list groups; members read their groups without emails, everyone else gets 404 |
+| GROUP-003 | GET /api/groups returns the caller's groups as GroupSummary {id, name, description, memberCount, … | api/groups.spec.ts › group administration › admins create, update and list groups; members read their groups without emails, everyone else gets 404<br>mcp/tools.spec.ts › MCP tool calls › list_groups lists the caller’s groups without member identities, and the task tools take <group>/<name> |
+| GROUP-004 | GET /api/groups/{group} returns a group to its members with the members' names, the space's … | api/groups.spec.ts › group administration › admins create, update and list groups; members read their groups without emails, everyone else gets 404 |
+| GROUP-005 | PUT /api/groups/{group}/members/{userId} (admin) is idempotent and returns the group, and DELETE of … | api/groups.spec.ts › group administration › members are added and removed idempotently; a group holds at most 500 members and a user is in at most 100 groups |
+| GROUP-006 | Memberships are read on every request: a user added to a group reaches its resources with the next … | api/groups.spec.ts › group administration › membership applies with the next request; what a removed member created stays with the group |
+| GROUP-007 | createTask, importGitTask, createScript, startScan and createCredential take group (an id or a … | api/groups.spec.ts › resources in a space › creates land in the target space with its space fields; non-members get 404 and admins may use any group |
+| GROUP-008 | Task, script and credential names are unique per space: a name exists once in a personal space and … | api/groups.spec.ts › resources in a space › names and upload contents are unique per space: once personal and once per group |
+| GROUP-009 | A group's task or script is addressed as <group>/<name>, sent percent-encoded (%2F) in one path … | api/groups.spec.ts › resources in a space › names and upload contents are unique per space: once personal and once per group<br>api/groups.spec.ts › resources in a space › group tasks are addressed as <group>/<name> with %2F through the proxy; revision and scan refs are qualified<br>mcp/tools.spec.ts › MCP tool calls › list_groups lists the caller’s groups without member identities, and the task tools take <group>/<name> |
+| GROUP-010 | listTasks, listScripts, listScans, listExports and listJobs default to the caller's personal space … | api/groups.spec.ts › resources in a space › lists default to every space of the caller and take at most one of group, userId and mine |
+| GROUP-011 | Members work on each other's group resources: one member publishes a revision of the task another … | api/groups.spec.ts › resources in a space › members publish, start, restart, export and delete each other’s group work<br>api/groups.spec.ts › script runs of a group › a group script reads another member’s scans; a restart by another member needs the secrets again |
+| GROUP-012 | The references of a create lie in its target space: startScan without group lands in the revision's … | api/groups.spec.ts › resources in a space › references of a create lie in the target space: uploads, test-run uploads, git credentials and script-run scans |
+| GROUP-013 | POST … | api/groups.spec.ts › moves › tasks, scans, uploads and credentials move between spaces with their derived documents; the old space loses access |
+| GROUP-014 | A move returns 409 alreadyExists when the target holds a task, script or credential of that name, a … | api/groups.spec.ts › moves › moves are refused with 409 for a taken name or folder, a used upload, an active script run and a scan a run reads |
+| GROUP-015 | restartScriptRun of a run another member started needs its secrets again: without them it returns … | api/groups.spec.ts › script runs of a group › a group script reads another member’s scans; a restart by another member needs the secrets again |
+| GROUP-016 | DELETE /api/groups/{group} (admin) returns 409 groupInUse with details {tasks, scripts, scans, … | api/groups.spec.ts › deletion and purge › a group that holds resources cannot be deleted; an empty one disappears at once and its job removes it |
+| GROUP-017 | Deleting a user removes them from every group and purges only their personal space: the tasks and … | api/groups.spec.ts › deletion and purge › deleting a user removes them from their groups and keeps what they created there |
+| GROUP-018 | A group space's active workers never exceed the group's maxWorkers: workers beyond it stay pending … | api/groups.spec.ts › policies of a group space › the group’s maxWorkers caps the workers of its scans with the pending reason groupMaxWorkers |
+| GROUP-019 | Privileged revisions follow the space, not the member: a member without canRunPrivileged publishes … | api/groups.spec.ts › policies of a group space › privileged revisions follow the space’s permission, not the member’s |
+| GROUP-020 | Notifications of a group resource reach every current member of the group under their own … | api/groups.spec.ts › policies of a group space › notifications of a group scan reach every subscribed member with the group name in the title |
+| GROUP-021 | The user purge waits (its job deferred, the personal task and its revisions kept) while a scan of … | api/groups.spec.ts › deletion and purge › the purge waits while a group scan runs on a personal task and keeps the personal upload such a scan uses |
+| GROUP-022 | While a move of a task is unfinished (its document carries the move marker and names the target … | api/groups.spec.ts › a task being moved › a task with a move marker refuses writes, snapshots, deletion and further moves, and a same-named upload never takes its folder |
+| CRED-001 | POST /api/credentials {kind: "gitToken", name, host, username?, token, group?} returns 201 {id, … | api/credentials.spec.ts › create › returns the credential with the last 4 characters of the token and stores it encrypted<br>api/credentials.spec.ts › create › keeps an explicit username |
 | CRED-002 | The host is normalised to lowercase host[:port] with a default :443 dropped; a host with a scheme, … | api/credentials.spec.ts › create › normalises the host to lowercase host[:port] without the default port<br>api/credentials.spec.ts › create › rejects a host with a scheme, path, userinfo or whitespace<br>api/credentials.spec.ts › create › rejects a token containing CR or LF |
-| CRED-003 | A second credential with the same name for the same user returns 409 alreadyExists, also when … | api/credentials.spec.ts › create › a name is unique per user, also when renaming, while another user may reuse it |
-| CRED-004 | GET /api/credentials returns {items} sorted by name, without a cursor, holding only the caller's … | api/credentials.spec.ts › list › returns only the caller’s credentials sorted by name, without a cursor |
+| CRED-003 | A second credential with the same name in the same space returns 409 alreadyExists, also when … | api/credentials.spec.ts › create › a name is unique per space, also when renaming, while another user’s personal space may reuse it |
+| CRED-004 | GET /api/credentials returns {items} sorted by name, without a cursor, holding the credentials of … | api/credentials.spec.ts › list › returns the credentials of one space sorted by name, without a cursor: the caller’s personal space or ?userId |
 | CRED-005 | PATCH /api/credentials/{id} updates name, host, username or token (a new token updates last4); a … | api/credentials.spec.ts › update and delete › updates name, host, username and token; a new token updates last4<br>api/credentials.spec.ts › update and delete › a new host requires the token again<br>api/credentials.spec.ts › update and delete › an empty update and invalid fields return 400<br>api/credentials.spec.ts › update and delete › delete returns 204 and removes the credential<br>api/credentials.spec.ts › update and delete › another user’s credential is 404 for update and delete |
 | AUTHZ-001 | Every owner-scope operation returns 401 unauthorized to an anonymous request. | authz/matrix.spec.ts › authorization matrix › authz/requests.ts covers every operation of the document<br>authz/matrix.spec.ts › authorization matrix › every owner-scope operation answers 401 to anonymous callers<br>authz/matrix.spec.ts › authorization matrix › machine credentials are never user principals on owner and admin operations |
-| AUTHZ-002 | Every owner-scope operation, read or mutation, that user B calls with user A's ids (task, revision, … | authz/matrix.spec.ts › authorization matrix › authz/requests.ts covers every operation of the document<br>authz/matrix.spec.ts › authorization matrix › A reads and acts on its own resources with its session and its key<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › B’s reads of A’s resources answer 404<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › B’s mutations of A’s resources answer 404<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › B’s destructive operations on copies of A’s resources answer 404 and leave them intact<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › A’s representations are unchanged after all of B’s attempts |
-| AUTHZ-003 | An admin (session or default key) can read and act on other users' resources by id, and list … | authz/matrix.spec.ts › authorization matrix › an admin reads every resource of A by id, with a session and a default key<br>authz/matrix.spec.ts › authorization matrix › an admin acts on A’s resources by id<br>authz/matrix.spec.ts › authorization matrix › list operations return every user’s items to an admin<br>authz/matrix.spec.ts › authorization matrix › upload and credential lists stay caller-scoped for an admin, who still reads A’s upload by id |
-| AUTHZ-004 | A non-admin passing ?userId=<another user> to a list operation (tasks, scans, jobs, scripts) gets … | authz/matrix.spec.ts › authorization matrix › a userId filter is admin-only except for the caller’s own id |
+| AUTHZ-002 | Every owner-scope operation, read or mutation, that user B calls with user A's ids (group, task, … | authz/matrix.spec.ts › authorization matrix › authz/requests.ts covers every operation of the document<br>authz/matrix.spec.ts › authorization matrix › A reads and acts on its own resources with its session and its key<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › B’s reads of A’s resources answer 404<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › B’s mutations of A’s resources answer 404<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › B’s destructive operations on copies of A’s resources answer 404 and leave them intact<br>authz/matrix.spec.ts › authorization matrix › user B with A’s ids › A’s representations are unchanged after all of B’s attempts |
+| AUTHZ-003 | An admin (session or default key) can read and act on the resources of every space, other users' … | authz/matrix.spec.ts › authorization matrix › an admin reads every resource of A by id, with a session and a default key<br>authz/matrix.spec.ts › authorization matrix › an admin acts on A’s resources by id<br>authz/matrix.spec.ts › authorization matrix › list operations return every user’s items to an admin<br>authz/matrix.spec.ts › authorization matrix › upload and credential lists show one space, the caller’s personal space by default, also for an admin, who still reads A’s upload by id |
+| AUTHZ-004 | A non-admin passing ?userId=<another user> to a list operation that takes it (tasks, scans, jobs, … | authz/matrix.spec.ts › authorization matrix › a userId filter is admin-only except for the caller’s own id |
 | AUTHZ-005 | No list response B receives (tasks, scans, revisions, test runs, uploads, exports, jobs, … | authz/matrix.spec.ts › authorization matrix › no list B receives contains any of A’s ids |
-| AUTHZ-006 | Task names, revision references (alpha, alpha@1, alpha@latest) and script names resolve only among … | authz/matrix.spec.ts › authorization matrix › task names and revision references resolve only among the caller’s tasks<br>authz/matrix.spec.ts › authorization matrix › script names resolve only among the caller’s scripts, and admins reach other users’ scripts only by id |
+| AUTHZ-006 | Bare task names, revision references (alpha, alpha@1, alpha@latest) and script names resolve only … | authz/matrix.spec.ts › authorization matrix › task names and revision references resolve only among the caller’s tasks<br>authz/matrix.spec.ts › authorization matrix › script names resolve only among the caller’s scripts, and admins reach other users’ scripts only by id |
 | AUTHZ-007 | A create that references another user's document returns 404, also for admins acting on their own … | authz/matrix.spec.ts › authorization matrix › a create that references another user’s document answers 404, also for admins |
-| AUTHZ-008 | Every admin-scope operation (users, nodes, metrics, tools session) returns 401 to anonymous callers … | authz/matrix.spec.ts › authorization matrix › machine credentials are never user principals on owner and admin operations<br>authz/matrix.spec.ts › authorization matrix › an admin performs every admin-scope operation<br>authz/matrix.spec.ts › authorization matrix › A as a plain user and as an admin with an editor key › every admin-scope operation answers 401 to anonymous callers and 403 adminRequired to non-admins |
+| AUTHZ-008 | Every admin-scope operation (users, nodes, metrics, tools session, groups and their members) … | authz/matrix.spec.ts › authorization matrix › machine credentials are never user principals on owner and admin operations<br>authz/matrix.spec.ts › authorization matrix › an admin performs every admin-scope operation<br>authz/matrix.spec.ts › authorization matrix › A as a plain user and as an admin with an editor key › every admin-scope operation answers 401 to anonymous callers and 403 adminRequired to non-admins |
 | AUTHZ-009 | Every x-session-only operation (createApiKey, setAccountPassword, removeAccountPassword, … | authz/matrix.spec.ts › authorization matrix › A reads and acts on its own resources with its session and its key<br>authz/matrix.spec.ts › authorization matrix › A as a plain user and as an admin with an editor key › session-only operations answer 403 sessionRequired to API keys and are no MCP tools |
 | AUTHZ-010 | An admin's editor API key carries no admin power: 403 adminRequired on admin operations, 403 … | authz/matrix.spec.ts › authorization matrix › A as a plain user and as an admin with an editor key › an admin’s editor key carries no admin power |
 | AUTHZ-011 | Public operations (getHealth, getSetupStatus, /api/docs, openapi.json) answer the same to every … | authz/matrix.spec.ts › authorization matrix › public operations answer the same to every principal |
@@ -279,6 +304,16 @@ test-index --check`); never edit it by hand.
 | AUTHZ-015 | The MCP half of the matrix: B's read/write OAuth session lists exactly the read and write tools, … | authz/matrix.spec.ts › authorization matrix › MCP › B’s read/write OAuth session lists the read and write tools, and every call with A’s ids is a 404<br>authz/matrix.spec.ts › authorization matrix › MCP › a read-only OAuth token sees no write tools, and a non-admin never gets list_nodes |
 | AUTHZ-016 | Security events (user null, for example security.ingestRejected) and node events are visible only … | security/cross-scan.spec.ts › result ingestion trust › unauthenticated or inconsistent results are dead-lettered without writing anything<br>security/cross-scan.spec.ts › event visibility › node events are admin only; owners see only the events of their own scans |
 | AUTHZ-017 | Script-runtime operations (scope scriptRun, /api/script-runtime/*, no MCP tools) answer 403 … | authz/matrix.spec.ts › authorization matrix › machine credentials are never user principals on owner and admin operations<br>authz/matrix.spec.ts › authorization matrix › scriptRun-scope operations reject every credential but a running script run’s token from the scripts network |
+| AUTHZ-018 | Members of group G (sessions and keys) read every resource of G's space by id (group, task, … | authz/matrix.spec.ts › authorization matrix › group G › members read every resource of G by id, with sessions and keys<br>authz/matrix.spec.ts › authorization matrix › group G › members act on G’s resources: every mutation, moves into G as no-ops, and the destructive operations on copies in G |
+| AUTHZ-019 | <group>/<name> (sent as %2F) resolves G's task, its revisions (number, latest, id) and G's script … | authz/matrix.spec.ts › authorization matrix › group G › qualified names resolve G’s task, revisions and script for members and admins, and bare names stay personal |
+| AUTHZ-020 | A non-member (B) and a former member (X), with sessions and keys, get 404 notFound, never 403, on … | authz/matrix.spec.ts › authorization matrix › group G › B and X with G’s ids › reads of G’s resources answer 404 to a non-member and a former member, by id and by qualified name<br>authz/matrix.spec.ts › authorization matrix › group G › B and X with G’s ids › mutations of G’s resources answer 404 to a non-member and a former member<br>authz/matrix.spec.ts › authorization matrix › group G › B and X with G’s ids › destructive operations on copies in G answer 404 to a non-member and a former member and leave them intact<br>authz/matrix.spec.ts › authorization matrix › group G › B and X with G’s ids › list selectors naming G answer 404 to a non-member and a former member<br>authz/matrix.spec.ts › authorization matrix › group G › B and X with G’s ids › G’s representations are unchanged after all attempts of a non-member and a former member |
+| AUTHZ-021 | No list a non-member or a former member receives (tasks, scans, uploads, exports, jobs, … | authz/matrix.spec.ts › authorization matrix › group G › no list a non-member or a former member receives contains any of G’s ids |
+| AUTHZ-022 | An admin who is no member of G reads and acts on G's resources by id and by <group>/<name>, lists … | authz/matrix.spec.ts › authorization matrix › group G › an admin who is no member of G reads and acts on G by id, by name and by selector, but never opens G in an editor |
+| AUTHZ-023 | A create references only documents of its target space, for members and admins alike: a personal … | authz/matrix.spec.ts › authorization matrix › group G › a create references only documents of its target space, for members and admins alike |
+| AUTHZ-024 | Every operation that takes a target space (creates, uploads, startScan, moves, createEditorSession; … | authz/matrix.spec.ts › authorization matrix › group G › creates in and moves into a group the caller is not a member of answer 404, by the group’s id and by its name |
+| AUTHZ-025 | Memberships are read with every request, for sessions, API keys and an MCP session opened before … | authz/matrix.spec.ts › authorization matrix › group G › membership is read with every request, also through MCP: a user added to a group gains access at once and loses it at once when removed |
+| AUTHZ-026 | listGroups and getAccount.groups show a group only to its members (listGroups summaries name no … | authz/matrix.spec.ts › authorization matrix › group G › a group is visible to its members only, who see the members’ names but no emails |
+| AUTHZ-027 | The MCP half for groups: the MCP sessions (API keys) of a non-member and of a former member get a … | authz/matrix.spec.ts › authorization matrix › MCP › MCP sessions of a non-member and a former member see no group G: list_groups omits it and every tool call with G’s ids is a 404 |
 | TASK-001 | POST /api/tasks {name, language, template?, description?} scaffolds the workspace (template single … | api/tasks.spec.ts › create › scaffolds the workspace from the single template by default<br>api/tasks.spec.ts › create › records an explicit template or custom as the source |
 | TASK-002 | A task name must be a slug of 1–64 characters: reserved names (upload, import-git, new, latest), … | api/tasks.spec.ts › create › rejects reserved, uuid-shaped and malformed names |
 | TASK-003 | createTask returns 400 validationFailed for an unknown language and for an unknown template (path … | api/tasks.spec.ts › create › rejects an unknown language or template<br>api/tasks.spec.ts › create › creates every language with every template and custom |
@@ -358,9 +393,9 @@ test-index --check`); never edit it by hand.
 | TRUN-012 | A test run that references a list upload and the tranco and crux templates gets the upload's lines … | e2e/templates.spec.ts › test runs and template data › a test run reads a list upload and fetches Tranco and CrUX data itself |
 | TRUN-013 | GET /api/test-runs/{id}/files/{fileId}/content?offset&length returns the FileContent of a test-run … | api/test-runs.spec.ts › reading test runs › getTestRunFileDownload and readTestRunFile serve the exact content of a test-run file |
 | UPL-001 | POST /api/uploads with a raw text/plain or application/octet-stream body, ?name (default … | api/uploads.spec.ts › createUpload › stores a raw body and counts its non-blank lines |
-| UPL-002 | Uploading content identical to one of the caller's uploads returns 200 with that upload; another … | api/uploads.spec.ts › createUpload › identical content returns the existing upload; another user gets their own |
+| UPL-002 | Uploading content identical to an upload of the target space returns 200 with that upload; another … | api/uploads.spec.ts › createUpload › identical content returns the existing upload; another user gets their own |
 | UPL-003 | createUpload returns 415 for any other Content-Type, and 413 payloadTooLarge without storing … | api/uploads.spec.ts › createUpload › other media types are 415 and bodies above the cap are 413 without storing anything<br>api/uploads.spec.ts › createUpload › a streamed body without Content-Length above the cap is 413 without storing anything |
-| UPL-004 | GET /api/uploads pages through the caller's own uploads (admins included), and GET … | api/uploads.spec.ts › listUploads and getUpload › pages through the caller’s own uploads only, admins included |
+| UPL-004 | GET /api/uploads pages through the uploads of one space: the caller's personal space by default … | api/uploads.spec.ts › listUploads and getUpload › pages through the uploads of one space: the caller’s personal space, admins included, or ?userId |
 | UPL-005 | DELETE /api/uploads/{id} returns 204 and deletes the stored object; while a scan that is not … | api/uploads.spec.ts › deleteUpload and scan references › deletes an unused upload and its stored object<br>api/uploads.spec.ts › uploads referenced by scans › a scan that references an upload sets lastUsedAt and keeps it from deletion until the scan is deleted |
 | UPL-006 | Starting a scan that references an upload sets the upload's lastUsedAt. | api/uploads.spec.ts › uploads referenced by scans › a scan that references an upload sets lastUsedAt and keeps it from deletion until the scan is deleted<br>api/uploads.spec.ts › uploads referenced by scans › starting a scan with an unknown or foreign upload is 404 |
 | CAT-001 | GET /api/languages returns {items: [{language, title, base, baseImage, entry, extensions}]} for … | api/catalog.spec.ts › languages and scaffolds › listLanguages returns every row of languages.json |
@@ -641,9 +676,14 @@ test-index --check`); never edit it by hand.
 | CLI-015 | scantor scripts runs cancel cancels an active run (runs get --wait then exits 1, and cancelling a … | e2e/cli.spec.ts › script commands › scripts run follows runs of a script on a scan; runs list, get, logs, source and outputs get show them; cancel and restart --resume |
 | CLI-016 | scantor scripts list [--search]\|get\|create\|delete [--wait] and scripts files list\|read\|write\|delete … | e2e/cli.spec.ts › script commands › scripts init writes the scaffold; scripts push and push upload a script folder; the script and file commands manage it |
 | CLI-017 | scantor revisions bundle <task>@<n> creates or reuses the revision's bundle, waits until it is … | e2e/cli.spec.ts › task, revision and node commands › revisions bundle creates or reuses a bundle, downloads and verifies it and prints the commands |
+| CLI-018 | scantor groups list\|get show the caller's groups (get without the members' emails and the usage, … | e2e/cli.spec.ts › group commands › admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik |
+| CLI-019 | scantor push --group <name\|id> uploads a task into a group space, and task and revision arguments … | e2e/cli.spec.ts › group commands › admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik |
+| CLI-020 | scantor scans start <group>/<task>@latest starts the scan in the space of the revision's task (the … | e2e/cli.spec.ts › group commands › admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik |
+| CLI-021 | A user outside a group gets exit 2 notFound for the group, its revisions and its scans, as for … | e2e/cli.spec.ts › group commands › admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik |
+| CLI-022 | scantor tasks move and scans move with exactly one of --group <group> and --personal (both: exit 2) … | e2e/cli.spec.ts › group commands › admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik |
 | EDIT-001 | POST /api/editor/session {open?, openScript?} returns 201 {url, expiresAt, editor} with a one-time … | api/editor.spec.ts › editor sessions › a session URL is a one-time code on the editor origin and starts the editor in the background |
 | EDIT-002 | createEditorSession returns 404 when open names a task the caller does not own, 400 when open is … | api/editor.spec.ts › editor sessions › refuses foreign, uuid-shaped and reserved task names and the editor key |
-| EDIT-003 | GET /api/editor returns {state, startedAt, lastActivityAt, idleTimeoutMs, error}: stopped for a … | api/editor.spec.ts › editor state › a failed start keeps its error until the next start; the origin shows starting and stopped pages |
+| EDIT-003 | GET /api/editor returns {state, startedAt, lastActivityAt, idleTimeoutMs, error, groups, … | api/editor.spec.ts › editor state › a failed start keeps its error until the next start; the origin shows starting and stopped pages |
 | EDIT-004 | DELETE /api/editor returns 204, removes the editor container and deletes the editor API key; it is … | api/editor.spec.ts › editor state › stopping removes the container and the editor key; a stopped editor stops as a no-op |
 | EDIT-005 | Every editor start mints a new editor API key (at most one per user, listed with configId=editor, … | api/editor.spec.ts › the editor key › every start mints one new editor key, listed but never creatable; a ban deletes it<br>api/editor.spec.ts › the editor key › deleting the user deletes the editor key |
 | EDIT-006 | An idle editor stops after SCANTOR_EDITOR_IDLE_TIMEOUT, and while it starts its origin serves a 503 … | api/editor.spec.ts › idle stop › an idle editor stops after the idle timeout<br>api/editor.spec.ts › editor state › a failed start keeps its error until the next start; the origin shows starting and stopped pages |
@@ -654,9 +694,11 @@ test-index --check`); never edit it by hand.
 | EDIT-011 | A WebSocket upgrade with a foreign Origin gets 403, and Set-Cookie headers from code-server never … | security/editor-isolation.spec.ts › editor origin traffic › WebSockets need the editor origin, code-server sets no cookies, and every response carries the headers |
 | EDIT-012 | A code-server socket replaced by a symlink (to /var/run/docker.sock, through docker exec in the … | security/editor-isolation.spec.ts › editor sessions and cookies › codes are single use and bound to their user; each cookie reaches only its own editor, also for admins |
 | EDIT-013 | A master worker cannot connect to an editor container. | security/editor-isolation.spec.ts › the editor container › is hardened, has no Docker socket and cannot be reached from a master worker |
-| EDIT-014 | The editor container has no Docker socket and only its home, workspace and socket mounts, runs as … | security/editor-isolation.spec.ts › the editor container › is hardened, has no Docker socket and cannot be reached from a master worker |
+| EDIT-014 | The editor container has no Docker socket and only its home, workspace and socket mounts (plus one … | security/editor-isolation.spec.ts › the editor container › is hardened, has no Docker socket and cannot be reached from a master worker |
 | EDIT-015 | Editor-origin responses carry Content-Security-Policy: frame-ancestors 'self' <dashboard origin>, … | security/editor-isolation.spec.ts › editor origin traffic › WebSockets need the editor origin, code-server sets no cookies, and every response carries the headers<br>ui/headers.spec.ts › dashboard security headers › the editor origin sends its own frame-ancestors, nosniff, referrer policy and HSTS |
 | EDIT-016 | createEditorSession {openScript} opens the caller's script folder .scripts/<name> (the handoff … | api/editor.spec.ts › editor sessions › openScript opens the folder of one of your scripts; combined with open, unknown or foreign it is refused |
+| EDIT-017 | The editor mounts every group workspace of the user at its start (volume scantor-workspaces, … | security/editor-isolation.spec.ts › group workspaces in the editor › a member’s editor mounts each group workspace below a root-owned tmpfs; joining needs a restart, leaving stops it |
+| EDIT-018 | Joining a group never restarts a running editor: GET /api/editor reports restartRequired: true, and … | security/editor-isolation.spec.ts › group workspaces in the editor › a member’s editor mounts each group workspace below a root-owned tmpfs; joining needs a restart, leaving stops it |
 | TOOLS-001 | GET /api/tools/session?target=rabbitmq\|mongo-express\|rustfs\|traefik (admin session) answers 302 to … | api/tools.spec.ts › createToolsSession › an admin session gets a 302 to the tool with the tools cookie on the domain<br>api/tools.spec.ts › createToolsSession › API keys, non-admins, anonymous callers and invalid targets are refused |
 | TOOLS-002 | GET /api/tools/forward-auth answers 200 with X-Scantor-User for a valid admin tools cookie on a … | api/tools.spec.ts › forwardAuth › a valid admin cookie on a tool host is allowed with X-Scantor-User<br>api/tools.spec.ts › forwardAuth › other hosts and missing, expired, forged or non-admin cookies get 401 text; browsers are sent to the session<br>api/tools.spec.ts › forwardAuth › an admin banned a moment ago is refused at once |
 | TOOLS-003 | Through Traefik, traefik., rabbitmq., mongo-express. and rustfs.<domain> are reachable only with an … | api/tools.spec.ts › tool hosts through Traefik › every tool host needs an admin tools cookie<br>api/tools.spec.ts › tool hosts through Traefik › a client-supplied X-Forwarded-Host is ignored<br>api/tools.spec.ts › tool hosts through Traefik › behind the cookie each tool still asks for its own credentials |
@@ -665,7 +707,7 @@ test-index --check`); never edit it by hand.
 | MCP-002 | A scantor:read grant sees only read tools (GET plus query_analyses and aggregate_analyses), and … | mcp/apikey.spec.ts › MCP with API keys › a user's default key works as Bearer and as x-api-key with the write level<br>mcp/apikey.spec.ts › MCP with API keys › an admin's default key has the admin level and lists the nodes<br>mcp/apikey.spec.ts › MCP with API keys › an admin's editor key has the write level without admin tools<br>mcp/oauth.spec.ts › MCP OAuth authorization › consent decides the level: scope is required, admin is stripped for users, Read only grants read, Deny returns access_denied<br>mcp/oauth.spec.ts › MCP OAuth authorization › an admin who approves Admin gets the admin tool, and Read and write keeps it hidden<br>mcp/tools.spec.ts › MCP tool catalogue › tools/list of an admin key equals the curated table with names, titles, descriptions and annotations<br>mcp/tools.spec.ts › MCP tool catalogue › a default key of a user has the write level: no admin tool, and calling it is an unknown tool<br>mcp/tools.spec.ts › MCP tool catalogue › a scantor:read grant lists only the read tools and cannot call a write tool |
 | MCP-003 | wait on publish_revision, get_revision, test_task, get_test_run, get_scan, export_scan, get_export, … | mcp/tools.spec.ts › MCP tool catalogue › the wait tools advertise wait with a maximum of 50 seconds<br>mcp/tools.spec.ts › MCP tool calls › a settled scan answers at once with _wait settled, and pausing it is a structured 409 invalidState<br>mcp/tools.spec.ts › MCP tool calls › a scan that does not settle answers after the wait with _wait timeout<br>mcp/tools.spec.ts › MCP tool calls › a wait above 50 is clamped to 50 seconds |
 | MCP-004 | A non-2xx REST response becomes isError with {error: {httpStatus, code, message, details}} (plus … | mcp/agent-loop.spec.ts › MCP agent loop › an agent authors, tests, publishes, runs and analyses a task with tools only<br>mcp/tools.spec.ts › MCP tool calls › a settled scan answers at once with _wait settled, and pausing it is a structured 409 invalidState<br>mcp/tools.spec.ts › MCP tool calls › an admin reads the daemon configuration with list_nodes and sets daemon overrides with update_node_daemon_overrides<br>mcp/tools.spec.ts › MCP tool calls › REST errors become structured tool errors with status, code, message and details<br>mcp/tools.spec.ts › MCP tool calls › arguments that violate the input schema give the structured 400 validationFailed error |
-| MCP-005 | Target- and task-derived values are wrapped as {untrusted_data: …} (for example get_analysis … | mcp/agent-loop.spec.ts › MCP agent loop › an agent authors, tests, publishes, runs and analyses a task with tools only<br>mcp/tools.spec.ts › MCP tool calls › values derived from targets and task code are wrapped as untrusted data, absent and null values are not |
+| MCP-005 | Target-, task- and other-user-derived values are wrapped as {untrusted_data: …} (for example … | mcp/agent-loop.spec.ts › MCP agent loop › an agent authors, tests, publishes, runs and analyses a task with tools only<br>mcp/tools.spec.ts › MCP tool calls › values derived from targets and task code are wrapped as untrusted data, absent and null values are not<br>mcp/tools.spec.ts › MCP tool calls › start_script_run asks for confirmation before a run over every analysis, but not for a sample or a confirmed run |
 | MCP-006 | Tool results are capped at 256 KiB: the longest fitting prefix of the list is kept with _truncated … | mcp/limits.spec.ts › MCP response cap › a query over large results keeps the longest fitting prefix with a note, and long strings are shortened<br>mcp/limits.spec.ts › MCP response cap › a truncated query sets nextCursor to the seq of the last returned analysis |
 | MCP-007 | No MCP tool manages credentials or identity (API keys, OAuth apps, users, git credentials, editor … | mcp/tools.spec.ts › MCP tool catalogue › no tool manages credentials or identity, and secret config values arrive as *** |
 | MCP-008 | /mcp accepts only POST (GET and DELETE return 405), is stateless, answers OPTIONS with CORS * … | mcp/smoke.spec.ts › MCP transport › /mcp accepts only POST and answers a preflight from any origin without credentials<br>mcp/smoke.spec.ts › MCP transport › /mcp is stateless and identifies itself as scantor with tools, resources and instructions<br>mcp/smoke.spec.ts › MCP transport › /mcp ignores the dashboard session cookie and challenges for a bearer credential |
@@ -682,6 +724,7 @@ test-index --check`); never edit it by hand.
 | MCP-019 | start_scan above the confirmation threshold returns 422 confirmationRequired, and the same call … | mcp/agent-loop.spec.ts › MCP agent loop › an agent authors, tests, publishes, runs and analyses a task with tools only |
 | MCP-020 | read_analysis_file returns a file of an analysis inline with content, name and contentType wrapped … | mcp/tools.spec.ts › MCP tool calls › read_analysis_file returns a file inline with its content, name and content type wrapped as untrusted data, paged with offset |
 | MCP-021 | start_script_run without settings.limit returns 422 confirmationRequired with the scans' sizes … | mcp/tools.spec.ts › MCP tool calls › start_script_run asks for confirmation before a run over every analysis, but not for a sample or a confirmed run |
+| MCP-022 | list_groups (a read tool) lists the caller's groups without member identities and wraps their … | mcp/tools.spec.ts › MCP tool calls › list_groups lists the caller’s groups without member identities, and the task tools take <group>/<name> |
 | SEC-001 | Every case of tests/corpora/dockerfile-policy uploaded with uploadTask gives a failed revision … | security/dockerfile-policy.spec.ts › Dockerfile policy › every case of the corpus gets exactly its static errors and warnings from the pipeline’s static check<br>security/dockerfile-policy.spec.ts › Dockerfile policy › one sample per rule fails statically through uploadTask with its file, line and rule, and builds nothing<br>security/dockerfile-policy.spec.ts › Dockerfile policy › the self-contained valid cases publish ready with the policy warnings in their build log |
 | SEC-002 | Image references in FROM, COPY --from and RUN --mount from= that point at the platform registry or … | security/dockerfile-policy.spec.ts › Dockerfile policy › every case of the corpus gets exactly its static errors and warnings from the pipeline’s static check<br>security/dockerfile-policy.spec.ts › Dockerfile policy › one sample per rule fails statically through uploadTask with its file, line and rule, and builds nothing<br>security/dockerfile-policy.spec.ts › Dockerfile policy › COPY --from another task image on the local registry is rejected with its line and never yields the files<br>security/script-runs.spec.ts › script runs › a script whose Dockerfile references a local script image fails in phase static (D5) and never runs a container |
 | SEC-003 | The exploit COPY --from=localhost:<port>/tasks/<victim task> is rejected with its file and line and … | security/dockerfile-policy.spec.ts › Dockerfile policy › COPY --from another task image on the local registry is rejected with its line and never yields the files |
@@ -747,20 +790,20 @@ test-index --check`); never edit it by hand.
 | CHAOS-008 | During a RabbitMQ memory alarm, startScan returns 503 brokerAlarm, running scans show the condition … | chaos/chaos.spec.ts › platform components › during a RabbitMQ memory alarm startScan answers 503 and running scans show brokerAlarm until it clears<br>chaos/chaos.spec.ts › platform components › the health status is degraded during a RabbitMQ memory alarm |
 | CHAOS-009 | While MongoDB is paused, results accumulate in scantor.results.ingest and the runtimes keep … | chaos/chaos.spec.ts › platform components › while MongoDB is paused results wait in the ingest queue and /api/health answers 503; ingestion then resumes without loss |
 | CHAOS-010 | A script run that is running while the orchestrator restarts keeps its container running (the stop … | chaos/chaos.spec.ts › an orchestrator restart during a scan and a build › a script run across the restart is adopted: its container keeps running and its log has every line exactly once |
-| UI-NAV-001 | The sidebar shows the Workspace (Overview, Tasks, Scripts, Scans, Templates, Editor) and Access … | ui/navigation.spec.ts › sidebar of a user › shows the Workspace and Access groups but no Admin group<br>ui/navigation.spec.ts › sidebar of an admin › adds the Admin group with Nodes, Users and Admin tools |
+| UI-NAV-001 | The sidebar shows the Workspace (Overview, Tasks, Scripts, Scans, Templates, Editor) and Access … | ui/navigation.spec.ts › sidebar of a user › shows the Workspace and Access groups but no Admin group<br>ui/navigation.spec.ts › sidebar of an admin › adds the Admin group with Nodes, Users, Groups and Admin tools |
 | UI-NAV-002 | When features.editor is false, the Editor item and every "Open in editor" entry point (task navbar, … | ui/editor.spec.ts › editor disabled › without features.editor every editor entry point is hidden |
 | UI-NAV-003 | "New scan" goes to /scans/new and "New task" to /tasks/new; in the collapsed sidebar they become … | ui/navigation.spec.ts › sidebar of a user › "New scan" and "New task" open their forms, also as icon buttons of the collapsed sidebar |
-| UI-NAV-004 | The Scans badge counts the user's own creating, running or paused scans, shows 200+ when there are … | ui/navigation.spec.ts › Scans badge › counts the own active scans, shows 200+ for a full page and is hidden at 0<br>ui/navigation.spec.ts › Scans badge › a running scan of the user shows in the badge, its page title and inline query errors; the badge clears after it ends |
+| UI-NAV-004 | The Scans badge counts the creating, running or paused scans of the user's personal space and … | ui/navigation.spec.ts › Scans badge › counts the active scans of the own spaces, shows 200+ for a full page and is hidden at 0<br>ui/navigation.spec.ts › Scans badge › a running scan of the user shows in the badge, its page title and inline query errors; the badge clears after it ends |
 | UI-NAV-005 | For admins, the Nodes badge shows the number of offline nodes in the error color and is hidden at 0. | ui/navigation.spec.ts › sidebar of an admin › the Nodes badge counts offline nodes in the error color and is hidden at 0 |
 | UI-NAV-006 | The "API docs" footer link opens /api/docs in a new tab. | ui/navigation.spec.ts › sidebar of a user › "API docs" opens /api/docs in a new tab |
 | UI-NAV-007 | The sidebar collapses and expands ("Collapse sidebar", "Expand sidebar"; the collapsed logo is … | ui/navigation.spec.ts › sidebar of a user › "New scan" and "New task" open their forms, also as icon buttons of the collapsed sidebar<br>ui/navigation.spec.ts › sidebar of a user › the sidebar resizes between 14 and 24 rem, keeps its size and shows the wordmark in full at 1280 px |
 | UI-NAV-008 | Below the lg breakpoint the sidebar is a drawer opened with "Open navigation" and closed with … | ui/navigation.spec.ts › sidebar of a user › below the lg breakpoint the sidebar is a drawer |
 | UI-NAV-009 | The user menu shows initials, name, email and an "admin" badge for admins, with Account, CLI & MCP … | ui/auth.spec.ts › session loss › signing out from the user menu ends the session and protected pages redirect to /login<br>ui/auth.spec.ts › admin user menu › the user menu shows the admin badge for admins |
-| UI-NAV-010 | Every page's title is <Page> · scantor, and detail pages use the task, script, scan, revision or … | ui/admin-nodes.spec.ts › node page › an unjoined node shows its info, labels, an empty lease, workers and events<br>ui/navigation.spec.ts › sidebar of a user › every page title is "<Page> · scantor", and a task or script page uses its name<br>ui/navigation.spec.ts › sidebar of an admin › admin page titles use the page and the node name<br>ui/navigation.spec.ts › Scans badge › a running scan of the user shows in the badge, its page title and inline query errors; the badge clears after it ends<br>ui/revisions.spec.ts › revision page › a ready git revision shows its header, actions, facts and grouped build log |
+| UI-NAV-010 | Every page's title is <Page> · scantor, and detail pages use the task, script, scan, revision, node … | ui/admin-nodes.spec.ts › node page › an unjoined node shows its info, labels, an empty lease, workers and events<br>ui/navigation.spec.ts › sidebar of a user › every page title is "<Page> · scantor", and a task or script page uses its name<br>ui/navigation.spec.ts › sidebar of an admin › admin page titles use the page, the node name and the group name<br>ui/navigation.spec.ts › Scans badge › a running scan of the user shows in the badge, its page title and inline query errors; the badge clears after it ends<br>ui/revisions.spec.ts › revision page › a ready git revision shows its header, actions, facts and grouped build log |
 | UI-NAV-011 | The theme toggle offers "Use system theme", "Use light theme" and "Use dark theme" with … | ui/navigation.spec.ts › sidebar of a user › the theme toggle switches system, light and dark; dark is the default and the choice persists |
 | UI-NAV-012 | A signed-out visit to a protected route redirects to /login?redirect=<path with query>, and after … | ui/auth.spec.ts › sign-in page › a protected route redirects to /login with its path and query and returns there after sign-in |
 | UI-NAV-013 | The redirect parameter is followed only for same-origin paths: //evil.example, /\evil, … | ui/auth.spec.ts › sign-in page › a redirect to another origin falls back to the overview after sign-in<br>ui/auth.spec.ts › signed-in visits to /login › a redirect with a protocol-relative URL falls back to /<br>ui/auth.spec.ts › signed-in visits to /login › a redirect with a backslash path falls back to /<br>ui/auth.spec.ts › signed-in visits to /login › a redirect with an absolute https URL falls back to /<br>ui/auth.spec.ts › signed-in visits to /login › a redirect with a javascript: URL falls back to /<br>ui/auth.spec.ts › signed-in visits to /login › a redirect with a control character falls back to /<br>ui/auth.spec.ts › signed-in visits to /login › a redirect with a value over 2048 characters falls back to / |
-| UI-NAV-014 | A non-admin opening /admin/nodes, /admin/nodes/:id, /admin/users or /admin/tools is sent to / with … | ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/nodes is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/nodes/00000000-0000-4000-8000-000000000000 is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/users is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/tools is sent to / with "Admins only" |
+| UI-NAV-014 | A non-admin opening /admin/nodes, /admin/nodes/:id, /admin/users, /admin/groups, /admin/groups/:id … | ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/nodes is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/nodes/00000000-0000-4000-8000-000000000000 is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/users is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/groups is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/groups/00000000-0000-4000-8000-000000000000 is sent to / with "Admins only"<br>ui/navigation.spec.ts › sidebar of a user › a non-admin opening /admin/tools is sent to / with "Admins only" |
 | UI-NAV-015 | A failed API call shows a red toast titled after its error code (for example "Not possible in the … | ui/navigation.spec.ts › Scans badge › a running scan of the user shows in the badge, its page title and inline query errors; the badge clears after it ends<br>ui/navigation.spec.ts › errors and toasts › a failed API call shows a red toast titled after its error code; forms show errors inline |
 | UI-NAV-016 | A 5xx error toast offers "Copy request id", which copies the X-Request-Id and shows "Copied". | ui/navigation.spec.ts › errors and toasts › a 5xx toast offers "Copy request id", which copies the X-Request-Id |
 | UI-NAV-017 | Any 401 from the API on a protected page, such as after the session was revoked from another … | ui/auth.spec.ts › signed-in visits to /login › a 401 from the API on a protected page navigates to /login with the current path |
@@ -798,8 +841,8 @@ test-index --check`); never edit it by hand.
 | UI-AUTH-013 | The access level offers "Read only", "Read and write" and, for admins only, "Admin" (never … | ui/consent.spec.ts › OAuth consent page without a registered client › a user is offered Read only and Read and write, with Read and write preselected<br>ui/consent.spec.ts › OAuth consent page without a registered client › as an admin › an admin is also offered Admin, which is never preselected<br>ui/consent.spec.ts › OAuth consent page with a registered client › a level is enabled only when the client requested all of its scopes<br>ui/consent.spec.ts › OAuth consent page with a registered client › Approve with Read only yields a token without write tools; both buttons are disabled while submitting |
 | UI-AUTH-014 | "Approve" grants the requested non-scantor scopes plus the chosen level's scopes (so "Read only" … | ui/consent.spec.ts › OAuth consent page with a registered client › Approve with Read only yields a token without write tools; both buttons are disabled while submitting<br>ui/consent.spec.ts › OAuth consent page with a registered client › Deny returns access_denied to the client |
 | UI-AUTH-015 | /oauth/consent without an authorization request shows "This page is only reachable from an … | ui/consent.spec.ts › OAuth consent page without a registered client › without an authorization request the page says where it is reachable from and offers no decision<br>ui/consent.spec.ts › OAuth consent page without a registered client › an unknown client shows the error inline, its redirect origin and the signed-in account |
-| UI-TASK-001 | The tasks list filters by "Search tasks" (debounced) and language, admins get an "Only mine" … | ui/tasks.spec.ts › tasks list › filters by search and language and reloads from the start<br>ui/tasks.spec.ts › tasks list › as an admin › "Only mine" restricts the list to the admin's tasks and the owner column shows the owner |
-| UI-TASK-002 | The tasks table shows the name with the "Unpublished changes" badge (data-testid=unpublished-badge) … | ui/tasks.spec.ts › tasks list › the table shows badges, language, source, latest revision, revision count and update time; a row opens the task<br>ui/tasks.spec.ts › tasks list › empty states, the load error and "Load more"<br>ui/tasks.spec.ts › tasks list › as an admin › "Only mine" restricts the list to the admin's tasks and the owner column shows the owner |
+| UI-TASK-001 | The tasks list filters by "Search tasks" (debounced), language and group (UI-GROUP-001), and a … | ui/tasks.spec.ts › tasks list › filters by search and language and reloads from the start<br>ui/tasks.spec.ts › tasks list › as an admin › "Only mine" of the group filter keeps the admin's spaces; another user's task names its personal space and creator |
+| UI-TASK-002 | The tasks table shows the name with the "Unpublished changes" badge (data-testid=unpublished-badge) … | ui/tasks.spec.ts › tasks list › the table shows badges, language, source, latest revision, revision count and update time; a row opens the task<br>ui/tasks.spec.ts › tasks list › empty states, the load error and "Load more"<br>ui/tasks.spec.ts › tasks list › as an admin › "Only mine" of the group filter keeps the admin's spaces; another user's task names its personal space and creator |
 | UI-TASK-003 | The tasks list shows "No tasks yet" only without filters ("No tasks." with filters), "Tasks could … | ui/tasks.spec.ts › tasks list › empty states, the load error and "Load more" |
 | UI-TASK-004 | The new-task wizard starts with the sources "From a scaffold", "Import from git" and "Upload a … | ui/tasks.spec.ts › new-task wizard › the scaffold path steps through language, template and name; Back and switching the source reset |
 | UI-TASK-005 | The template step lists the scaffold's templates with title, description (code spans rendered as … | ui/tasks.spec.ts › new-task wizard › the scaffold path steps through language, template and name; Back and switching the source reset |
@@ -836,14 +879,14 @@ test-index --check`); never edit it by hand.
 | UI-TRUN-007 | An analysis row opens the slideover "Analysis <seq>" with status, attempt, duration, error and … | ui/test-run.spec.ts › test runs › an analysis opens its slideover with error, stack, config, result, earlier attempts, log tail and file downloads |
 | UI-TRUN-008 | The history lists earlier runs with state, x / y succeeded and pack hash, and a row loads that run. | ui/test-run.spec.ts › test runs › a live run streams its state, logs and analyses; the history loads earlier runs; the draft image is cached |
 | UI-TRUN-009 | Unsent test-run inputs are restored per task after a reload, without the values of writeOnly … | ui/test-run.spec.ts › test runs › unsent inputs are restored per task after a reload, without secrets<br>ui/test-run.spec.ts › test runs › config values typed while no schemas are known are not stored, also not after the run describes the schemas |
-| UI-SCRIPT-001 | /scripts lists the user's scripts with name, description, language, source, latest run and update … | ui/scripts.spec.ts › script pages › the list shows the scripts, searches their names and descriptions and a row opens the script<br>ui/scripts.spec.ts › script pages › of a user without scripts › the list shows "No scripts yet" with a link to the new-script form |
+| UI-SCRIPT-001 | /scripts lists the scripts of the user's spaces with name, description, group, language, source, … | ui/scripts.spec.ts › script pages › the list shows the scripts, searches their names and descriptions and a row opens the script<br>ui/scripts.spec.ts › script pages › of a user without scripts › the list shows "No scripts yet" with a link to the new-script form |
 | UI-SCRIPT-002 | /scripts/new creates a script from the scaffold with a name and an optional description and opens … | ui/scripts.spec.ts › script pages › "New script" creates a script from the scaffold and opens it with the ready banner; taken and invalid names are refused |
 | UI-SCRIPT-003 | A script page shows the name and language with "Back to the scripts", "Open in editor" … | ui/scripts.spec.ts › script pages › a script page offers editor, run, download and delete; the overview shows folder, runs and schemas, the files tab the folder<br>ui/scripts.spec.ts › the editor on a script folder › "Open in editor" of a script opens its folder below .scripts in code-server |
-| UI-SCRIPT-004 | The Runs tab's run form searches the owner's scans by name ("Search scans by name…", up to 20, … | ui/scripts.spec.ts › script pages › runs on a scan › the run form picks scans by name and starts a sample run; its page shows progress, result, outputs, log and source<br>ui/scripts.spec.ts › script pages › runs on a scan › "Run on all" passes secrets that are never shown; cancel, "Resume" and "Run again" start new runs of the folder |
+| UI-SCRIPT-004 | The Runs tab's run form searches the scans of the script's space by name ("Search scans by name…", … | ui/scripts.spec.ts › script pages › runs on a scan › the run form picks scans by name and starts a sample run; its page shows progress, result, outputs, log and source<br>ui/scripts.spec.ts › script pages › runs on a scan › "Run on all" passes secrets that are never shown; cancel, "Resume" and "Run again" start new runs of the folder |
 | UI-SCRIPT-005 | A script-run page shows the state (polled until the run ends), progress (done / total and message), … | ui/scripts.spec.ts › script pages › runs on a scan › the run form picks scans by name and starts a sample run; its page shows progress, result, outputs, log and source<br>ui/scripts.spec.ts › script pages › runs on a scan › "Run on all" passes secrets that are never shown; cancel, "Resume" and "Run again" start new runs of the folder |
 | UI-SCRIPT-006 | "Cancel script run" asks for confirmation and cancels an active run; "Resume" (a finished run with … | ui/scripts.spec.ts › script pages › runs on a scan › "Run on all" passes secrets that are never shown; cancel, "Resume" and "Run again" start new runs of the folder |
 | UI-SCRIPT-007 | A failed run shows its build errors (phase, file and message) or its error with type, message and … | ui/scripts.spec.ts › script pages › runs on a scan › a failed run shows its build errors, or its error with the stack trace and the exit code |
-| UI-SCRIPT-008 | "Run script" on a scan page searches the scan owner's scripts ("No script matches" otherwise) and … | ui/scripts.spec.ts › script pages › runs on a scan › "Run script" on a scan page searches the owner's scripts and opens the chosen script's run form with the scan |
+| UI-SCRIPT-008 | "Run script" on a scan page searches the scripts of the scan's space ("Choose a script of <space> … | ui/scripts.spec.ts › script pages › runs on a scan › "Run script" on a scan page searches the scripts of the scan's space and opens the chosen script's run form with the scan |
 | UI-EDIT-001 | /editor starts the user's editor, shows "Editor is starting…", and then loads code-server from the … | ui/editor.spec.ts › editor of a fresh user › starts the editor, opens the task folder in code-server from the editor origin, opens a new tab and stops after confirmation |
 | UI-EDIT-002 | /editor?task=<name> opens that task's folder; an unknown task shows "Task “<name>” was not found" … | ui/editor.spec.ts › editor of a fresh user › starts the editor, opens the task folder in code-server from the editor origin, opens a new tab and stops after confirmation<br>ui/editor.spec.ts › editor page states › an unknown task offers "Open workspace", which opens the editor on the workspace root |
 | UI-EDIT-003 | The navbar shows the editor state and stops after N min idle, and "Open in new tab" opens a fresh … | ui/editor.spec.ts › editor of a fresh user › starts the editor, opens the task folder in code-server from the editor origin, opens a new tab and stops after confirmation |
@@ -851,9 +894,9 @@ test-index --check`); never edit it by hand.
 | UI-EDIT-005 | A failed start shows "The editor could not start" with the message and "Retry"; too many running … | ui/editor.spec.ts › editor page states › a failed start shows the error with "Retry"; a full instance shows "Too many editors are running" |
 | UI-EDIT-006 | An editor stopped elsewhere disappears from the page, and an editor restarted elsewhere is loaded … | ui/editor.spec.ts › editor of a fresh user › an editor stopped elsewhere disappears, one restarted elsewhere is reloaded with a fresh session; the account section stops it |
 | UI-EDIT-007 | /editor?script=<name> (the script page's "Open in editor") opens that script's folder … | ui/scripts.spec.ts › script pages › "Open in editor" is the editor page with ?script=; an unknown script there offers "Open workspace"<br>ui/scripts.spec.ts › the editor on a script folder › "Open in editor" of a script opens its folder below .scripts in code-server |
-| UI-SCAN-001 | The scans list filters by state (default "All states except deleted") and task, admins get "Only … | ui/scans.spec.ts › scans list › state and task filters narrow the table and persist across reloads; rows show every column<br>ui/scans.spec.ts › scans list for admins › admins see the owner column and can show only their own scans |
-| UI-SCAN-002 | The scans table shows name and id, revision, state with condition count, progress with … | ui/scans.spec.ts › scans list › state and task filters narrow the table and persist across reloads; rows show every column<br>ui/scans.spec.ts › scans list for admins › admins see the owner column and can show only their own scans |
-| UI-SCAN-003 | The row menu "Scan actions for <name>" offers Open, Pause, Resume, Cancel, Restart and Delete as … | ui/scans.spec.ts › scans list › row actions follow the state; cancel and delete confirm, restart opens its dialog |
+| UI-SCAN-001 | The scans list filters by state (default "All states except deleted"), task and group … | ui/scans.spec.ts › scans list › state and task filters narrow the table and persist across reloads; rows show every column<br>ui/scans.spec.ts › scans list for admins › admins see the creator and the personal space of other users' scans, and "Only mine" is remembered |
+| UI-SCAN-002 | The scans table shows name and id, the group (UI-GROUP-002), revision, state with condition count, … | ui/scans.spec.ts › scans list › state and task filters narrow the table and persist across reloads; rows show every column<br>ui/scans.spec.ts › scans list for admins › admins see the creator and the personal space of other users' scans, and "Only mine" is remembered |
+| UI-SCAN-003 | The row menu "Scan actions for <name>" offers Open, Pause, Resume, Cancel, Restart, Move and Delete … | ui/scans.spec.ts › scans list › row actions follow the state; cancel and delete confirm, restart opens its dialog |
 | UI-SCAN-004 | Without filters and scans the list shows "No scans yet" with "New scan", and "Load more" pages … | ui/scans.spec.ts › scans list › "Load more" pages through the list<br>ui/scans.spec.ts › scans list › "Load more" keeps its page when a refresh of the list was in flight<br>ui/scans.spec.ts › privileged revisions › a user without canRunPrivileged cannot start a privileged revision until an admin grants it |
 | UI-SCAN-005 | The new-scan form picks a task and a revision ("latest ready revision" or @N) and shows the … | ui/scans.spec.ts › new scan form › the revision picker explains unknown tasks, missing and non-ready revisions |
 | UI-SCAN-006 | For a privileged revision and a user without canRunPrivileged, the form shows "Privileged revision" … | ui/scans.spec.ts › privileged revisions › a user without canRunPrivileged cannot start a privileged revision until an admin grants it |
@@ -866,7 +909,7 @@ test-index --check`); never edit it by hand.
 | UI-SCAN-013 | A client-side validation failure shows "Check the highlighted fields" and sends no request. | ui/scans.spec.ts › new scan form › server answers: configInvalid lands on the field or the form, other rejections are form alerts |
 | UI-SCAN-014 | An upload field offers the user's uploads (name · N lines · size) and "Upload a list for <field>", … | ui/scans.spec.ts › new scan form › an upload field offers the user's uploads, uploads a list and explains unknown ids |
 | UI-SCAN-015 | The scan header shows name and id, state with its reason (paused · failure rate), round when above … | ui/scan-health.spec.ts › scan health › a 100 %-failing scan trips the breaker, and "Resume scan" resumes it and clears the condition<br>ui/scans.spec.ts › privileged revisions › a user without canRunPrivileged cannot start a privileged revision until an admin grants it<br>ui/scans.spec.ts › scan detail › controls follow the state, explain disabled ones and lock while an action runs; pause, resume, scale and cancel<br>ui/scans.spec.ts › scan detail › retry-failed confirms the count and round, follows its job and reports "Nothing to retry"<br>ui/scans.spec.ts › scan detail › restart clones the scan with the chosen scaling and opens the clone |
-| UI-SCAN-016 | An unknown scan, or another user's scan for a non-admin, shows "Scan not found" without revealing … | ui/scan-health.spec.ts › crash loops of a user with a worker limit › crashLoop shows the worker, node, exit code, OOM badge, restarts and an ANSI-free log tail above workersPending |
+| UI-SCAN-016 | An unknown scan, or a scan in a space the user cannot access (another user's personal space, a … | ui/scan-health.spec.ts › crash loops of a user with a worker limit › crashLoop shows the worker, node, exit code, OOM badge, restarts and an ANSI-free log tail above workersPending |
 | UI-SCAN-017 | The scan controls enable Pause, Resume, Scale, Cancel, "Retry failed analyses", Restart, "Export … | ui/scans.spec.ts › scan detail › controls follow the state, explain disabled ones and lock while an action runs; pause, resume, scale and cancel |
 | UI-SCAN-018 | Pause shows "Scan paused" and the workers drain away; Resume shows "Scan resumed" and runners … | ui/scans.spec.ts › scan detail › controls follow the state, explain disabled ones and lock while an action runs; pause, resume, scale and cancel<br>ui/scans.spec.ts › scan detail › resuming a scan whose revision was deleted says so |
 | UI-SCAN-019 | The scale dialog is bounded by the instance limits, shows the derived capacity line, and on submit … | ui/scans.spec.ts › scan detail › controls follow the state, explain disabled ones and lock while an action runs; pause, resume, scale and cancel |
@@ -928,7 +971,7 @@ test-index --check`); never edit it by hand.
 | UI-ADMIN-004 | "Node actions for <name>" offer Edit (with a "Cordoned" switch; only changed fields are saved, … | ui/admin-nodes.spec.ts › node actions › Edit saves only changed fields and cordons; "Show join command" uses the token placeholder |
 | UI-ADMIN-005 | "Rotate token" reveals a new token, "Revoke token" shows "Token of <name> revoked" and the revoked … | ui/admin-nodes.spec.ts › node actions › rotate reveals a new token, revoke marks the node revoked and delete needs the name<br>ui/admin-nodes.spec.ts › node actions › rotate, revoke and delete are disabled for the built-in node, and its menu says why |
 | UI-ADMIN-006 | The node page shows the node's info (with whether its worker network, or on the built-in node the … | ui/admin-nodes.spec.ts › node page › an unjoined node shows its info, labels, an empty lease, workers and events<br>ui/admin-nodes.spec.ts › node page › the built-in node shows its reported info and lease, and "Active only" switches the worker filter<br>ui/admin-nodes.spec.ts › node page › an unknown node shows "Node not found" |
-| UI-ADMIN-007 | The users table searches by name or email and shows name (with "(you)"), email, role, status … | ui/admin-users.spec.ts › users table › searches by name or email and shows role, status, privileged flag, worker limit, usage and creation |
+| UI-ADMIN-007 | The users table searches by name or email and shows name (with "(you)"), email, role, status … | ui/admin-users.spec.ts › users table › searches by name or email and shows role, status, privileged flag, worker limit, personal usage and creation |
 | UI-ADMIN-008 | "New user" creates a user with email, name, password, role, "Can run privileged tasks" and worker … | ui/admin-users.spec.ts › creating and editing users › "New user" creates a user with every field and reports a duplicate email |
 | UI-ADMIN-009 | Editing a user sends only changed fields; on the admin's own row the role is locked ("You cannot … | ui/admin-users.spec.ts › creating and editing users › editing sends only changed fields; the own row cannot change its role, password, ban or delete |
 | UI-ADMIN-010 | "Set password" (with confirmation) notes that it signs the user out everywhere and shows "Password … | ui/admin-users.spec.ts › creating and editing users › "Set password" confirms the password, notes the sign-out everywhere and signs the user out |
@@ -937,8 +980,13 @@ test-index --check`); never edit it by hand.
 | UI-ADMIN-013 | With Traefik, the admin tools page shows cards for RabbitMQ management, mongo-express, the RustFS … | ui/admin-tools.spec.ts › infrastructure tools › "Open RabbitMQ management" sets the tools cookie and reaches the tool through forwardAuth<br>ui/admin-tools.spec.ts › infrastructure tools › "Open mongo-express" sets the tools cookie and reaches the tool through forwardAuth<br>ui/admin-tools.spec.ts › infrastructure tools › "Open RustFS console" sets the tools cookie and reaches the tool through forwardAuth<br>ui/admin-tools.spec.ts › infrastructure tools › "Open Traefik dashboard" sets the tools cookie and reaches the tool through forwardAuth<br>ui/admin-tools.spec.ts › infrastructure tools › without Traefik the page says so and shows the bind address instead of links |
 | UI-ADMIN-014 | The admin tools page links the API reference, the OpenAPI document and the metrics, and shows the … | ui/admin-tools.spec.ts › API links, health and jobs › links the API reference, the OpenAPI document and the metrics<br>ui/admin-tools.spec.ts › API links, health and jobs › shows the health report, also when it answers 503<br>ui/admin-tools.spec.ts › API links, health and jobs › the jobs table lists other users' jobs, filters by kind and state and puts failed jobs first |
 | UI-ADMIN-015 | The node page shows a "Node resolver" region (state badge, mode, address, error, whether its … | ui/admin-nodes.spec.ts › node resolver and daemon configuration › the node page shows the node resolver and the daemon configuration, and edits and resets daemon overrides<br>ui/admin-nodes.spec.ts › node resolver and daemon configuration › without a reported daemon configuration only the reset is offered, a starting resolver’s health is unknown, and the nodes table warns of a failed resolver |
+| UI-ADMIN-016 | /admin/groups lists the groups (name with description, members, state "active" or "deleting", … | ui/admin-groups.spec.ts › groups list › "New group" creates a group with every field and opens it; the list searches by name and a taken name is refused |
+| UI-ADMIN-017 | The group page shows the member count and the settings of the group space (description, "Can run … | ui/admin-groups.spec.ts › group page › the settings save only changed fields, and the resources card counts and links the group's resources |
+| UI-ADMIN-018 | "Add member" adds a user found by name or email with "User to add" (current members are not … | ui/admin-groups.spec.ts › group page › "Add member" adds a user found by name or email, and removing a member takes a second click |
+| UI-ADMIN-019 | Deleting a group asks to type its name; a group that still holds resources shows "Group <name> … | ui/admin-groups.spec.ts › groups list › a group that holds resources cannot be deleted; an empty one is deleted after typing its name |
+| UI-ADMIN-020 | A group marked for deletion shows "deleting" in the list, whose row menu offers "Resume deletion" … | ui/admin-groups.spec.ts › a group marked for deletion › is read-only on its page and offers "Resume deletion" there and in the list, which deletes the empty group |
 | UI-ACCT-001 | The account page has Profile, Password, Passkeys, Sessions, Notifications and Editor sections that … | ui/account.spec.ts › account page of the tenant › has Profile, Password, Passkeys, Sessions, Notifications and Editor sections that load and fail on their own<br>ui/account.spec.ts › account page of the tenant › a failed account load offers "Retry" |
-| UI-ACCT-002 | The profile saves the name ("Saved") and changes the email ("Email changed"), and shows role, … | ui/account.spec.ts › account changes › the profile saves the name, changes the email and shows role and limits |
+| UI-ACCT-002 | The profile saves the name ("Saved") and changes the email ("Email changed"), and shows role, the … | ui/account.spec.ts › account changes › the profile saves the name, changes the email and shows role, limits and groups |
 | UI-ACCT-003 | Changing the password takes the current one, a new one and its confirmation, signs out other … | ui/account.spec.ts › account changes › changing the password checks the current one and signs out other sessions by default |
 | UI-ACCT-004 | A passkey-only account sets a password ("Password set"); "Remove password" appears only with a … | ui/passkeys.spec.ts › passkeys › add, rename and remove passkeys; remove and set the password; the last way to sign in stays |
 | UI-ACCT-005 | The passkeys section lists passkeys (name or "Unnamed passkey", added time, synced or … | ui/passkeys.spec.ts › passkeys › add, rename and remove passkeys; remove and set the password; the last way to sign in stays |
@@ -953,6 +1001,15 @@ test-index --check`); never edit it by hand.
 | UI-ACCT-014 | "New credential" takes name, host (host[:port] without scheme), username (default x-access-token) … | ui/credentials.spec.ts › git credentials page › creates, edits (keeping the token when the field is empty) and deletes in two steps |
 | UI-ACCT-015 | A saved credential is offered in the git import form and makes the import of a private repository … | ui/credentials.spec.ts › git credentials page › a saved credential is offered in the git import form and imports a private repository |
 | UI-ACCT-016 | The notifications section links the instance's ntfy server, refuses to turn on without a topic … | ui/account.spec.ts › account changes › the notifications section saves a topic and a write-only token and sends a test notification |
+| UI-GROUP-001 | The tasks, scripts and scans lists have a "Filter by group" select with "All spaces", "Personal" … | ui/groups.spec.ts › groups of a member › the wizard creates a task in a group; the tasks list filters by group and shows group badges and creators; the account lists the groups<br>ui/groups.spec.ts › groups of a member › a script is created in a group with ?group=; the scripts list filters by group<br>ui/groups.spec.ts › groups of a member › the new-scan form starts a scan in the group of the revision's task, or in the personal space with ?group=personal<br>ui/scans.spec.ts › scans list for admins › admins see the creator and the personal space of other users' scans, and "Only mine" is remembered<br>ui/tasks.spec.ts › tasks list › as an admin › "Only mine" of the group filter keeps the admin's spaces; another user's task names its personal space and creator |
+| UI-GROUP-002 | The tasks, scripts and scans tables have a Group column with the group's badge, which links to the … | ui/groups.spec.ts › groups of a member › the wizard creates a task in a group; the tasks list filters by group and shows group badges and creators; the account lists the groups<br>ui/groups.spec.ts › groups of a member › a script is created in a group with ?group=; the scripts list filters by group<br>ui/groups.spec.ts › groups of a member › the new-scan form starts a scan in the group of the revision's task, or in the personal space with ?group=personal<br>ui/groups.spec.ts › groups of a member › "Move task" and "Move script" move into a group and back; a taken name in the target stays in the dialog<br>ui/scans.spec.ts › scans list for admins › admins see the creator and the personal space of other users' scans, and "Only mine" is remembered<br>ui/tasks.spec.ts › tasks list › as an admin › "Only mine" of the group filter keeps the admin's spaces; another user's task names its personal space and creator |
+| UI-GROUP-003 | The new-task wizard and /scripts/new have a "Group" select ("Personal" and the user's groups; … | ui/groups.spec.ts › groups of a member › the wizard creates a task in a group; the tasks list filters by group and shows group badges and creators; the account lists the groups<br>ui/groups.spec.ts › groups of a member › a script is created in a group with ?group=; the scripts list filters by group |
+| UI-GROUP-004 | The new-scan form resolves ?revision=<group>/<task>@latest, its "Name and group" section defaults … | ui/groups.spec.ts › groups of a member › the new-scan form starts a scan in the group of the revision's task, or in the personal space with ?group=personal |
+| UI-GROUP-005 | "Move task", "Move script", "Move scan" and "Move credential <name>" open "Move <kind> <name>", … | ui/groups.spec.ts › groups of a member › "Move task" and "Move script" move into a group and back; a taken name in the target stays in the dialog<br>ui/groups.spec.ts › groups of a member › "Move scan" and "Move credential" move into a group; the credentials page shows one space at a time |
+| UI-GROUP-006 | The account profile lists the user's groups as badges linking to their tasks ("none; admins add you … | ui/groups.spec.ts › groups of a member › the wizard creates a task in a group; the tasks list filters by group and shows group badges and creators; the account lists the groups |
+| UI-GROUP-007 | The git credentials page shows one space at a time ("Filter by group": "Personal" or one group, … | ui/groups.spec.ts › groups of a member › "Move scan" and "Move credential" move into a group; the credentials page shows one space at a time |
+| UI-GROUP-008 | When the user's groups changed after the editor started, the editor page shows "Your groups … | ui/groups.spec.ts › the editor of a member › a group joined after the start asks for a restart, which mounts the group workspace and opens its task folder |
+| UI-GROUP-009 | An admin opening the new-scan form with a revision of another user's personal task (?revision=<task … | ui/scans.spec.ts › new scan form for admins › the revision picker refuses a revision of another user's personal task |
 | UI-SEC-001 | Every dashboard response, static assets included, and every /api response carries a CSP with … | ui/headers.spec.ts › dashboard security headers › every dashboard and /api response carries the required headers<br>ui/headers.spec.ts › dashboard security headers › documents and /api answers send HSTS on https<br>ui/headers.spec.ts › dashboard security headers › static assets send HSTS on https as well |
 | UI-SEC-002 | /login, /setup and /oauth/consent send frame-ancestors 'none' and Cache-Control: no-store. | ui/headers.spec.ts › dashboard security headers › /login, /setup and /oauth/consent are never framed or cached |
 | UI-SEC-003 | No page logs a CSP violation, and the production script-src never contains unsafe-eval. | ui/headers.spec.ts › dashboard security headers › script-src never allows eval on any page<br>ui/headers.spec.ts › dashboard security headers › no page logs a CSP violation |
@@ -1024,8 +1081,12 @@ None.
 
 ### Orchestrator (vitest)
 
+- `orchestrator/test/api/components.test.ts`
+- `orchestrator/test/api/move-responses.test.ts`
 - `orchestrator/test/api/route-meta.test.ts`
+- `orchestrator/test/api/route-order.test.ts`
 - `orchestrator/test/middleware/auth-boot.test.ts`
+- `orchestrator/test/middleware/auth-groups.test.ts`
 - `orchestrator/test/middleware/body-limit.test.ts`
 - `orchestrator/test/middleware/passkey-guard.test.ts`
 - `orchestrator/test/middleware/path.test.ts`
@@ -1039,6 +1100,7 @@ None.
 - `orchestrator/test/services/bundles/mappers.test.ts`
 - `orchestrator/test/services/bundles/service.test.ts`
 - `orchestrator/test/services/catalog/catalog.test.ts`
+- `orchestrator/test/services/catalog/estimate-uploads.test.ts`
 - `orchestrator/test/services/configs/settings.test.ts`
 - `orchestrator/test/services/configs/validate.test.ts`
 - `orchestrator/test/services/credentials/credentials.test.ts`
@@ -1053,8 +1115,11 @@ None.
 - `orchestrator/test/services/editor/sessions.test.ts`
 - `orchestrator/test/services/editor/socket.test.ts`
 - `orchestrator/test/services/exports/csv.test.ts`
+- `orchestrator/test/services/exports/job.test.ts`
 - `orchestrator/test/services/exports/rows.test.ts`
+- `orchestrator/test/services/exports/service.test.ts`
 - `orchestrator/test/services/files/content.test.ts`
+- `orchestrator/test/services/groups/groups.test.ts`
 - `orchestrator/test/services/helpers/concurrency.test.ts`
 - `orchestrator/test/services/helpers/container-run.test.ts`
 - `orchestrator/test/services/helpers/executor-metrics.test.ts`
@@ -1064,6 +1129,7 @@ None.
 - `orchestrator/test/services/helpers/protocol.test.ts`
 - `orchestrator/test/services/helpers/runner.test.ts`
 - `orchestrator/test/services/helpers/snapshot-stream.test.ts`
+- `orchestrator/test/services/helpers/space-locks.test.ts`
 - `orchestrator/test/services/helpers/user-slots.test.ts`
 - `orchestrator/test/services/inflight.test.ts`
 - `orchestrator/test/services/ingestor/build-document.test.ts`
@@ -1073,6 +1139,7 @@ None.
 - `orchestrator/test/services/ingestor/rate-refresh.test.ts`
 - `orchestrator/test/services/ingestor/windows.test.ts`
 - `orchestrator/test/services/ingestor/writer.test.ts`
+- `orchestrator/test/services/jobs/mappers.test.ts`
 - `orchestrator/test/services/jobs/runner.test.ts`
 - `orchestrator/test/services/jobs/user-purge.test.ts`
 - `orchestrator/test/services/mcp/arguments.test.ts`
@@ -1116,6 +1183,7 @@ None.
 - `orchestrator/test/services/pipeline/task-build.test.ts`
 - `orchestrator/test/services/pipeline/task-bundle.test.ts`
 - `orchestrator/test/services/placement/desired.test.ts`
+- `orchestrator/test/services/placement/index.test.ts`
 - `orchestrator/test/services/placement/place.test.ts`
 - `orchestrator/test/services/query/validator.test.ts`
 - `orchestrator/test/services/reconciler/lifecycle.test.ts`
@@ -1126,6 +1194,7 @@ None.
 - `orchestrator/test/services/registry/scopes.test.ts`
 - `orchestrator/test/services/registry/token.test.ts`
 - `orchestrator/test/services/revisions/build-log.test.ts`
+- `orchestrator/test/services/revisions/build-policy.test.ts`
 - `orchestrator/test/services/revisions/build-requeue.test.ts`
 - `orchestrator/test/services/revisions/publish-flow.test.ts`
 - `orchestrator/test/services/revisions/publish.test.ts`
@@ -1136,13 +1205,18 @@ None.
 - `orchestrator/test/services/runtime/scheduler-restarts.test.ts`
 - `orchestrator/test/services/runtime/schemas.test.ts`
 - `orchestrator/test/services/runtime/state.test.ts`
+- `orchestrator/test/services/runtime/storage-quota.test.ts`
 - `orchestrator/test/services/runtime/uploads.test.ts`
 - `orchestrator/test/services/scans/broker.integration.test.ts`
 - `orchestrator/test/services/scans/completion.test.ts`
 - `orchestrator/test/services/scans/delete.test.ts`
+- `orchestrator/test/services/scans/follow.test.ts`
 - `orchestrator/test/services/scans/list-query.test.ts`
+- `orchestrator/test/services/scans/move.test.ts`
 - `orchestrator/test/services/scans/publisher.test.ts`
 - `orchestrator/test/services/scans/retry-settle.test.ts`
+- `orchestrator/test/services/scans/spaces.test.ts`
+- `orchestrator/test/services/scans/start-space.test.ts`
 - `orchestrator/test/services/scans/state-machine.test.ts`
 - `orchestrator/test/services/script-runs/cleanup.test.ts`
 - `orchestrator/test/services/script-runs/container.test.ts`
@@ -1159,14 +1233,19 @@ None.
 - `orchestrator/test/services/script-runtime/stream.test.ts`
 - `orchestrator/test/services/scripts/delete.test.ts`
 - `orchestrator/test/services/scripts/gc.test.ts`
+- `orchestrator/test/services/scripts/move.test.ts`
 - `orchestrator/test/services/scripts/scripts.test.ts`
 - `orchestrator/test/services/scripts/upload.test.ts`
 - `orchestrator/test/services/tasks/delete.test.ts`
 - `orchestrator/test/services/tasks/files.test.ts`
+- `orchestrator/test/services/tasks/follow.test.ts`
+- `orchestrator/test/services/tasks/gc-moves.test.ts`
 - `orchestrator/test/services/tasks/gc.test.ts`
 - `orchestrator/test/services/tasks/git-url.test.ts`
 - `orchestrator/test/services/tasks/git.test.ts`
 - `orchestrator/test/services/tasks/mappers.test.ts`
+- `orchestrator/test/services/tasks/move.test.ts`
+- `orchestrator/test/services/tasks/tasks.test.ts`
 - `orchestrator/test/services/tasks/upload-stall.test.ts`
 - `orchestrator/test/services/tasks/upload.test.ts`
 - `orchestrator/test/services/tasks/workspace-flows.test.ts`
@@ -1175,13 +1254,17 @@ None.
 - `orchestrator/test/services/test-runs/lifecycle.test.ts`
 - `orchestrator/test/services/test-runs/live.test.ts`
 - `orchestrator/test/services/test-runs/stream.test.ts`
+- `orchestrator/test/services/test-runs/uploads.test.ts`
 - `orchestrator/test/services/tools/cookie.test.ts`
 - `orchestrator/test/services/tools/forward-auth.test.ts`
+- `orchestrator/test/services/uploads/orphans.test.ts`
 - `orchestrator/test/services/uploads/uploads.test.ts`
+- `orchestrator/test/services/users/usage.test.ts`
 - `orchestrator/test/shared/daemon-overrides.test.ts`
 - `orchestrator/test/shared/dns-servers.test.ts`
 - `orchestrator/test/shared/error-codes.test.ts`
 - `orchestrator/test/shared/git-url.test.ts`
+- `orchestrator/test/shared/group-schemas.test.ts`
 - `orchestrator/test/shared/notifications.test.ts`
 - `orchestrator/test/shared/scan-actions.test.ts`
 - `orchestrator/test/shared/script-schemas.test.ts`
@@ -1192,16 +1275,20 @@ None.
 - `orchestrator/test/ui/cli-alias.test.ts`
 - `orchestrator/test/ui/clipboard.test.ts`
 - `orchestrator/test/ui/consent.test.ts`
+- `orchestrator/test/ui/credentials.test.ts`
 - `orchestrator/test/ui/cursor-list.test.ts`
 - `orchestrator/test/ui/daemon-config.test.ts`
 - `orchestrator/test/ui/dialog-focus.test.ts`
+- `orchestrator/test/ui/editor-restart.test.ts`
 - `orchestrator/test/ui/errors.test.ts`
 - `orchestrator/test/ui/exports-follow.test.ts`
 - `orchestrator/test/ui/follow-scroll.test.ts`
 - `orchestrator/test/ui/format.test.ts`
+- `orchestrator/test/ui/groups.test.ts`
 - `orchestrator/test/ui/icon-buttons.test.ts`
 - `orchestrator/test/ui/instance.test.ts`
 - `orchestrator/test/ui/json-pointer.test.ts`
+- `orchestrator/test/ui/lookups.test.ts`
 - `orchestrator/test/ui/navigation.test.ts`
 - `orchestrator/test/ui/node-resolver.test.ts`
 - `orchestrator/test/ui/nodes-daemon-overrides.test.ts`
@@ -1259,6 +1346,7 @@ None.
 - `orchestrator/test/utils/script-run-tokens.test.ts`
 - `orchestrator/test/utils/secrets.test.ts`
 - `orchestrator/test/utils/security-headers.test.ts`
+- `orchestrator/test/utils/spaces.test.ts`
 - `orchestrator/test/utils/startup-guard.test.ts`
 - `orchestrator/test/utils/trusted-proxy.test.ts`
 - `orchestrator/test/utils/tunnel.test.ts`

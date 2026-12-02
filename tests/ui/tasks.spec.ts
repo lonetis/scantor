@@ -46,6 +46,14 @@ function taskRows(page: Page): Locator {
   return page.getByLabel('Tasks', { exact: true }).locator('tbody tr[data-row-id]')
 }
 
+/** The cell of a row in the column with this header (the columns depend on the viewer and the rows). */
+async function columnCell(page: Page, tableRow: Locator, header: string): Promise<Locator> {
+  const headers = await page.getByLabel('Tasks', { exact: true }).locator('thead th').allInnerTexts()
+  const index = headers.findIndex((text) => text.trim() === header)
+  if (index < 0) throw new Error(`no column ${header} in ${JSON.stringify(headers)}`)
+  return tableRow.locator('td').nth(index)
+}
+
 function wizardSource(page: Page, title: string): Locator {
   return page.getByRole('list', { name: 'Task source' }).getByRole('button', { name: new RegExp(`^${title}`) })
 }
@@ -79,7 +87,8 @@ test.describe('tasks list', () => {
     expect(url.searchParams.has('cursor')).toBe(false)
     await expect(taskRows(page)).toHaveCount(1)
     await expect(row(page, go.id)).toBeVisible()
-    await expect(page.getByRole('switch', { name: 'Only mine' })).toHaveCount(0)
+    // A user without groups has nothing to filter by space: no group filter.
+    await expect(page.getByRole('button', { name: 'Filter by group' })).toHaveCount(0)
 
     await page.getByRole('combobox', { name: 'Language' }).click()
     await page.getByRole('option', { name: 'All languages' }).click()
@@ -90,27 +99,35 @@ test.describe('tasks list', () => {
     test.use({ role: 'admin' })
 
     test(
-      '"Only mine" restricts the list to the admin\'s tasks and the owner column shows the owner',
-      { tag: ['@UI-TASK-001', '@UI-TASK-002'] },
-      async ({ page, user, openapi, adminApi }) => {
+      '"Only mine" of the group filter keeps the admin\'s spaces; another user\'s task names its personal space and creator',
+      { tag: ['@UI-TASK-001', '@UI-TASK-002', '@UI-GROUP-001', '@UI-GROUP-002'] },
+      async ({ page, user, openapi }) => {
         const context = await newApiContext({ storageState: user.storageState })
         const tenantApi = new ApiClient(context, openapi)
         const name = unique('owned')
         try {
           const task = await createScaffoldTask(tenantApi, name)
-          const admin = ok(await adminApi.getAccount(), 'getAccount')
           await openPage(page, '/tasks')
           await page.getByRole('textbox', { name: 'Search tasks' }).fill(name)
           await expect(row(page, task.id)).toBeVisible()
-          await expect(page.getByRole('columnheader', { name: 'Owner' })).toBeVisible()
-          await expect(row(page, task.id).locator(`code[data-id="${user.id}"]`)).toHaveText(user.id.slice(0, 8))
+          // Admins always see who created a task, and whose personal space holds one that is not theirs.
+          await expect(page.getByRole('columnheader', { name: 'Created by', exact: true })).toBeVisible()
+          await expect(row(page, task.id).getByTestId('personal-badge')).toHaveText(`personal · ${user.email}`)
+          await expect(await columnCell(page, row(page, task.id), 'Created by')).toHaveText(user.email)
 
-          const request = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/tasks' && new URL(r.url()).searchParams.get('userId') === admin.id)
-          await page.getByRole('switch', { name: 'Only mine' }).click()
+          // "All spaces" is everyone's tasks for an admin; "Only mine" asks for the admin's spaces (mine=true).
+          const filter = page.getByRole('button', { name: 'Filter by group', exact: true })
+          await expect(filter).toContainText('All spaces')
+          const request = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/tasks' && new URL(r.url()).searchParams.get('mine') === 'true')
+          await filter.click()
+          await page.getByRole('option', { name: 'Only mine', exact: true }).click()
           await request
+          await expect(page).toHaveURL((url) => url.searchParams.get('group') === 'mine')
           await expect(row(page, task.id)).toHaveCount(0)
-          await page.getByRole('switch', { name: 'Only mine' }).click()
+          await filter.click()
+          await page.getByRole('option', { name: 'All spaces', exact: true }).click()
           await expect(row(page, task.id)).toBeVisible()
+          await expect(page).toHaveURL((url) => !url.searchParams.has('group'))
         } finally {
           await deleteTaskAndWait(tenantApi, name).catch(() => undefined)
           await context.dispose()
@@ -132,29 +149,36 @@ test.describe('tasks list', () => {
       await openPage(page, '/tasks')
       await page.getByRole('textbox', { name: 'Search tasks' }).fill(prefix)
       await expect(taskRows(page)).toHaveCount(2)
-      for (const header of ['Name', 'Language', 'Source', 'Latest revision', 'Revisions', 'Updated']) {
-        await expect(page.getByRole('columnheader', { name: header, exact: true })).toBeVisible()
-      }
-      await expect(page.getByRole('columnheader', { name: 'Owner' })).toHaveCount(0)
+      await expect(page.getByLabel('Tasks', { exact: true }).getByRole('columnheader')).toHaveText([
+        'Name',
+        'Group',
+        'Language',
+        'Source',
+        'Latest revision',
+        'Revisions',
+        'Updated',
+      ])
 
+      // Personal tasks of a user without groups: a "personal" badge and no "Created by" column.
       const pub = row(page, published.task.id)
       const cells = pub.getByRole('cell')
       await expect(cells.nth(0)).toContainText(published.task.name)
       await expect(pub.getByTestId('unpublished-badge')).toHaveCount(0)
-      await expect(cells.nth(1)).toHaveText('python')
-      await expect(cells.nth(2)).toHaveText('upload')
-      await expect(cells.nth(3)).toContainText('@1')
-      await expect(cells.nth(3)).toContainText('ready')
-      await expect(cells.nth(4)).toHaveText('1')
-      await expect(cells.nth(5).locator('time')).toHaveText(/just now|min ago/)
+      await expect(cells.nth(1)).toHaveText('personal')
+      await expect(cells.nth(2)).toHaveText('python')
+      await expect(cells.nth(3)).toHaveText('upload')
+      await expect(cells.nth(4)).toContainText('@1')
+      await expect(cells.nth(4)).toContainText('ready')
+      await expect(cells.nth(5)).toHaveText('1')
+      await expect(cells.nth(6).locator('time')).toHaveText(/just now|min ago/)
 
       const fresh = row(page, draft.id)
       await expect(fresh.getByTestId('unpublished-badge')).toHaveText('Unpublished changes')
-      await expect(fresh.getByRole('cell').nth(2)).toHaveText('scaffold')
-      await expect(fresh.getByRole('cell').nth(3)).toHaveText('none')
-      await expect(fresh.getByRole('cell').nth(4)).toHaveText('0')
+      await expect(fresh.getByRole('cell').nth(3)).toHaveText('scaffold')
+      await expect(fresh.getByRole('cell').nth(4)).toHaveText('none')
+      await expect(fresh.getByRole('cell').nth(5)).toHaveText('0')
 
-      await pub.getByRole('cell').nth(4).click()
+      await pub.getByRole('cell').nth(5).click()
       await expect(page).toHaveURL(new RegExp(`/tasks/${published.task.id}$`))
     },
   )
@@ -313,7 +337,8 @@ test.describe('new-task wizard', () => {
 
       const requests = recordApiRequests(page)
       await page.getByRole('button', { name: 'Create task' }).click()
-      await expect(page.getByText('A task with this name already exists.')).toBeVisible()
+      // A user without groups creates in the personal space, which the message names.
+      await expect(page.getByText('A task with this name already exists in your personal space.')).toBeVisible()
       expect(requests.filter((request) => request.method === 'POST' && request.url.pathname === '/api/tasks')).toHaveLength(1)
 
       await name.fill(fresh)
@@ -341,7 +366,8 @@ test.describe('git import', () => {
         await expect(page.getByRole('textbox', { name: 'Ref' })).toHaveValue('HEAD')
         await expect(page.getByRole('textbox', { name: 'Path' })).toHaveValue('.')
         const add = page.getByRole('link', { name: 'Add a credential' })
-        await expect(add).toHaveAttribute('href', '/account/credentials')
+        // The link opens the credentials of the new task's space: Personal unless a group is chosen.
+        await expect(add).toHaveAttribute('href', '/account/credentials?group=personal')
         await expect(add).toHaveAttribute('target', '_blank')
         await page.getByRole('combobox', { name: 'Git credential' }).click()
         await expect(page.getByRole('option', { name: 'None' })).toBeVisible()

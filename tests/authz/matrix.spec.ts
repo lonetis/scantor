@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { request as playwrightRequest, type APIRequestContext } from '@playwright/test'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/client'
-import type { CreatedApiKey } from '#shared/types/account'
+import type { Account, CreatedApiKey } from '#shared/types/account'
 import type { ItemList, Page } from '#shared/types/common'
 import type { Credential } from '#shared/types/credentials'
 import type { Export } from '#shared/types/exports'
+import type { Group, GroupSummary } from '#shared/types/groups'
 import type { NodeWithToken } from '#shared/types/nodes'
 import type { Scan } from '#shared/types/scans'
 import type { Script, ScriptRun } from '#shared/types/scripts'
@@ -21,6 +22,7 @@ import {
   errorCode,
   FAKE_SETUP_TOKEN,
   idsOfA,
+  idsOfG,
   isAccountScoped,
   isDestructive,
   isOk,
@@ -31,10 +33,13 @@ import {
   referencesOwned,
   scopeOf,
   send,
+  takesTargetSpace,
   type Answer,
   type PrincipalName,
 } from '../helpers/authz-matrix'
-import { clientFor, fingerprint, loadSeed, representationsOfA, type Seed } from '../helpers/authz-seed'
+import { clientFor, fingerprint, groupPrefix, loadSeed, representationsOfA, representationsOfGroup, type Seed } from '../helpers/authz-seed'
+import { GIT_REPOS } from '../helpers/fixtures-server'
+import { addGroupMember, createGroup, deleteGroupAndResources, getGroup, listAll, qualifiedName, qualifiedRevision, removeGroupMember } from '../helpers/groups'
 import { stackKeys } from '../helpers/keys'
 import { connectWithGrant, registerMatrixClient, type McpGrant } from '../helpers/authz-mcp'
 import { connectMcpWithKey, DEFAULT_MCP_SCOPES, resultText } from '../helpers/mcp'
@@ -42,7 +47,7 @@ import type { OpenApiIndex, OpenApiOperation } from '../helpers/openapi'
 import { cancelAndDeleteScan, SMALL_SETTINGS, startScan } from '../helpers/scans'
 import { fetchFromScriptsNetwork } from '../helpers/security-scripts'
 import { isTunnelRefusedPath } from '../helpers/tunnel'
-import { createUser, deleteUser, newApiContext } from '../helpers/users'
+import { createUser, deleteUser, newApiContext, signedInContext } from '../helpers/users'
 import { OWNED_PARAMS, REQUESTS, type Ids } from './requests'
 import { expect, test as base, unique } from '../fixtures'
 
@@ -50,7 +55,8 @@ import { expect, test as base, unique } from '../fixtures'
 // document is called by every principal of its scope's row, with the request authz/requests.ts builds for it against
 // the resources the authz-setup project seeded (.auth/authz.json): anonymous callers, user B with A's ids, A, the
 // admin (session and `default` key), an admin's `editor` key, node, worker and script-run tokens, setup tokens and
-// tools cookies. The script runtime API answers only peers on the scripts network, so its credential checks also run
+// tools cookies; and for group G's space, its members A and M, the former member X, the non-member B and the admin,
+// who is no member either. The script runtime API answers only peers on the scripts network, so its credential checks also run
 // from a container there (helpers/security-scripts.ts); the security specs prove what a running run's token reaches.
 // The machine, tools, registry and editor operations are also sent through the stack's stand-in Cloudflare Tunnel,
 // where they do not exist. The tests are fixed per principal and scope and loop over the operations at run time, so a new operation is covered
@@ -105,42 +111,61 @@ async function expectStatus(principal: string, op: OpenApiOperation, answer: Ans
   if (code !== undefined) expect.soft(errorCode(answer), `${principal}: ${describeAnswer(op, answer)}`).toBe(code)
 }
 
-// ── throwaway copies of A's resources ─────────────────────────────────────────────────────────────────
+// ── throwaway copies of a space's resources ──────────────────────────────────────────────────────────
 
 interface Throwaways {
   ids: Ids
   cleanup(): Promise<void>
 }
 
+/** A space whose resources a case addresses: who acts in it, its seeded ids, and its group (none for a personal space). */
+interface SpaceUnderTest {
+  storageState: string
+  ids: Ids
+  group?: string
+}
+
+/** A's personal space, acted on as A. */
+const spaceOfA = (seed: Seed): SpaceUnderTest => ({ storageState: seed.a.storageState, ids: idsOfA(seed) })
+/** G's space, acted on as M (a member who never made A's resources there). */
+const spaceOfG = (seed: Seed): SpaceUnderTest => ({ storageState: seed.m.storageState, ids: idsOfG(seed), group: seed.g.id })
+
 /**
- * Copies of A's addressable resources, created as A, for destructive cases and for the owner's and the admin's
- * mutations: a scaffold task, a scan of alpha's revision (its workers can never be placed, so it never runs), an export,
- * a list upload, a git credential, an API key and a scaffold script. A's completed test run and script run stand in
- * for copies: the only destructive operations on them, cancelTestRun and cancelScriptRun, cannot change a finished
- * run. Nothing of A's seeded resources is changed by creating the copies, so the fingerprint stays valid. `cleanup`
- * removes whatever is left of them (404 counts as removed).
+ * Copies of a space's addressable resources (A's by default), created in that space by its user, for destructive cases
+ * and for the members' and the admin's mutations: a scaffold task, a scan of the seeded `alpha` revision (its workers
+ * can never be placed, so it never runs), an export of the seeded scan, a list upload, a git credential, an API key of
+ * the acting user and a scaffold script. The seeded completed test run and script run stand in for copies: the only
+ * destructive operations on them, cancelTestRun and cancelScriptRun, cannot change a finished run. Nothing of the
+ * seeded resources is changed by creating the copies, so the fingerprints stay valid. `cleanup` removes whatever is
+ * left of them (404 counts as removed).
  */
-async function createThrowaways(seed: Seed, openapi: OpenApiIndex): Promise<Throwaways> {
-  const a = await clientFor(openapi, { storageState: seed.a.storageState })
+async function createThrowaways(seed: Seed, openapi: OpenApiIndex, space: SpaceUnderTest = spaceOfA(seed)): Promise<Throwaways> {
+  const a = await clientFor(openapi, { storageState: space.storageState })
   const name = unique('authz-copy')
+  // The scan lands in the revision's space without a `group`; everything else names the group.
+  const group = space.group === undefined ? {} : { group: space.group }
   const [task, scan, exported, upload, credential, key, script] = await Promise.all([
-    a.call<Task>('createTask', { body: { name, language: 'python' } }).then((r) => ok(r, 'createTask')),
-    startScan(a, { revision: seed.a.revisionId, name, scanConfig: { items: ['authz-copy'] }, settings: UNPLACEABLE }),
-    a.call<Export>('exportScan', { path: { scanId: seed.a.scanId }, body: { format: 'csv' } }).then((r) => ok(r, 'exportScan')),
+    a.call<Task>('createTask', { body: { name, language: 'python', ...group } }).then((r) => ok(r, 'createTask')),
+    startScan(a, { revision: space.ids.revision, name, scanConfig: { items: ['authz-copy'] }, settings: UNPLACEABLE }),
+    a.call<Export>('exportScan', { path: { scanId: space.ids.scanId }, body: { format: 'csv' } }).then((r) => ok(r, 'exportScan')),
     a
       .call<Upload>('createUpload', {
         body: Buffer.from(`${name}.example\n`),
         headers: { 'Content-Type': 'text/plain' },
-        query: { name: `${name}.txt`, kind: 'list' },
+        query: { name: `${name}.txt`, kind: 'list', ...group },
       })
       .then((r) => ok(r, 'createUpload')),
     a
-      .call<Credential>('createCredential', { body: { kind: 'gitToken', name, host: idsOfA(seed).gitHost, username: 'authz', token: 'authz-token' } })
+      .call<Credential>('createCredential', {
+        body: { kind: 'gitToken', name, host: space.ids.gitHost, username: 'authz', token: 'authz-token', ...group },
+      })
       .then((r) => ok(r, 'createCredential')),
     a.call<CreatedApiKey>('createApiKey', { body: { name: name.slice(0, 32), expiresInDays: 1 } }).then((r) => ok(r, 'createApiKey')),
-    a.call<Script>('createScript', { body: { name } }).then((r) => ok(r, 'createScript')),
+    a.call<Script>('createScript', { body: { name, ...group } }).then((r) => ok(r, 'createScript')),
   ])
-  const ids = idsOfA(seed, {
+  for (const copy of [task, scan, upload, credential, script]) expect(copy.groupId, 'the copy lives in the space').toBe(space.ids.space)
+  const ids: Ids = {
+    ...space.ids,
     task: task.id,
     scanId: scan.id,
     exportId: exported.id,
@@ -148,12 +173,13 @@ async function createThrowaways(seed: Seed, openapi: OpenApiIndex): Promise<Thro
     credentialId: credential.id,
     keyId: key.apiKey.id,
     script: script.id,
-  })
+  }
   return {
     ids,
     cleanup: async () => {
       // Only what keeps the platform busy is waited for: the copy scan is cancelled (its workers never ran). Every other
-      // deletion is fired at once; a task still held by its scan (409 taskInUse) is left to A's purge at the teardown.
+      // deletion is fired at once; a task still held by its scan (409 taskInUse) is left to the teardown (A's purge, or
+      // the sweep of G's space).
       try {
         await cancelAndDeleteScan(a, scan.id)
         const answers = await Promise.all([
@@ -172,34 +198,107 @@ async function createThrowaways(seed: Seed, openapi: OpenApiIndex): Promise<Thro
   }
 }
 
-/** The copies still exist and were not acted on (read as A). */
-async function expectThrowawaysIntact(seed: Seed, openapi: OpenApiIndex, ids: Ids): Promise<void> {
-  const a = await clientFor(openapi, { storageState: seed.a.storageState })
+/** The copies still exist in their space and were not acted on (read as the space's user, A by default). */
+async function expectThrowawaysIntact(seed: Seed, openapi: OpenApiIndex, ids: Ids, space: SpaceUnderTest = spaceOfA(seed)): Promise<void> {
+  const a = await clientFor(openapi, { storageState: space.storageState })
   try {
-    expect((await a.call('getTask', { path: { task: ids.task } })).status).toBe(200)
+    const task = await a.call<Task>('getTask', { path: { task: ids.task } })
+    expect(task.status).toBe(200)
+    expect(task.body.groupId, 'the task copy is still in its space').toBe(ids.space)
     expect((await a.call('readTaskFile', { path: { task: ids.task }, query: { path: 'scantor.yaml' } })).status, 'the manifest of the copy').toBe(200)
     const scan = await a.call<Scan>('getScan', { path: { scanId: ids.scanId } })
     expect(scan.status).toBe(200)
     expect(['cancelled', 'deleting', 'deleted']).not.toContain(scan.body.state)
     const run = await a.call<TestRun>('getTestRun', { path: { testRunId: ids.testRunId } })
     expect(run.status).toBe(200)
-    expect(run.body.state, 'A’s test run is still completed').toBe('completed')
+    expect(run.body.state, 'the seeded test run is still completed').toBe('completed')
     expect((await a.call('getExport', { path: { exportId: ids.exportId } })).status).toBe(200)
-    expect((await a.call('getUpload', { path: { uploadId: ids.uploadId } })).status).toBe(200)
-    const credentials = ok(await a.call<ItemList<Credential>>('listCredentials'), 'listCredentials')
+    const upload = await a.call<Upload>('getUpload', { path: { uploadId: ids.uploadId } })
+    expect(upload.status).toBe(200)
+    expect(upload.body.groupId, 'the upload copy is still in its space').toBe(ids.space)
+    const credentials = ok(await a.call<ItemList<Credential>>('listCredentials', { query: space.group ? { group: space.group } : {} }), 'listCredentials')
     expect(credentials.items.map((c) => c.id)).toContain(ids.credentialId)
     const keys = ok(await a.call<ItemList<{ id: string }>>('listApiKeys'), 'listApiKeys')
     expect(keys.items.map((k) => k.id)).toContain(ids.keyId)
-    expect((await a.call('getScript', { path: { script: ids.script } })).status, 'the script copy').toBe(200)
+    const script = await a.call<Script>('getScript', { path: { script: ids.script } })
+    expect(script.status, 'the script copy').toBe(200)
+    expect(script.body.groupId, 'the script copy is still in its space').toBe(ids.space)
     expect(
       (await a.call('readScriptFile', { path: { script: ids.script }, query: { path: 'scantor-script.yaml' } })).status,
       'the manifest of the script copy',
     ).toBe(200)
     const scriptRun = await a.call<ScriptRun>('getScriptRun', { path: { scriptRunId: ids.scriptRunId } })
     expect(scriptRun.status).toBe(200)
-    expect(scriptRun.body.state, 'A’s script run is still completed').toBe('completed')
+    expect(scriptRun.body.state, 'the seeded script run is still completed').toBe('completed')
   } finally {
     await a.request.dispose()
+  }
+}
+
+interface OwnCopies extends Throwaways {
+  /** whether a scan was made (it needs a revision of the user's own) */
+  hasScan: boolean
+  /** the copies are still in the user's personal space (read as the user) */
+  expectPersonal(): Promise<void>
+}
+
+/**
+ * A user's own resources in the personal space, for the cases that create in or move into another space: a scaffold
+ * task and script, a list upload, a git credential and, given a revision of the user's, a scan of it whose workers can
+ * never be placed. The other ids stay A's.
+ */
+async function personalCopies(seed: Seed, openapi: OpenApiIndex, storageState: string, revision?: string): Promise<OwnCopies> {
+  const client = await clientFor(openapi, { storageState })
+  const name = unique('authz-own')
+  const [task, script, upload, credential, scan] = await Promise.all([
+    client.call<Task>('createTask', { body: { name, language: 'python' } }).then((r) => ok(r, 'createTask')),
+    client.call<Script>('createScript', { body: { name } }).then((r) => ok(r, 'createScript')),
+    client
+      .call<Upload>('createUpload', {
+        body: Buffer.from(`${name}.example\n`),
+        headers: { 'Content-Type': 'text/plain' },
+        query: { name: `${name}.txt`, kind: 'list' },
+      })
+      .then((r) => ok(r, 'createUpload')),
+    client
+      .call<Credential>('createCredential', { body: { kind: 'gitToken', name, host: idsOfA(seed).gitHost, username: 'authz', token: 'authz-token' } })
+      .then((r) => ok(r, 'createCredential')),
+    revision ? startScan(client, { revision, name, scanConfig: { items: ['authz-own'] }, settings: UNPLACEABLE }) : Promise.resolve(undefined),
+  ])
+  const ids = idsOfA(seed, {
+    task: task.id,
+    script: script.id,
+    uploadId: upload.id,
+    credentialId: credential.id,
+    ...(revision && scan ? { revision, scanId: scan.id } : {}),
+  })
+  return {
+    ids,
+    hasScan: scan !== undefined,
+    expectPersonal: async () => {
+      const spaces = [
+        ok(await client.call<Task>('getTask', { path: { task: task.id } }), 'getTask').groupId,
+        ok(await client.call<Script>('getScript', { path: { script: script.id } }), 'getScript').groupId,
+        ok(await client.call<Upload>('getUpload', { path: { uploadId: upload.id } }), 'getUpload').groupId,
+        ok(await client.call<ItemList<Credential>>('listCredentials'), 'listCredentials').items.find((c) => c.id === credential.id)?.groupId,
+        ...(scan ? [ok(await client.getScan(scan.id), 'getScan').groupId] : []),
+      ]
+      expect(spaces, 'the own resources are still in the personal space').toEqual(spaces.map(() => null))
+    },
+    cleanup: async () => {
+      try {
+        if (scan) await cancelAndDeleteScan(client, scan.id)
+        const answers = await Promise.all([
+          client.call('deleteUpload', { path: { uploadId: upload.id } }),
+          client.call('deleteCredential', { path: { credentialId: credential.id } }),
+          client.call('deleteTask', { path: { task: task.id } }),
+          client.call('deleteScript', { path: { script: script.id } }),
+        ])
+        for (const answer of answers) expect([200, 202, 204, 404, 409], `cleanup of an own resource answered ${answer.status}`).toContain(answer.status)
+      } finally {
+        await client.request.dispose()
+      }
+    },
   }
 }
 
@@ -244,6 +343,14 @@ test.describe('authorization matrix', () => {
         expect.soft(OWNED_PARAMS.has(param.name), `{${param.name}} of ${op.operationId} is classified as an owned resource`).toBe(true)
       }
     }
+    // Every operation that takes a target space has the request that names a group, and only those.
+    const targets = [...openapi.operations.values()].filter((op) => takesTargetSpace(op, openapi)).map((op) => op.operationId)
+    expect(
+      Object.keys(REQUESTS)
+        .filter((id) => REQUESTS[id]!.intoGroup !== undefined)
+        .sort(),
+      'intoGroup requests of the operations that take a target space',
+    ).toEqual(targets.sort())
   })
 
   test('every owner-scope operation answers 401 to anonymous callers', { tag: ['@AUTHZ-001'] }, async ({ openapi, seed, principals }) => {
@@ -419,6 +526,7 @@ test.describe('authorization matrix', () => {
       }
       const task = await send(context, openapi.get('getTask'), buildRequest(openapi.get('getTask'), ids))
       expect((task.json as Task).userId, 'the admin reads A’s task').toBe(seed.a.id)
+      expect((task.json as Task).ownerId, 'in A’s personal space').toBe(seed.a.id)
     }
   })
 
@@ -471,73 +579,121 @@ test.describe('authorization matrix', () => {
         expect(await findInList<{ id: string }>(admin, 'listExports', {}, (e) => e.id === seed.a.exportId), 'A’s export').toBeTruthy()
         expect(await findInList<Script>(admin, 'listScripts', {}, (s) => s.id === seed.a.scriptId), 'A’s script').toBeTruthy()
         expect(await findInList<Script>(admin, 'listScripts', {}, (s) => s.id === seed.b.scriptId), 'B’s script').toBeTruthy()
+        // G's space too, although the admin is no member of G.
+        expect(await findInList<Task>(admin, 'listTasks', {}, (t) => t.id === seed.g.taskId), 'G’s task').toBeTruthy()
+        expect(await findInList<{ id: string }>(admin, 'listScans', {}, (s) => s.id === seed.g.scanId), 'G’s scan').toBeTruthy()
+        expect(await findInList<{ id: string }>(admin, 'listJobs', {}, (j) => j.id === seed.g.jobId), 'G’s job').toBeTruthy()
+        expect(await findInList<Script>(admin, 'listScripts', {}, (s) => s.id === seed.g.scriptId), 'G’s script').toBeTruthy()
+        expect(await findInList<GroupSummary>(admin, 'listGroups', {}, (g) => g.id === seed.g.id), 'G').toBeTruthy()
+        // mine=true: only the admin's own spaces (its personal space; it is in no group of the matrix).
+        for (const [operationId, id] of [
+          ['listTasks', seed.a.taskId],
+          ['listTasks', seed.g.taskId],
+          ['listScans', seed.g.scanId],
+          ['listScripts', seed.g.scriptId],
+        ] as const) {
+          expect(
+            await findInList<{ id: string }>(admin, operationId, { mine: 'true' }, (x) => x.id === id),
+            `${operationId}?mine=true lists ${id}`,
+          ).toBeUndefined()
+        }
       } finally {
         await admin.request.dispose()
       }
     }
   })
 
-  test('upload and credential lists stay caller-scoped for an admin, who still reads A’s upload by id', { tag: ['@AUTHZ-003'] }, async ({ openapi, seed }) => {
-    // A lists its own upload and credential, so their absence from the admin's lists is the caller filter
-    // (docs/auth.md §9 rule 4: only their owner can reference them).
-    const a = await clientFor(openapi, { storageState: seed.a.storageState })
-    try {
-      expect(await findInList<{ id: string }>(a, 'listUploads', {}, (u) => u.id === seed.a.uploadId), 'A’s upload in A’s listUploads').toBeTruthy()
-      expect(ok(await a.call<ItemList<Credential>>('listCredentials', {}), 'listCredentials').items.map((c) => c.id)).toContain(seed.a.credentialId)
-    } finally {
-      await a.request.dispose()
-    }
-    for (const credential of [{ storageState: seed.admin.storageState }, { bearer: seed.admin.key }]) {
-      const admin = await clientFor(openapi, credential)
+  test(
+    'upload and credential lists show one space, the caller’s personal space by default, also for an admin, who still reads A’s upload by id',
+    { tag: ['@AUTHZ-003'] },
+    async ({ openapi, seed }) => {
+      // A lists its own upload and credential, so their absence from the admin's lists is the space filter: a list holds
+      // what a create in that space may reference (docs/auth.md §9).
+      const a = await clientFor(openapi, { storageState: seed.a.storageState })
       try {
-        expect((await admin.call('getUpload', { path: { uploadId: seed.a.uploadId } })).status, 'the admin reads A’s upload by id').toBe(200)
-        expect(
-          await findInList<{ id: string }>(admin, 'listUploads', {}, (u) => u.id === seed.a.uploadId),
-          'A’s upload in the admin’s listUploads',
-        ).toBeUndefined()
-        const credentials = ok(await admin.call<ItemList<Credential>>('listCredentials', {}), 'listCredentials')
-        expect(
-          credentials.items.map((c) => c.id),
-          'A’s credential in the admin’s listCredentials',
-        ).not.toContain(seed.a.credentialId)
+        expect(await findInList<{ id: string }>(a, 'listUploads', {}, (u) => u.id === seed.a.uploadId), 'A’s upload in A’s listUploads').toBeTruthy()
+        expect(await findInList<{ id: string }>(a, 'listUploads', {}, (u) => u.id === seed.g.uploadId), 'G’s upload in A’s listUploads').toBeUndefined()
+        expect(ok(await a.call<ItemList<Credential>>('listCredentials', {}), 'listCredentials').items.map((c) => c.id)).toContain(seed.a.credentialId)
+        // A, a member of G, lists G's with `group`.
+        expect(await findInList<{ id: string }>(a, 'listUploads', { group: seed.g.id }, (u) => u.id === seed.g.uploadId), 'G’s upload').toBeTruthy()
+        const ofG = ok(await a.call<ItemList<Credential>>('listCredentials', { query: { group: seed.g.name } }), 'listCredentials').items.map((c) => c.id)
+        expect(ofG).toContain(seed.g.credentialId)
+        expect(ofG).not.toContain(seed.a.credentialId)
       } finally {
-        await admin.request.dispose()
+        await a.request.dispose()
       }
-    }
-  })
+      for (const credential of [{ storageState: seed.admin.storageState }, { bearer: seed.admin.key }]) {
+        const admin = await clientFor(openapi, credential)
+        try {
+          expect((await admin.call('getUpload', { path: { uploadId: seed.a.uploadId } })).status, 'the admin reads A’s upload by id').toBe(200)
+          expect(
+            await findInList<{ id: string }>(admin, 'listUploads', {}, (u) => u.id === seed.a.uploadId),
+            'A’s upload in the admin’s listUploads',
+          ).toBeUndefined()
+          const credentials = ok(await admin.call<ItemList<Credential>>('listCredentials', {}), 'listCredentials')
+          expect(
+            credentials.items.map((c) => c.id),
+            'A’s credential in the admin’s listCredentials',
+          ).not.toContain(seed.a.credentialId)
+          expect(
+            credentials.items.map((c) => c.id),
+            'G’s credential in the admin’s listCredentials',
+          ).not.toContain(seed.g.credentialId)
+          // An admin names any group.
+          expect(await findInList<{ id: string }>(admin, 'listUploads', { group: seed.g.id }, (u) => u.id === seed.g.uploadId), 'G’s upload').toBeTruthy()
+          expect(
+            ok(await admin.call<ItemList<Credential>>('listCredentials', { query: { group: seed.g.id } }), 'listCredentials').items.map((c) => c.id),
+          ).toContain(seed.g.credentialId)
+        } finally {
+          await admin.request.dispose()
+        }
+      }
+    },
+  )
 
   test('a userId filter is admin-only except for the caller’s own id', { tag: ['@AUTHZ-004'] }, async ({ openapi, seed, principals }) => {
-    const lists = ['listTasks', 'listScans', 'listJobs', 'listScripts'].map((id) => openapi.get(id))
-    for (const op of lists)
-      expect(
-        op.parameters.map((p) => p.name),
-        op.operationId,
-      ).toContain('userId')
-    for (const name of ['bSession', 'bKey'] as const) {
+    // Every list that takes `userId` (that user's personal space; listGroups: that user's groups).
+    const lists = operationsOf(openapi, 'owner').filter((op) => isRead(op) && op.parameters.some((p) => p.in === 'query' && p.name === 'userId'))
+    expect(lists.map((op) => op.operationId)).toEqual(
+      expect.arrayContaining(['listTasks', 'listScans', 'listJobs', 'listScripts', 'listExports', 'listGroups']),
+    )
+    for (const name of ['bSession', 'bKey', 'mSession'] as const) {
+      const self = name === 'mSession' ? seed.m.id : seed.b.id
       const context = await principals.get(name)
       for (const op of lists) {
         await expectStatus(name, op, await send(context, op, { query: { userId: seed.a.id } }), 403, 'adminRequired')
-        const own = await send(context, op, { query: { userId: seed.b.id } })
+        const own = await send(context, op, { query: { userId: self } })
         expect.soft(own.status, `${name} with its own id: ${describeAnswer(op, own)}`).toBe(200)
       }
     }
     const admin = await clientFor(openapi, { storageState: seed.admin.storageState })
     const b = await clientFor(openapi, { storageState: seed.b.storageState })
     try {
+      // `userId` selects A's personal space: what A created in G is not in it.
+      const personal = (items: { ownerId: string | null; groupId: string | null }[]) => new Set(items.map((x) => `${x.ownerId}/${x.groupId}`))
       const tasks = ok(await admin.call<Page<Task>>('listTasks', { query: { userId: seed.a.id, limit: 200 }, validate: false }), 'listTasks')
       expect(tasks.items.map((t) => t.id)).toContain(seed.a.taskId)
-      expect(new Set(tasks.items.map((t) => t.userId))).toEqual(new Set([seed.a.id]))
-      const scans = ok(
-        await admin.call<Page<{ id: string; userId: string }>>('listScans', { query: { userId: seed.a.id, limit: 200 }, validate: false }),
-        'listScans',
-      )
+      expect(tasks.items.map((t) => t.id)).not.toContain(seed.g.taskId)
+      expect(personal(tasks.items)).toEqual(new Set([`${seed.a.id}/null`]))
+      const scans = ok(await admin.call<Page<Scan>>('listScans', { query: { userId: seed.a.id, limit: 200 }, validate: false }), 'listScans')
       expect(scans.items.map((s) => s.id)).toContain(seed.a.scanId)
-      expect(new Set(scans.items.map((s) => s.userId))).toEqual(new Set([seed.a.id]))
+      expect(personal(scans.items)).toEqual(new Set([`${seed.a.id}/null`]))
       const jobs = ok(await admin.call<Page<{ id: string }>>('listJobs', { query: { userId: seed.a.id, limit: 200 }, validate: false }), 'listJobs')
       expect(jobs.items.map((j) => j.id)).toContain(seed.a.jobId)
+      expect(jobs.items.map((j) => j.id)).not.toContain(seed.g.jobId)
       const scripts = ok(await admin.call<Page<Script>>('listScripts', { query: { userId: seed.a.id, limit: 200 }, validate: false }), 'listScripts')
       expect(scripts.items.map((x) => x.id)).toContain(seed.a.scriptId)
-      expect(new Set(scripts.items.map((x) => x.userId))).toEqual(new Set([seed.a.id]))
+      expect(personal(scripts.items)).toEqual(new Set([`${seed.a.id}/null`]))
+      const exportsOfA = ok(await admin.call<Page<Export>>('listExports', { query: { userId: seed.a.id, limit: 200 }, validate: false }), 'listExports')
+      expect(exportsOfA.items.map((e) => e.id)).toContain(seed.a.exportId)
+      expect(exportsOfA.items.map((e) => e.id)).not.toContain(seed.g.exportId)
+      const groupsOfA = ok(await admin.call<Page<GroupSummary>>('listGroups', { query: { userId: seed.a.id, limit: 200 } }), 'listGroups')
+      expect(groupsOfA.items.map((g) => g.id)).toContain(seed.g.id)
+      const groupsOfX = ok(await admin.call<Page<GroupSummary>>('listGroups', { query: { userId: seed.x.id, limit: 200 } }), 'listGroups')
+      expect(
+        groupsOfX.items.map((g) => g.id),
+        'X left G',
+      ).not.toContain(seed.g.id)
       const jobsOfB = ok(await b.call<Page<{ id: string }>>('listJobs', { query: { limit: 200 }, validate: false }), 'listJobs').items.map((j) => j.id)
       for (const id of jobsOfB)
         expect(
@@ -681,7 +837,9 @@ test.describe('authorization matrix', () => {
     const ids = idsOfA(seed)
     const creates = [...openapi.operations.values()].filter((op) => REQUESTS[op.operationId]?.bodyRefs === true)
     expect(creates.map((op) => op.operationId).sort()).toEqual(['estimateTemplate', 'importGitTask', 'startScan', 'startScriptRun'])
-    const references: { label: string; op: string; body: Record<string, unknown> }[] = [
+    // `admins: false` marks a read-only reference that admin power may follow: estimateTemplate only measures uploads,
+    // and admins may estimate a scan into any space (docs/api.md, estimateTemplate).
+    const references: { label: string; op: string; body: Record<string, unknown>; admins?: false }[] = [
       { label: 'A’s revision id', op: 'startScan', body: { revision: seed.a.revisionId, scanConfig: { items: ['x'] }, settings: UNPLACEABLE } },
       { label: 'A’s task id as a revision reference', op: 'startScan', body: { revision: seed.a.taskId, scanConfig: { items: ['x'] }, settings: UNPLACEABLE } },
       {
@@ -690,7 +848,7 @@ test.describe('authorization matrix', () => {
         body: { revision: seed.b.revisionId, scanConfig: { upload: seed.a.uploadId }, settings: UNPLACEABLE },
       },
       { label: 'A’s credential', op: 'importGitTask', body: buildRequest(openapi.get('importGitTask'), ids).body as Record<string, unknown> },
-      { label: 'A’s upload', op: 'estimateTemplate', body: { scanConfig: { upload: seed.a.uploadId } } },
+      { label: 'A’s upload', op: 'estimateTemplate', body: { scanConfig: { upload: seed.a.uploadId } }, admins: false },
     ]
     // Script runs read only the scans of the script's owner, also when an admin starts another user's script
     // (docs/scripts.md): a scan of B's that never runs (its workers can never be placed) stands in for B's data.
@@ -713,6 +871,7 @@ test.describe('authorization matrix', () => {
       for (const name of ['bSession', 'bKey', 'adminSession', 'adminKey'] as const) {
         const context = await principals.get(name)
         for (const reference of references) {
+          if (reference.admins === false && name.startsWith('admin')) continue
           // B's own revision in a scan with A's upload: only B may use B's revision, so the admin case uses the admin's
           // view of the same body (B's revision is not the admin's own document either).
           const op = openapi.get(reference.op)
@@ -761,14 +920,844 @@ test.describe('authorization matrix', () => {
     }
   })
 
-  test('an admin performs every admin-scope operation', { tag: ['@AUTHZ-008'] }, async ({ openapi, seed, principals, adminApi }) => {
+  // ── group G: members, a former member, a non-member and an admin who is no member ─────────────────────
+
+  test.describe('group G', () => {
+    /** Callers outside G: B was never a member, X was one (and made an upload there) until the seed removed it. */
+    const OUTSIDERS = ['bSession', 'bKey', 'xSession', 'xKey'] as const
+
+    test('members read every resource of G by id, with sessions and keys', { tag: ['@AUTHZ-018'] }, async ({ openapi, seed, principals }) => {
+      const ids = idsOfG(seed)
+      const reads = crossTenantOperations(openapi, (op) => isRead(op) && !isAccountScoped(op))
+      expect(reads.map((op) => op.operationId)).toEqual(
+        expect.arrayContaining([
+          'getGroup',
+          'getTask',
+          'getRevision',
+          'getRevisionBundle',
+          'getTestRun',
+          'getScan',
+          'getScanRevision',
+          'getAnalysis',
+          'getExport',
+          'getUpload',
+          'getJob',
+          'getScript',
+          'getScriptRun',
+          'readScriptRunOutput',
+        ]),
+      )
+      // M made none of G's task, script, upload, credential and export (A did), A made none of its scan, test run, script
+      // run and bundle (M did): every member reads what any member made.
+      for (const name of ['mSession', 'mKey', 'aSession'] as const) {
+        const context = await principals.get(name)
+        for (const op of reads) {
+          const answer = await send(context, op, buildRequest(op, ids))
+          expect.soft(isOk(answer.status), `${name}: ${describeAnswer(op, answer)}`).toBe(true)
+        }
+      }
+      const m = await clientFor(openapi, { storageState: seed.m.storageState })
+      try {
+        // The space fields, and the creator as userId: A's task, M's run of A's script, and the upload and scan of X, who
+        // left G.
+        const task = ok(await m.call<Task>('getTask', { path: { task: seed.g.taskId } }), 'getTask')
+        expect([task.groupId, task.group, task.ownerId, task.userId]).toEqual([seed.g.id, { id: seed.g.id, name: seed.g.name }, null, seed.a.id])
+        const run = ok(await m.call<ScriptRun>('getScriptRun', { path: { scriptRunId: seed.g.scriptRunId } }), 'getScriptRun')
+        expect([run.groupId, run.userId, run.scriptRef]).toEqual([seed.g.id, seed.m.id, qualifiedName(seed.g, 'alpha')])
+        const upload = ok(await m.call<Upload>('getUpload', { path: { uploadId: seed.g.xUploadId } }), 'getUpload')
+        expect([upload.groupId, upload.userId]).toEqual([seed.g.id, seed.x.id])
+        const scan = ok(await m.getScan(seed.g.xScanId), 'getScan')
+        expect([scan.groupId, scan.userId]).toEqual([seed.g.id, seed.x.id])
+      } finally {
+        await m.request.dispose()
+      }
+    })
+
+    test(
+      'members act on G’s resources: every mutation, moves into G as no-ops, and the destructive operations on copies in G',
+      { tag: ['@AUTHZ-018'] },
+      async ({ openapi, seed, principals }) => {
+        const copies = await createThrowaways(seed, openapi, spaceOfG(seed))
+        try {
+          const all = crossTenantOperations(openapi, (op) => !isRead(op) && !isAccountScoped(op))
+          const ordered = all.filter((op) => !isDestructive(op)).concat(all.filter(isDestructive).sort(byDestructiveOrder))
+          expect(ordered.map((op) => op.operationId)).toEqual(
+            expect.arrayContaining([
+              'writeTaskFiles',
+              'publishRevision',
+              'startScan',
+              'scaleScan',
+              'startScriptRun',
+              'moveTask',
+              'moveScan',
+              'moveScript',
+              'moveUpload',
+              'moveCredential',
+              'deleteTask',
+              'deleteScan',
+              'deleteScript',
+              'deleteUpload',
+              'deleteCredential',
+              'deleteExport',
+            ]),
+          )
+          const context = await principals.get('mSession')
+          for (const op of ordered) {
+            const answer = await send(context, op, buildRequest(op, copies.ids, 'safe'))
+            expect.soft(isOk(answer.status), `mSession: ${describeAnswer(op, answer)}`).toBe(true)
+            // The safe move of a group resource names its own group: a member may, and nothing moves.
+            if (op.operationId.startsWith('move')) {
+              expect.soft(answer.status, `mSession: ${describeAnswer(op, answer)}`).toBe(200)
+              expect.soft((answer.json as { groupId?: string } | undefined)?.groupId, `${op.operationId} leaves the copy in G`).toBe(seed.g.id)
+            }
+          }
+          // M's writes landed on the copies in G, which A made: the task, the upload and the script were deleted.
+          const a = await clientFor(openapi, { storageState: seed.a.storageState })
+          try {
+            expect((await a.call('getTask', { path: { task: copies.ids.task } })).status).toBe(404)
+            expect((await a.call('getUpload', { path: { uploadId: copies.ids.uploadId } })).status).toBe(404)
+            expect((await a.call('getScript', { path: { script: copies.ids.script } })).status, 'the script copy is being deleted').toBe(404)
+          } finally {
+            await a.request.dispose()
+          }
+        } finally {
+          await copies.cleanup()
+        }
+      },
+    )
+
+    test(
+      'qualified names resolve G’s task, revisions and script for members and admins, and bare names stay personal',
+      { tag: ['@AUTHZ-019'] },
+      async ({ openapi, seed }) => {
+        const { g } = seed
+        const task = qualifiedName(g, 'alpha')
+        const revision = qualifiedRevision(g, 'alpha', g.revisionNumber)
+        const clients: ApiClient[] = []
+        const started: { api: ApiClient; id: string }[] = []
+        try {
+          for (const [label, storageState] of [
+            ['M', seed.m.storageState],
+            ['A', seed.a.storageState],
+            ['the admin', seed.admin.storageState],
+          ] as const) {
+            const api = await clientFor(openapi, { storageState })
+            clients.push(api)
+            expect(ok(await api.getTask(task), `${label}: getTask`).id, `${label}: ${task}`).toBe(g.taskId)
+            for (const ref of [String(g.revisionNumber), 'latest', g.revisionId]) {
+              const found = ok(await api.call<{ id: string }>('getRevision', { path: { task, revision: ref }, validate: false }), `${label}: getRevision`)
+              expect(found.id, `${label}: ${task} revision ${ref}`).toBe(g.revisionId)
+            }
+            expect((await api.call('readTaskFile', { path: { task }, query: { path: 'scantor.yaml' } })).status, `${label}: readTaskFile`).toBe(200)
+            const script = ok(await api.call<Script>('getScript', { path: { script: task } }), `${label}: getScript`)
+            expect([script.id, script.ref]).toEqual([g.scriptId, task])
+            const runs = ok(await api.call<Page<ScriptRun>>('listScriptRuns', { path: { script: task } }), `${label}: listScriptRuns`)
+            expect(runs.items.map((r) => r.id)).toContain(g.scriptRunId)
+            // A qualified revision reference starts a scan in G, the revision's space (its workers are never placed).
+            const scan = ok(
+              await api.call<Scan>('startScan', { body: { revision, scanConfig: { items: ['authz-qualified'] }, settings: UNPLACEABLE } }),
+              `${label}: startScan`,
+            )
+            started.push({ api, id: scan.id })
+            expect([scan.revision.id, scan.revision.ref, scan.groupId], `${label}: ${revision}`).toEqual([g.revisionId, revision, g.id])
+          }
+          // Bare names never leave the caller's personal space: A's `alpha` is A's own task and script, M has none.
+          const [m, a] = [clients[0]!, clients[1]!]
+          expect(ok(await a.getTask('alpha'), 'getTask').id).toBe(seed.a.taskId)
+          expect(ok(await a.call<Script>('getScript', { path: { script: 'alpha' } }), 'getScript').id).toBe(seed.a.scriptId)
+          expect((await m.getTask('alpha')).status, 'M has no personal alpha').toBe(404)
+          expect((await m.call('getScript', { path: { script: 'alpha' } })).status, 'M has no personal script alpha').toBe(404)
+          expect((await m.call('startScan', { body: { revision: 'alpha@latest', settings: UNPLACEABLE } })).status).toBe(404)
+          // `group: null` runs G's revision in M's personal space.
+          const personal = ok(
+            await m.call<Scan>('startScan', { body: { revision, group: null, scanConfig: { items: ['authz-qualified'] }, settings: UNPLACEABLE } }),
+            'startScan',
+          )
+          started.push({ api: m, id: personal.id })
+          expect([personal.groupId, personal.ownerId, personal.userId]).toEqual([null, seed.m.id, seed.m.id])
+        } finally {
+          for (const scan of started) await cancelAndDeleteScan(scan.api, scan.id)
+          for (const api of clients) await api.request.dispose()
+        }
+      },
+    )
+
+    test.describe('B and X with G’s ids', () => {
+      // Reads, then mutations of G's real resources, then destructive operations on copies, then the fingerprint: in
+      // this order, in one worker, and each test still runs when an earlier one failed.
+      test.describe.configure({ mode: 'default' })
+
+      test(
+        'reads of G’s resources answer 404 to a non-member and a former member, by id and by qualified name',
+        { tag: ['@AUTHZ-020'] },
+        async ({ openapi, seed, principals }, testInfo) => {
+          const byId = idsOfG(seed)
+          const byName = idsOfG(seed, { group: seed.g.name, task: qualifiedName(seed.g, 'alpha'), script: qualifiedName(seed.g, 'alpha') })
+          const reads = crossTenantOperations(openapi, (op) => isRead(op))
+          const named = reads.filter((op) => op.parameters.some((p) => p.in === 'path' && ['group', 'task', 'script'].includes(p.name)))
+          expect(named.map((op) => op.operationId)).toEqual(
+            expect.arrayContaining(['getGroup', 'getTask', 'getRevision', 'listTaskFiles', 'getScript', 'listScriptRuns', 'downloadScriptWorkspace']),
+          )
+          for (const name of OUTSIDERS) {
+            const context = await principals.get(name)
+            for (const op of reads) await expectStatus(name, op, await send(context, op, buildRequest(op, byId)), 404, NOT_FOUND)
+            for (const op of named) await expectStatus(`${name} by name`, op, await send(context, op, buildRequest(op, byName)), 404, NOT_FOUND)
+          }
+          // X made this upload and this scan while a member: their creator lost access with the membership.
+          const getUpload = openapi.get('getUpload')
+          const getScan = openapi.get('getScan')
+          for (const name of ['xSession', 'xKey'] as const) {
+            const context = await principals.get(name)
+            await expectStatus(
+              `${name} (its own upload in G)`,
+              getUpload,
+              await send(context, getUpload, { path: { uploadId: seed.g.xUploadId } }),
+              404,
+              NOT_FOUND,
+            )
+            await expectStatus(`${name} (its own scan in G)`, getScan, await send(context, getScan, { path: { scanId: seed.g.xScanId } }), 404, NOT_FOUND)
+          }
+          // A qualified name of G's tells an outsider no more than an unknown task or group: the same 404, also as a
+          // revision reference in a start (members get the same 404 for an unknown task of G).
+          const getTask = openapi.get('getTask')
+          const startScan = openapi.get('startScan')
+          const unknown = [`${seed.g.name}/no-such-task`, `${groupPrefix(testInfo)}-no-such-group/alpha`]
+          for (const name of OUTSIDERS) {
+            const context = await principals.get(name)
+            for (const task of [qualifiedName(seed.g, 'alpha'), ...unknown]) {
+              await expectStatus(`${name} (${task})`, getTask, await send(context, getTask, { path: { task } }), 404, NOT_FOUND)
+            }
+            for (const revision of [qualifiedRevision(seed.g, 'alpha', seed.g.revisionNumber), qualifiedRevision(seed.g, 'alpha'), `${unknown[0]}@1`]) {
+              const answer = await send(context, startScan, { body: { revision, scanConfig: { items: ['authz-outsider'] }, settings: UNPLACEABLE } })
+              await expectStatus(`${name} (${revision})`, startScan, answer, 404, NOT_FOUND)
+            }
+          }
+          const member = await principals.get('mSession')
+          for (const task of unknown) await expectStatus(`mSession (${task})`, getTask, await send(member, getTask, { path: { task } }), 404, NOT_FOUND)
+        },
+      )
+
+      test('mutations of G’s resources answer 404 to a non-member and a former member', { tag: ['@AUTHZ-020'] }, async ({ openapi, seed, principals }) => {
+        const ids = idsOfG(seed)
+        const mutations = crossTenantOperations(openapi, (op) => !isRead(op) && !isDestructive(op))
+        expect(mutations.map((op) => op.operationId)).toEqual(
+          expect.arrayContaining(['writeTaskFiles', 'publishRevision', 'testTask', 'startScan', 'restartScan', 'importGitTask', 'startScriptRun']),
+        )
+        for (const name of OUTSIDERS) {
+          const context = await principals.get(name)
+          for (const op of mutations) await expectStatus(name, op, await send(context, op, buildRequest(op, ids)), 404, NOT_FOUND)
+        }
+      })
+
+      test(
+        'destructive operations on copies in G answer 404 to a non-member and a former member and leave them intact',
+        { tag: ['@AUTHZ-020'] },
+        async ({ openapi, seed, principals }) => {
+          const space = spaceOfG(seed)
+          const copies = await createThrowaways(seed, openapi, space)
+          try {
+            const destructive = crossTenantOperations(openapi, (op) => isDestructive(op)).sort(byDestructiveOrder)
+            expect(destructive.map((op) => op.operationId)).toEqual(
+              expect.arrayContaining([
+                'moveTask',
+                'moveScan',
+                'moveScript',
+                'moveUpload',
+                'moveCredential',
+                'cancelScan',
+                'deleteTask',
+                'deleteScan',
+                'deleteScript',
+                'deleteUpload',
+                'deleteCredential',
+                'deleteExport',
+              ]),
+            )
+            for (const name of OUTSIDERS) {
+              const context = await principals.get(name)
+              for (const op of destructive) await expectStatus(name, op, await send(context, op, buildRequest(op, copies.ids)), 404, NOT_FOUND)
+            }
+            await expectThrowawaysIntact(seed, openapi, copies.ids, space)
+          } finally {
+            await copies.cleanup()
+          }
+        },
+      )
+
+      test('list selectors naming G answer 404 to a non-member and a former member', { tag: ['@AUTHZ-020'] }, async ({ openapi, seed, principals }) => {
+        const ids = idsOfG(seed)
+        const lists = operationsOf(openapi, 'owner').filter((op) => isRead(op) && op.parameters.some((p) => p.in === 'query' && p.name === 'group'))
+        expect(lists.map((op) => op.operationId)).toEqual(
+          expect.arrayContaining(['listTasks', 'listScans', 'listScripts', 'listExports', 'listJobs', 'listUploads', 'listCredentials']),
+        )
+        const selected = (op: OpenApiOperation, group: string) => {
+          const spec = buildRequest(op, ids)
+          return { ...spec, query: { ...spec.query, group } }
+        }
+        for (const name of OUTSIDERS) {
+          const context = await principals.get(name)
+          for (const op of lists) {
+            for (const group of [seed.g.id, seed.g.name])
+              await expectStatus(`${name} (${group})`, op, await send(context, op, selected(op, group)), 404, NOT_FOUND)
+          }
+          // A qualified task filter names G too; a bare one matches only the caller's own tasks.
+          const listScans = openapi.get('listScans')
+          await expectStatus(name, listScans, await send(context, listScans, { query: { task: qualifiedName(seed.g, 'alpha') } }), 404, NOT_FOUND)
+          const bare = await send(context, listScans, { query: { task: 'alpha', limit: 200 } })
+          expect.soft(bare.status, `${name}: ${describeAnswer(listScans, bare)}`).toBe(200)
+          expect.soft(bare.text, `${name}: listScans?task=alpha`).not.toContain(seed.g.scanId)
+        }
+        // The control: a member lists G's resources with the same selectors.
+        const member = await principals.get('mSession')
+        for (const op of lists) {
+          for (const group of [seed.g.id, seed.g.name]) {
+            const answer = await send(member, op, selected(op, group))
+            expect.soft(answer.status, `mSession (${group}): ${describeAnswer(op, answer)}`).toBe(200)
+          }
+        }
+      })
+
+      test('G’s representations are unchanged after all attempts of a non-member and a former member', { tag: ['@AUTHZ-020'] }, async ({ openapi, seed }) => {
+        const m = await clientFor(openapi, { storageState: seed.m.storageState })
+        try {
+          const now = await representationsOfGroup(m, seed.g)
+          expect(now).toEqual(seed.groupRepresentations)
+          expect(fingerprint(now)).toBe(seed.groupFingerprint)
+        } finally {
+          await m.request.dispose()
+        }
+      })
+    })
+
+    test('no list a non-member or a former member receives contains any of G’s ids', { tag: ['@AUTHZ-021'] }, async ({ openapi, seed, principals }) => {
+      const { g } = seed
+      const secretsOfG = [
+        g.id,
+        g.taskId,
+        g.revisionId,
+        g.scanId,
+        g.analysisId,
+        g.testRunId,
+        g.exportId,
+        g.uploadId,
+        g.xUploadId,
+        g.credentialId,
+        g.jobId,
+        g.scriptId,
+        g.scriptRunId,
+        g.outputId,
+        ...g.workerIds,
+      ]
+      const lists: [string, Record<string, string>, Record<string, string>][] = [
+        ['listTasks', {}, {}],
+        ['listTasks', {}, { mine: 'true' }],
+        ['listScans', {}, {}],
+        ['listScans', {}, { mine: 'true' }],
+        ['listUploads', {}, {}],
+        ['listExports', {}, {}],
+        ['listJobs', {}, {}],
+        ['listJobs', {}, { mine: 'true' }],
+        ['listCredentials', {}, {}],
+        ['listScripts', {}, {}],
+        ['listGroups', {}, {}],
+        ['getAccount', {}, {}],
+      ]
+      const ofB: typeof lists = [
+        ['listRevisions', { task: seed.b.taskId }, {}],
+        ['listTestRuns', { task: seed.b.taskId }, {}],
+        ['listScriptRuns', { script: seed.b.scriptId }, {}],
+      ]
+      for (const name of OUTSIDERS) {
+        const context = await principals.get(name)
+        for (const [operationId, path, query] of name.startsWith('b') ? [...lists, ...ofB] : lists) {
+          const op = openapi.get(operationId)
+          const answer = await send(context, op, { path, query: op.parameters.some((p) => p.name === 'limit') ? { ...query, limit: 200 } : query })
+          expect.soft(answer.status, `${name}: ${describeAnswer(op, answer)}`).toBe(200)
+          for (const id of secretsOfG) expect.soft(answer.text, `${name}: ${operationId} lists G’s ${id}`).not.toContain(id)
+        }
+      }
+      // The control: a member's lists hold G's resources, and the account names G.
+      const m = await clientFor(openapi, { storageState: seed.m.storageState })
+      try {
+        expect(await findInList<Task>(m, 'listTasks', {}, (t) => t.id === g.taskId), 'G’s task').toBeTruthy()
+        expect(await findInList<{ id: string }>(m, 'listScans', {}, (s) => s.id === g.scanId), 'G’s scan').toBeTruthy()
+        expect(await findInList<Script>(m, 'listScripts', {}, (s) => s.id === g.scriptId), 'G’s script').toBeTruthy()
+        expect(await findInList<{ id: string }>(m, 'listJobs', {}, (j) => j.id === g.jobId), 'G’s job').toBeTruthy()
+        expect(await findInList<{ id: string }>(m, 'listExports', {}, (e) => e.id === g.exportId), 'G’s export').toBeTruthy()
+        expect(await findInList<GroupSummary>(m, 'listGroups', {}, (x) => x.id === g.id), 'G').toBeTruthy()
+        // Uploads and credentials list one space: M's personal space unless G is named.
+        expect(await findInList<{ id: string }>(m, 'listUploads', {}, (u) => u.id === g.uploadId), 'G’s upload in M’s personal list').toBeUndefined()
+        expect(ok(await m.getAccount(), 'getAccount').groups).toContainEqual({ id: g.id, name: g.name })
+      } finally {
+        await m.request.dispose()
+      }
+    })
+
+    test(
+      'an admin who is no member of G reads and acts on G by id, by name and by selector, but never opens G in an editor',
+      { tag: ['@AUTHZ-022'] },
+      async ({ openapi, seed, principals }) => {
+        const reads = crossTenantOperations(openapi, (op) => isRead(op) && !isAccountScoped(op) && REQUESTS[op.operationId]?.bodyRefs !== true)
+        const lists = operationsOf(openapi, 'owner').filter((op) => isRead(op) && op.parameters.some((p) => p.in === 'query' && p.name === 'group'))
+        const byName = idsOfG(seed, { group: seed.g.name, task: qualifiedName(seed.g, 'alpha'), script: qualifiedName(seed.g, 'alpha') })
+        for (const name of ['adminSession', 'adminKey'] as const) {
+          const context = await principals.get(name)
+          for (const ids of [idsOfG(seed), byName]) {
+            for (const op of reads) {
+              const answer = await send(context, op, buildRequest(op, ids))
+              expect.soft(isOk(answer.status), `${name}: ${describeAnswer(op, answer)}`).toBe(true)
+            }
+          }
+          for (const op of lists) {
+            const spec = buildRequest(op, idsOfG(seed))
+            const answer = await send(context, op, { ...spec, query: { ...spec.query, group: seed.g.name } })
+            expect.soft(answer.status, `${name}: ${describeAnswer(op, answer)}`).toBe(200)
+          }
+        }
+        const admin = await clientFor(openapi, { storageState: seed.admin.storageState })
+        try {
+          // The admin's view of G: the members with their emails, and the usage of the space.
+          const group = ok(await getGroup(admin, seed.g.name), 'getGroup')
+          expect(group.id).toBe(seed.g.id)
+          expect(group.members.map((member) => member.id).sort()).toEqual([seed.a.id, seed.m.id].sort())
+          expect(group.members.every((member) => typeof member.email === 'string')).toBe(true)
+          for (const kind of ['tasks', 'scripts', 'scans', 'uploads', 'credentials'] as const) expect(group.usage?.[kind], kind).toBeGreaterThan(0)
+          // Membership only: the editor never opens a group folder of a non-member, admins included (nothing starts).
+          for (const body of [{ open: 'alpha', group: seed.g.name }, { open: qualifiedName(seed.g, 'alpha') }, { openScript: 'alpha', group: seed.g.id }]) {
+            const answer = await admin.call('createEditorSession', { body })
+            expect.soft(answer.status, `createEditorSession ${JSON.stringify(body)}: ${JSON.stringify(answer.body)}`).toBe(404)
+          }
+        } finally {
+          await admin.request.dispose()
+        }
+
+        // The admin acts on copies in G: every mutation, moves into G (no-ops), then the destructive operations.
+        const copies = await createThrowaways(seed, openapi, spaceOfG(seed))
+        try {
+          const all = crossTenantOperations(openapi, (op) => !isRead(op) && !isAccountScoped(op) && REQUESTS[op.operationId]?.bodyRefs !== true)
+          const context = await principals.get('adminSession')
+          for (const op of all.filter((o) => !isDestructive(o)).concat(all.filter(isDestructive).sort(byDestructiveOrder))) {
+            const answer = await send(context, op, buildRequest(op, copies.ids, 'safe'))
+            expect.soft(isOk(answer.status), `adminSession: ${describeAnswer(op, answer)}`).toBe(true)
+            if (op.operationId.startsWith('move')) {
+              expect.soft(answer.status, `adminSession: ${describeAnswer(op, answer)}`).toBe(200)
+              expect.soft((answer.json as { groupId?: string } | undefined)?.groupId, `${op.operationId} leaves the copy in G`).toBe(seed.g.id)
+            }
+          }
+          const m = await clientFor(openapi, { storageState: seed.m.storageState })
+          try {
+            expect((await m.call('getTask', { path: { task: copies.ids.task } })).status, 'the admin deleted the task copy').toBe(404)
+            expect((await m.call('getUpload', { path: { uploadId: copies.ids.uploadId } })).status, 'the admin deleted the upload copy').toBe(404)
+          } finally {
+            await m.request.dispose()
+          }
+        } finally {
+          await copies.cleanup()
+        }
+      },
+    )
+
+    test(
+      'a create references only documents of its target space, for members and admins alike',
+      { tag: ['@AUTHZ-023'] },
+      async ({ openapi, seed, principals }) => {
+        const { g } = seed
+        const m = await clientFor(openapi, { storageState: seed.m.storageState })
+        const admin = await clientFor(openapi, { storageState: seed.admin.storageState })
+        const scans: { api: ApiClient; id: string }[] = []
+        const uploads: string[] = []
+        const credentials: string[] = []
+        try {
+          // M's personal upload, git credential and scan (of G's revision, its workers never placed), and a fresh upload
+          // of G (the seeded one's lastUsedAt is part of G's fingerprint).
+          const list = (name: string, group?: string) =>
+            m
+              .call<Upload>('createUpload', {
+                body: Buffer.from(`${name}.example\n`),
+                headers: { 'Content-Type': 'text/plain' },
+                query: { name: `${name}.txt`, kind: 'list', group },
+              })
+              .then((r) => ok(r, 'createUpload'))
+          const [personalUpload, groupUpload, personalCredential, personalScan] = await Promise.all([
+            list(unique('authz-m-personal')),
+            list(unique('authz-m-group'), g.id),
+            m
+              .call<Credential>('createCredential', {
+                body: { kind: 'gitToken', name: unique('authz-m-git'), host: idsOfG(seed).gitHost, username: 'authz', token: 'authz-token' },
+              })
+              .then((r) => ok(r, 'createCredential')),
+            startScan(m, {
+              revision: g.revisionId,
+              group: null,
+              name: unique('authz-m-personal'),
+              scanConfig: { items: ['authz-refs'] },
+              settings: UNPLACEABLE,
+            }),
+          ])
+          uploads.push(personalUpload.id, groupUpload.id)
+          credentials.push(personalCredential.id)
+          scans.push({ api: m, id: personalScan.id })
+          expect([personalUpload.groupId, groupUpload.groupId, personalCredential.groupId, personalScan.groupId]).toEqual([null, g.id, null, null])
+
+          type Reference = { label: string; op: string; path?: Record<string, string>; body: Record<string, unknown> }
+          const ofMembers: Reference[] = [
+            {
+              label: 'a personal upload in a scan of G',
+              op: 'startScan',
+              body: { revision: g.revisionId, scanConfig: { upload: personalUpload.id }, settings: UNPLACEABLE },
+            },
+            {
+              label: 'an upload of G in a personal scan',
+              op: 'startScan',
+              body: { revision: g.revisionId, group: null, scanConfig: { upload: groupUpload.id }, settings: UNPLACEABLE },
+            },
+            {
+              label: 'a personal git credential for an import into G',
+              op: 'importGitTask',
+              body: { url: GIT_REPOS.private, credentialId: personalCredential.id, group: g.id },
+            },
+            { label: 'a git credential of G for a personal import', op: 'importGitTask', body: { url: GIT_REPOS.private, credentialId: g.credentialId } },
+            {
+              label: 'a personal scan for G’s script',
+              op: 'startScriptRun',
+              path: { script: g.scriptId },
+              body: { scans: [personalScan.id], settings: OVER_CAP },
+            },
+            {
+              label: 'a personal scan next to G’s own for G’s script',
+              op: 'startScriptRun',
+              path: { script: g.scriptId },
+              body: { scans: [g.scanId, personalScan.id], settings: OVER_CAP },
+            },
+          ]
+          // No admin power in references: the admin's scan of G's revision lands in G and takes only G's uploads, and a
+          // script reads only the scans of its own space.
+          const ofAdmins: Reference[] = [
+            {
+              label: 'A’s personal upload in a scan of G',
+              op: 'startScan',
+              body: { revision: g.revisionId, scanConfig: { upload: seed.a.uploadId }, settings: UNPLACEABLE },
+            },
+            {
+              label: 'A’s personal scan for G’s script',
+              op: 'startScriptRun',
+              path: { script: g.scriptId },
+              body: { scans: [seed.a.scanId], settings: OVER_CAP },
+            },
+            {
+              label: 'G’s scan for A’s personal script',
+              op: 'startScriptRun',
+              path: { script: seed.a.scriptId },
+              body: { scans: [g.scanId], settings: OVER_CAP },
+            },
+          ]
+          for (const [name, references, client] of [
+            ['mSession', ofMembers, m],
+            ['mKey', ofMembers, m],
+            ['adminSession', ofAdmins, admin],
+            ['adminKey', ofAdmins, admin],
+          ] as const) {
+            const context = await principals.get(name)
+            for (const reference of references) {
+              const op = openapi.get(reference.op)
+              const answer = await send(context, op, { path: reference.path ?? {}, body: reference.body })
+              await expectStatus(`${name} (${reference.label})`, op, answer, 404, NOT_FOUND)
+              if (answer.status === 201 && op.operationId === 'startScan') scans.push({ api: client, id: (answer.json as Scan).id })
+            }
+          }
+          // The controls: G's own scan for G's script passes the scan check (400 at the settings cap) for a member and the
+          // admin, and G's own upload starts a scan of G.
+          const startScriptRun = openapi.get('startScriptRun')
+          for (const name of ['mSession', 'adminSession'] as const) {
+            const answer = await send(await principals.get(name), startScriptRun, {
+              path: { script: g.scriptId },
+              body: { scans: [g.scanId], settings: OVER_CAP },
+            })
+            await expectStatus(`${name} (G’s own scan)`, startScriptRun, answer, 400, 'validationFailed')
+          }
+          const control = await startScan(m, {
+            revision: g.revisionId,
+            name: unique('authz-refs'),
+            scanConfig: { upload: groupUpload.id },
+            settings: UNPLACEABLE,
+          })
+          scans.push({ api: m, id: control.id })
+          expect(control.groupId).toBe(g.id)
+        } finally {
+          // The scans first: an upload is in use until its scans are deleted.
+          for (const scan of scans) await cancelAndDeleteScan(scan.api, scan.id, { waitForJob: true })
+          for (const uploadId of uploads) await m.call('deleteUpload', { path: { uploadId } })
+          for (const credentialId of credentials) await m.call('deleteCredential', { path: { credentialId } })
+          await m.request.dispose()
+          await admin.request.dispose()
+        }
+      },
+    )
+
+    test(
+      'creates in and moves into a group the caller is not a member of answer 404, by the group’s id and by its name',
+      { tag: ['@AUTHZ-024'] },
+      async ({ openapi, seed, principals, adminApi }, testInfo) => {
+        const operations = [...openapi.operations.values()].filter((op) => takesTargetSpace(op, openapi))
+        expect(operations.map((op) => op.operationId)).toEqual(
+          expect.arrayContaining([
+            'createTask',
+            'uploadTask',
+            'importGitTask',
+            'createScript',
+            'uploadScript',
+            'createUpload',
+            'createCredential',
+            'startScan',
+            'createEditorSession',
+            'moveTask',
+            'moveScript',
+            'moveScan',
+            'moveUpload',
+            'moveCredential',
+          ]),
+        )
+        // B's and X's own resources to move (B's scan is a scan of B's alpha that never runs; X has no revision, so its
+        // scan cases are B's), and H, a group of B's only: M moves a copy of G's into a group M is no member of.
+        const [b, x] = await Promise.all([
+          personalCopies(seed, openapi, seed.b.storageState, seed.b.revisionId),
+          personalCopies(seed, openapi, seed.x.storageState),
+        ])
+        const h = await createGroup(adminApi, { name: unique(`${groupPrefix(testInfo)}-h`), memberIds: [seed.b.id] })
+        const m = await clientFor(openapi, { storageState: seed.m.storageState })
+        try {
+          for (const [name, own] of [
+            ['bSession', b],
+            ['bKey', b],
+            ['xSession', x],
+            ['xKey', x],
+          ] as const) {
+            const context = await principals.get(name)
+            for (const op of operations) {
+              if (!own.hasScan && (op.operationId === 'startScan' || op.operationId === 'moveScan')) continue
+              for (const group of [seed.g.id, seed.g.name]) {
+                const answer = await send(context, op, buildRequest(op, { ...own.ids, group }, 'intoGroup'))
+                await expectStatus(`${name} into G (${group})`, op, answer, 404, NOT_FOUND)
+              }
+            }
+          }
+
+          // Nothing of B's or X's landed in G (X's upload and scan from its membership aside), and their own resources
+          // are still in their personal spaces.
+          const ownIds = new Set([...Object.values(b.ids), ...Object.values(x.ids)])
+          const fromMembership = new Set([seed.g.xUploadId, seed.g.xScanId])
+          const leaked = (item: { id: string; userId: string; name?: string | null }) =>
+            !fromMembership.has(item.id) &&
+            (ownIds.has(item.id) || item.userId === seed.b.id || item.userId === seed.x.id || (item.name ?? '').startsWith('authz-matrix-group'))
+          const credentialsOfG = ok(await adminApi.call<ItemList<Credential>>('listCredentials', { query: { group: seed.g.id } }), 'listCredentials').items
+          const ofG = {
+            tasks: await listAll<Task>(adminApi, 'listTasks', { group: seed.g.id }),
+            scripts: await listAll<Script>(adminApi, 'listScripts', { group: seed.g.id }),
+            uploads: await listAll<Upload>(adminApi, 'listUploads', { group: seed.g.id }),
+            credentials: credentialsOfG,
+            scans: await listAll<Scan>(adminApi, 'listScans', { group: seed.g.id }),
+          }
+          for (const [kind, items] of Object.entries(ofG)) {
+            expect(
+              (items as { id: string; userId: string; name?: string | null }[]).filter(leaked).map((item) => item.id),
+              `${kind} of G from B or X`,
+            ).toEqual([])
+          }
+          await b.expectPersonal()
+          await x.expectPersonal()
+
+          // A member of G moves a resource of G into H, a group it is no member of: 404, and it stays in G. B, a member
+          // of H, moves its own upload there: the control.
+          const copy = ok(
+            await m.call<Upload>('createUpload', {
+              body: Buffer.from(`${unique('authz-h')}.example\n`),
+              headers: { 'Content-Type': 'text/plain' },
+              query: { name: 'authz-h.txt', kind: 'list', group: seed.g.id },
+            }),
+            'createUpload',
+          )
+          const moveUpload = openapi.get('moveUpload')
+          for (const group of [h.id, h.name]) {
+            await expectStatus(
+              `mSession into H (${group})`,
+              moveUpload,
+              await send(await principals.get('mSession'), moveUpload, { path: { uploadId: copy.id }, body: { group } }),
+              404,
+              NOT_FOUND,
+            )
+          }
+          expect(ok(await m.call<Upload>('getUpload', { path: { uploadId: copy.id } }), 'getUpload').groupId, 'the copy stays in G').toBe(seed.g.id)
+          ok(await m.call('deleteUpload', { path: { uploadId: copy.id } }), 'deleteUpload')
+          const control = await send(await principals.get('bSession'), moveUpload, { path: { uploadId: b.ids.uploadId }, body: { group: h.name } })
+          expect(control.status, describeAnswer(moveUpload, control)).toBe(200)
+          expect((control.json as Upload).groupId).toBe(h.id)
+
+          // A member never reaches another user's personal resource to move it (404, and it stays with A), and `null`
+          // always means the caller's own personal space: M's move of a resource of G lands in M's, the admin's in the
+          // admin's.
+          const a = await clientFor(openapi, { storageState: seed.a.storageState })
+          const admin = await clientFor(openapi, { storageState: seed.admin.storageState })
+          try {
+            const list = (client: ApiClient, group?: string) =>
+              client
+                .call<Upload>('createUpload', {
+                  body: Buffer.from(`${unique('authz-move')}.example\n`),
+                  headers: { 'Content-Type': 'text/plain' },
+                  query: { name: 'authz-move.txt', kind: 'list', group },
+                })
+                .then((r) => ok(r, 'createUpload'))
+            const [ofA, forM, forAdmin] = await Promise.all([list(a), list(m, seed.g.id), list(m, seed.g.id)])
+            for (const group of [seed.g.id, null]) {
+              await expectStatus(
+                `mSession moves A’s upload (${group})`,
+                moveUpload,
+                await send(await principals.get('mSession'), moveUpload, { path: { uploadId: ofA.id }, body: { group } }),
+                404,
+                NOT_FOUND,
+              )
+            }
+            expect(ok(await a.call<Upload>('getUpload', { path: { uploadId: ofA.id } }), 'getUpload').ownerId, 'A’s upload stays with A').toBe(seed.a.id)
+            for (const [label, client, upload, owner] of [
+              ['M', m, forM, seed.m.id],
+              ['the admin', admin, forAdmin, seed.admin.id],
+            ] as const) {
+              const moved = ok(await client.call<Upload>('moveUpload', { path: { uploadId: upload.id }, body: { group: null } }), `moveUpload as ${label}`)
+              expect([moved.groupId, moved.ownerId, moved.userId], `${label}: null is the caller’s own personal space`).toEqual([null, owner, seed.m.id])
+              ok(await client.call('deleteUpload', { path: { uploadId: upload.id } }), 'deleteUpload')
+            }
+            ok(await a.call('deleteUpload', { path: { uploadId: ofA.id } }), 'deleteUpload')
+          } finally {
+            await a.request.dispose()
+            await admin.request.dispose()
+          }
+        } finally {
+          await m.request.dispose()
+          await b.cleanup()
+          await x.cleanup()
+          await deleteGroupAndResources(adminApi, h.id)
+        }
+      },
+    )
+
+    test(
+      'membership is read with every request, also through MCP: a user added to a group gains access at once and loses it at once when removed',
+      { tag: ['@AUTHZ-025'] },
+      async ({ openapi, adminApi }, testInfo) => {
+        const user = await createUser(adminApi, { prefix: 'authz-y' })
+        const group = await createGroup(adminApi, { name: unique(`${groupPrefix(testInfo)}-y`) })
+        const clients: ApiClient[] = []
+        let mcp: Awaited<ReturnType<typeof connectMcpWithKey>> | undefined
+        try {
+          // A resource of the group (an admin creates in any group), read with the user's session and API key.
+          const upload = ok(
+            await adminApi.call<Upload>('createUpload', {
+              body: Buffer.from('y.example\n'),
+              headers: { 'Content-Type': 'text/plain' },
+              query: { name: 'authz-y.txt', kind: 'list', group: group.id },
+            }),
+            'createUpload',
+          )
+          const session = new ApiClient(await signedInContext(user.email, user.password), openapi)
+          clients.push(session)
+          const key = ok(await session.createApiKey('authz-y', 1), 'createApiKey').key
+          clients.push(await clientFor(openapi, { bearer: key }))
+          // An MCP session opened before the add: a tool call re-reads the memberships, never a snapshot of the connect.
+          mcp = await connectMcpWithKey(key)
+          const mcpSession = mcp
+          const listsGroup = async () => {
+            const result = (await mcpSession.callTool({ name: 'list_groups', arguments: {} }, { timeout: 60_000 })) as CallToolResult
+            expect(result.isError, resultText(result)).toBeFalsy()
+            return JSON.stringify([result.structuredContent ?? null, resultText(result)]).includes(group.id)
+          }
+          const access = async () => [
+            ...(await Promise.all(
+              clients.map(async (client) => [
+                (await client.call('getUpload', { path: { uploadId: upload.id } })).status,
+                (await client.call('getGroup', { path: { group: group.name } })).status,
+                (await client.call('listUploads', { query: { group: group.id } })).status,
+              ]),
+            )),
+            await listsGroup(),
+          ]
+          const groupsOf = async (client: ApiClient) => ok(await client.getAccount(), 'getAccount').groups
+          expect(await access(), 'before the add').toEqual([[404, 404, 404], [404, 404, 404], false])
+          await addGroupMember(adminApi, group.id, user.id)
+          expect(await access(), 'right after the add').toEqual([[200, 200, 200], [200, 200, 200], true])
+          expect(await groupsOf(clients[1]!)).toEqual([{ id: group.id, name: group.name }])
+          await removeGroupMember(adminApi, group.id, user.id)
+          expect(await access(), 'right after the removal').toEqual([[404, 404, 404], [404, 404, 404], false])
+          expect(await groupsOf(clients[0]!)).toEqual([])
+          // The upload stays with the group.
+          expect((await adminApi.call('getUpload', { path: { uploadId: upload.id } })).status).toBe(200)
+        } finally {
+          await mcp?.close()
+          for (const client of clients) await client.request.dispose()
+          await deleteGroupAndResources(adminApi, group.id)
+          await deleteUser(adminApi, user.id)
+        }
+      },
+    )
+
+    test('a group is visible to its members only, who see the members’ names but no emails', { tag: ['@AUTHZ-026'] }, async ({ openapi, seed, principals }) => {
+      const { g } = seed
+      const listGroups = openapi.get('listGroups')
+      const getGroupOp = openapi.get('getGroup')
+      const getAccount = openapi.get('getAccount')
+      // M only: A is an admin for a moment in the editor-key case, and admins see emails and the usage.
+      for (const name of ['mSession', 'mKey'] as const) {
+        const context = await principals.get(name)
+        const list = await send(context, listGroups, { query: { limit: 200 } })
+        expect(list.status, describeAnswer(listGroups, list)).toBe(200)
+        const items = (list.json as Page<GroupSummary>).items
+        expect(items.map((item) => item.id)).toEqual([g.id])
+        expect(items[0]).toEqual(expect.objectContaining({ id: g.id, name: g.name, memberCount: 2, deleting: false }))
+        expect(items[0], 'a summary names no members').not.toHaveProperty('members')
+        for (const ref of [g.id, g.name]) {
+          const answer = await send(context, getGroupOp, { path: { group: ref } })
+          expect(answer.status, describeAnswer(getGroupOp, answer)).toBe(200)
+          const group = answer.json as Group
+          expect(group.members.map((member) => member.id).sort()).toEqual([seed.a.id, seed.m.id].sort())
+          expect(
+            group.members.filter((member) => 'email' in member),
+            'members see no emails',
+          ).toEqual([])
+          expect(group, 'members see no usage').not.toHaveProperty('usage')
+        }
+        expect(((await send(context, getAccount, {})).json as Account).groups).toEqual([{ id: g.id, name: g.name }])
+        // Another user's groups are an admin's question.
+        await expectStatus(name, listGroups, await send(context, listGroups, { query: { userId: seed.a.id } }), 403, 'adminRequired')
+      }
+      for (const name of OUTSIDERS) {
+        const context = await principals.get(name)
+        const list = await send(context, listGroups, { query: { limit: 200 } })
+        expect.soft(list.status, `${name}: ${describeAnswer(listGroups, list)}`).toBe(200)
+        expect
+          .soft(
+            (list.json as Page<GroupSummary>).items.map((item) => item.id),
+            `${name}: listGroups`,
+          )
+          .not.toContain(g.id)
+        expect
+          .soft(
+            ((await send(context, getAccount, {})).json as Account).groups.map((group) => group.id),
+            `${name}: getAccount`,
+          )
+          .not.toContain(g.id)
+      }
+    })
+  })
+
+  test('an admin performs every admin-scope operation', { tag: ['@AUTHZ-008'] }, async ({ openapi, seed, principals, adminApi }, testInfo) => {
     const user = await createUser(adminApi, { prefix: 'authz-admin-target' })
     const node = ok(await adminApi.call<NodeWithToken>('createNode', { body: { name: unique('authz-admin-target'), pool: unique('authz') } }), 'createNode')
+    // A throwaway group without resources: the member operations add and remove the throwaway user, deleteGroup ends it.
+    const group = await createGroup(adminApi, { name: unique(`${groupPrefix(testInfo)}-t`) })
     try {
-      const ids = idsOfA(seed, { userId: user.id, nodeId: node.node.id })
+      const ids = idsOfA(seed, { userId: user.id, nodeId: node.node.id, group: group.id })
       const operations = operationsOf(openapi, 'admin').sort((x, y) => (isDestructive(x) ? 1 : 0) - (isDestructive(y) ? 1 : 0))
-      // deleteUser and deleteNode end the targets, so they run last.
-      const last = (op: OpenApiOperation) => (op.operationId === 'deleteUser' || op.operationId === 'deleteNode' ? 1 : 0)
+      // deleteUser, deleteNode and deleteGroup end the targets, so they run last (removeGroupMember before them).
+      const ending = ['deleteUser', 'deleteNode', 'deleteGroup']
+      const last = (op: OpenApiOperation) => (ending.includes(op.operationId) ? 1 : 0)
       for (const op of operations.sort((x, y) => last(x) - last(y))) {
         for (const name of ['adminSession', 'adminKey'] as const) {
           if (name === 'adminKey' && (op.operationId === 'deleteUser' || op.operationId === 'deleteNode')) continue
@@ -778,6 +1767,7 @@ test.describe('authorization matrix', () => {
         }
       }
     } finally {
+      await deleteGroupAndResources(adminApi, group.id)
       await deleteUser(adminApi, user.id)
       await adminApi.deleteNode(node.node.id)
     }
@@ -791,29 +1781,52 @@ test.describe('authorization matrix', () => {
     test(
       'every admin-scope operation answers 401 to anonymous callers and 403 adminRequired to non-admins',
       { tag: ['@AUTHZ-008'] },
-      async ({ openapi, seed, principals, adminApi }) => {
+      async ({ openapi, seed, principals, adminApi }, testInfo) => {
         const operations = operationsOf(openapi, 'admin')
         expect(operations.map((op) => op.operationId)).toEqual(
-          expect.arrayContaining(['listUsers', 'getMetrics', 'createToolsSession', 'listNodes', 'banUser', 'rotateNodeToken']),
+          expect.arrayContaining([
+            'listUsers',
+            'getMetrics',
+            'createToolsSession',
+            'listNodes',
+            'banUser',
+            'rotateNodeToken',
+            'createGroup',
+            'updateGroup',
+            'deleteGroup',
+            'addGroupMember',
+            'removeGroupMember',
+          ]),
         )
-        // Throwaway targets, so a missing check could never touch a real user or node; and nonexistent ids.
+        // Throwaway targets, so a missing check could never touch a real user, node or group; and nonexistent ids.
         const user = await createUser(adminApi, { prefix: 'authz-target' })
         const node = ok(await adminApi.call<NodeWithToken>('createNode', { body: { name: unique('authz-target'), pool: unique('authz') } }), 'createNode')
+        const group = await createGroup(adminApi, { name: unique(`${groupPrefix(testInfo)}-t`), description: 'authz matrix target' })
         try {
-          const targets = [idsOfA(seed, { userId: user.id, nodeId: node.node.id }), idsOfA(seed, { userId: randomUUID(), nodeId: randomUUID() })]
+          const targets = [
+            idsOfA(seed, { userId: user.id, nodeId: node.node.id, group: group.id }),
+            idsOfA(seed, { userId: randomUUID(), nodeId: randomUUID(), group: randomUUID() }),
+          ]
           for (const ids of targets) {
             for (const op of operations)
               await expectStatus('anonymous', op, await send(await principals.get('anonymous'), op, buildRequest(op, ids)), 401, 'unauthorized')
-            for (const name of ['aSession', 'aKey', 'bSession', 'bKey'] as const) {
+            // Members of a group (A and M) carry no admin power either.
+            for (const name of ['aSession', 'aKey', 'bSession', 'bKey', 'mSession', 'mKey'] as const) {
               const context = await principals.get(name)
               for (const op of operations) await expectStatus(name, op, await send(context, op, buildRequest(op, ids)), 403, 'adminRequired')
             }
           }
-          // Unchanged: the throwaway user is not banned and the node's token was not rotated.
+          // Unchanged: the throwaway user is not banned, the node's token was not rotated, and the group has no member
+          // and its description.
           expect(ok(await adminApi.getUser(user.id), 'getUser').banned).toBe(false)
           const listed = ok(await adminApi.listNodes(), 'listNodes').items.find((n) => n.id === node.node.id)
           expect(listed?.state).toBe(node.node.state)
+          const after = ok(await getGroup(adminApi, group.id), 'getGroup')
+          expect([after.deleting, after.memberCount, after.description]).toEqual([false, 0, 'authz matrix target'])
+          const refused = `${seed.groupPrefix}-matrix-group`
+          expect(await findInList<GroupSummary>(adminApi, 'listGroups', { q: refused }, (g) => g.name === refused)).toBeUndefined()
         } finally {
+          await deleteGroupAndResources(adminApi, group.id)
           await deleteUser(adminApi, user.id)
           await adminApi.deleteNode(node.node.id)
         }
@@ -903,14 +1916,16 @@ test.describe('authorization matrix', () => {
           expect.soft(isOk(asAdmin.status), `A’s admin session: ${describeAnswer(op, asAdmin)}`).toBe(true)
         }
 
-        // Plain-user behaviour on owner routes: its own account and tasks, no userId filter, no admin tools.
+        // Plain-user behaviour on owner routes: its own account and the tasks of its spaces (its personal space and G),
+        // no userId filter, no admin tools.
         const account = await send(editorKey, openapi.get('getAccount'), {})
         expect(account.status).toBe(200)
         expect((account.json as { id: string }).id).toBe(seed.a.id)
         const listTasks = openapi.get('listTasks')
         const tasks = await send(editorKey, listTasks, { query: { limit: 200 } })
         expect(tasks.status).toBe(200)
-        expect(new Set((tasks.json as Page<Task>).items.map((t) => t.userId))).toEqual(new Set([seed.a.id]))
+        const spaces = new Set((tasks.json as Page<Task>).items.map((t) => t.groupId ?? `user:${t.ownerId}`))
+        expect([...spaces].sort()).toEqual([seed.g.id, `user:${seed.a.id}`].sort())
         await expectStatus('editor key', listTasks, await send(editorKey, listTasks, { query: { userId: seed.b.id } }), 403, 'adminRequired')
         const info = await send(editorKey, openapi.get('getInstanceInfo'), {})
         expect(info.status).toBe(200)
@@ -1466,6 +2481,60 @@ test.describe('authorization matrix', () => {
         } finally {
           await connection?.close()
           await session.dispose()
+          await copies.cleanup()
+        }
+      },
+    )
+
+    test(
+      'MCP sessions of a non-member and a former member see no group G: list_groups omits it and every tool call with G’s ids is a 404',
+      { tag: ['@AUTHZ-027'] },
+      async ({ openapi, seed }) => {
+        const copies = await createThrowaways(seed, openapi, spaceOfG(seed))
+        const connections: Awaited<ReturnType<typeof connectMcpWithKey>>[] = []
+        const text = (result: CallToolResult) => JSON.stringify([result.structuredContent ?? null, resultText(result)])
+        try {
+          const byName = idsOfG(seed, { task: qualifiedName(seed.g, 'alpha'), script: qualifiedName(seed.g, 'alpha') })
+          for (const [label, key] of [
+            ['B', seed.b.key],
+            ['X', seed.x.key],
+          ] as const) {
+            const client = await connectMcpWithKey(key)
+            connections.push(client)
+            const groups = (await client.callTool({ name: 'list_groups', arguments: {} })) as CallToolResult
+            expect(groups.isError, `${label}: ${resultText(groups)}`).toBeFalsy()
+            expect(text(groups), `${label}: list_groups names G`).not.toContain(seed.g.id)
+            const called: string[] = []
+            for (const tool of (await client.listTools()).tools) {
+              const op = operationOf(openapi, tool.name)
+              if (!referencesOwned(op)) continue
+              called.push(tool.name)
+              // Destructive tools act on the copies in G, the others on G's seeded resources, also by qualified name.
+              const named = !isDestructive(op) && op.parameters.some((p) => p.in === 'path' && (p.name === 'task' || p.name === 'script'))
+              for (const ids of isDestructive(op) ? [copies.ids] : named ? [idsOfG(seed), byName] : [idsOfG(seed)]) {
+                const result = (await client.callTool(
+                  { name: tool.name, arguments: toolArguments(tool, buildRequest(op, ids)) },
+                  { timeout: 60_000 },
+                )) as CallToolResult
+                expect.soft(result.isError, `${label}: ${tool.name}: ${resultText(result)}`).toBe(true)
+                expect.soft(mcpError(result)?.httpStatus, `${label}: ${tool.name}: ${resultText(result)}`).toBe(404)
+              }
+            }
+            expect(called, `${label}: the tools that address G’s resources`).toEqual(
+              expect.arrayContaining(['get_task', 'get_revision', 'get_scan', 'query_analyses', 'start_scan', 'cancel_scan', 'get_script', 'start_script_run']),
+            )
+          }
+          await expectThrowawaysIntact(seed, openapi, copies.ids, spaceOfG(seed))
+          // The control: a member's session lists G and reads G's task by its qualified name.
+          const member = await connectMcpWithKey(seed.m.key)
+          connections.push(member)
+          const groups = (await member.callTool({ name: 'list_groups', arguments: {} })) as CallToolResult
+          expect(text(groups)).toContain(seed.g.id)
+          const task = (await member.callTool({ name: 'get_task', arguments: { task: qualifiedName(seed.g, 'alpha') } })) as CallToolResult
+          expect(task.isError, resultText(task)).toBeFalsy()
+          expect(text(task)).toContain(seed.g.taskId)
+        } finally {
+          for (const connection of connections) await connection.close()
           await copies.cleanup()
         }
       },

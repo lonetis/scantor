@@ -1,5 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
+import type { EditorStatus } from '#shared/types/editor'
+import type { Group } from '#shared/types/groups'
+import type { Task } from '#shared/types/tasks'
 import { ApiClient, ok } from '../helpers/api-client'
 import { withPlatformScans, withPlatformTasks } from '../helpers/api-platform-cleanup'
 import {
@@ -17,13 +20,15 @@ import {
   startEditor,
   stopEditor,
   upgradeRequest,
+  waitForEditor,
+  editorEnv,
 } from '../helpers/api-platform-editor'
 import { createPlatformTenant, deletePlatformTenant, withLazyTenant, withPlatformAdmin, withWorkerTenant } from '../helpers/api-platform-tenant'
 import { stackEnv } from '../helpers/docker'
 import { stackKeys } from '../helpers/keys'
 import { EDITOR_HEALTHCHECK, waitForHealthy } from '../helpers/security'
 import { newApiContext } from '../helpers/users'
-import { expect, test as base } from '../fixtures'
+import { expect, test as base, unique } from '../fixtures'
 
 // Editor isolation (docs/editor.md §8, docs/security.md ED-1…ED-10, docs/testing.md §8.6): the editor origin is a
 // listener of its own that serves only `/_auth` and the proxy to the caller's own code-server, its one-time codes and
@@ -57,6 +62,9 @@ test.use({ storageState: { cookies: [], origins: [] } })
 
 const DASHBOARD_PORT = 3000
 const EDITOR_PORT = 3001
+/** The root-owned tmpfs below which the editor mounts the user's group workspaces (SCANTOR_GROUP_WORKSPACES). */
+const GROUPS_ROOT = '/home/coder/groups'
+const GROUPS_TMPFS = 'rw,nosuid,nodev,noexec,size=1048576,mode=755'
 // code-server redirects `/` to the folder of its command line; the workbench page itself is this path, the
 // location `/_auth` sends the browser to.
 const WORKBENCH = `/?folder=${WORKSPACE_ROOT}`
@@ -112,14 +120,19 @@ test.describe('the editor container', () => {
       expect(host.NanoCpus).toBe(Number(stack.SCANTOR_EDITOR_CPUS) * 1e9)
       expect(host.Binds ?? []).toEqual([])
       expect(Object.keys(host.PortBindings ?? {})).toEqual([])
-      expect(Object.keys(host.Tmpfs ?? {})).toEqual(['/tmp'])
+      // /tmp and the root-owned parent of the group workspaces (EDIT-017), also for a user without groups.
+      expect(Object.keys(host.Tmpfs ?? {}).sort()).toEqual([GROUPS_ROOT, '/tmp'])
+      expect(host.Tmpfs?.[GROUPS_ROOT]).toBe(GROUPS_TMPFS)
+      const tmpfs = (destination: string) =>
+        container!.Mounts.some((mount) => mount.Destination === destination) ? [{ type: 'tmpfs', name: undefined, destination }] : []
       const mounts = container!.Mounts.map((mount) => ({ type: mount.Type, name: mount.Name, destination: mount.Destination }))
       expect(mounts.sort((x, y) => x.destination.localeCompare(y.destination))).toEqual(
         [
           { type: 'volume', name: 'scantor-editor-home', destination: '/home/coder' },
           { type: 'volume', name: 'scantor-workspaces', destination: '/home/coder/workspace' },
           { type: 'volume', name: 'scantor-editor-sockets', destination: '/run/scantor-editor' },
-          ...(container!.Mounts.some((mount) => mount.Destination === '/tmp') ? [{ type: 'tmpfs', name: undefined, destination: '/tmp' }] : []),
+          ...tmpfs('/tmp'),
+          ...tmpfs(GROUPS_ROOT),
         ].sort((x, y) => x.destination.localeCompare(y.destination)),
       )
       for (const mount of host.Mounts ?? []) expect(mount.VolumeOptions?.Subpath, mount.Target).toBe(freshUser.id)
@@ -153,6 +166,79 @@ test.describe('the editor container', () => {
         expect(reachable[target], `${target}: ${errors[target]}`).toBe(false)
       }
       await stopEditor(freshApi)
+    },
+  )
+})
+
+test.describe('group workspaces in the editor', () => {
+  test(
+    'a member’s editor mounts each group workspace below a root-owned tmpfs; joining needs a restart, leaving stops it',
+    { tag: ['@EDIT-017', '@EDIT-018'] },
+    async ({ adminApi, freshApi, freshUser }) => {
+      test.setTimeout(240_000)
+      const createGroup = async (prefix: string) =>
+        ok(await adminApi.call<Group>('createGroup', { body: { name: unique(prefix), memberIds: [freshUser.id] } }), 'createGroup')
+      const getEditor = async () => ok(await freshApi.call<EditorStatus>('getEditor'), 'getEditor')
+      const mounted = await createGroup('ed-mounted')
+      let joined: Group | null = null
+      let task: Task | null = null
+      try {
+        await startEditor(freshApi)
+        const container = (await inspectEditor(freshUser.id))!
+        expect(container.HostConfig.Tmpfs?.[GROUPS_ROOT]).toBe(GROUPS_TMPFS)
+        const groupMounts = (container.HostConfig.Mounts ?? []).filter((mount) => mount.Target.startsWith(`${GROUPS_ROOT}/`))
+        expect(groupMounts).toHaveLength(1)
+        expect(groupMounts[0]).toMatchObject({
+          Type: 'volume',
+          Source: 'scantor-workspaces',
+          Target: `${GROUPS_ROOT}/${mounted.name}`,
+          VolumeOptions: { Subpath: `groups/${mounted.id}` },
+        })
+        expect((await editorEnv(freshUser.id)).SCANTOR_GROUP_WORKSPACES).toBe(GROUPS_ROOT)
+        expect(await getEditor()).toMatchObject({ state: 'running', groups: [{ id: mounted.id, name: mounted.name }], restartRequired: false })
+
+        // The group folder is the member's to write; the tmpfs around it is root's, so nothing else lands there.
+        const inside = await execInEditor(freshUser.id, [
+          'sh',
+          '-c',
+          `ls ${GROUPS_ROOT}; touch ${GROUPS_ROOT}/${mounted.name}/probe.txt && echo wrote; touch ${GROUPS_ROOT}/other 2>&1; ln -s / ${GROUPS_ROOT}/link 2>&1; stat -c 'owner %u mode %a' ${GROUPS_ROOT}`,
+        ])
+        expect(inside.stdout.split('\n')).toContain(mounted.name)
+        expect(inside.stdout).toContain('wrote')
+        expect(inside.stdout).toMatch(/other.*(Permission denied|Read-only)/)
+        expect(inside.stdout).toMatch(/link.*(Permission denied|Read-only)/)
+        expect(inside.stdout).toContain('owner 0 mode 755')
+        // code-server opens a multi-root workspace: the personal workspace and the group.
+        const workspaceFile = await execInEditor(freshUser.id, ['cat', '/home/coder/.local/share/scantor/scantor.code-workspace'])
+        expect(workspaceFile.exitCode, workspaceFile.stderr).toBe(0)
+        expect(workspaceFile.stdout).toContain(WORKSPACE_ROOT)
+        expect(workspaceFile.stdout).toContain(`${GROUPS_ROOT}/${mounted.name}`)
+
+        // Joining another group never restarts the running editor; it reports restartRequired, and opening a folder
+        // of the new group is a 409 until the restart.
+        joined = await createGroup('ed-joined')
+        expect(await getEditor()).toMatchObject({ state: 'running', restartRequired: true })
+        expect((await inspectEditor(freshUser.id))?.Id).toBe(container.Id)
+        task = ok(await freshApi.call<Task>('createTask', { body: { name: unique('ed-task'), language: 'python', group: joined.id } }), 'createTask')
+        const notMounted = await freshApi.call('createEditorSession', { body: { open: task.name, group: joined.name } })
+        expect(notMounted.status, notMounted.raw.toString('utf8')).toBe(409)
+        expect(notMounted.body).toMatchObject({
+          error: { code: 'invalidState', details: { restartRequired: true, group: { id: joined.id, name: joined.name } } },
+        })
+
+        // Leaving a mounted group stops the editor at once (its mounts outlive the membership otherwise).
+        expect((await adminApi.call('removeGroupMember', { path: { group: mounted.id, userId: freshUser.id } })).status).toBe(204)
+        expect((await getEditor()).state).not.toBe('running')
+        await waitForEditor(freshApi, 'stopped')
+        await expect.poll(async () => (await inspectEditor(freshUser.id)) === null, { timeout: 60_000 }).toBe(true)
+      } finally {
+        await stopEditor(freshApi).catch(() => undefined)
+        // The task moves into the user's personal space (purged with the user), so both groups are empty.
+        if (task) ok(await freshApi.call('moveTask', { path: { task: task.id }, body: { group: null } }), 'moveTask')
+        for (const group of [mounted, joined]) {
+          if (group) expect((await adminApi.call('deleteGroup', { path: { group: group.id } })).status).toBe(202)
+        }
+      }
     },
   )
 })

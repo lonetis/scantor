@@ -22,7 +22,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 test.describe('account', () => {
   test('GET /api/account returns the caller with the credential summary', { tag: ['@ACCT-001'] }, async ({ api, apiKeyApi, user }) => {
     const account = ok(await api.getAccount(), 'getAccount')
-    expect(Object.keys(account).sort()).toEqual(['canRunPrivileged', 'createdAt', 'credentials', 'email', 'id', 'maxWorkers', 'name', 'role'])
+    expect(Object.keys(account).sort()).toEqual(['canRunPrivileged', 'createdAt', 'credentials', 'email', 'groups', 'id', 'maxWorkers', 'name', 'role'])
     expect(account).toEqual({
       id: user.id,
       email: user.email,
@@ -31,6 +31,8 @@ test.describe('account', () => {
       canRunPrivileged: false,
       maxWorkers: Number(stackValue('SCANTOR_USER_MAX_WORKERS')),
       credentials: { hasPassword: true, passkeyCount: 0 },
+      // The tenant is a member of no group (api/groups.spec.ts covers memberships).
+      groups: [],
       createdAt: expect.stringMatching(ISO),
     })
     expect(Date.parse(account.createdAt)).toBeLessThanOrEqual(Date.now())

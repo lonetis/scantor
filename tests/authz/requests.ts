@@ -3,12 +3,25 @@ import { GIT_REPOS } from '../helpers/fixtures-server'
 
 // The parameter map and the request factories of the authorization matrix (docs/testing.md §8.5, docs/security.md §7):
 // a value for every path parameter name and, per operationId, a minimal valid request that addresses or references
-// the given resources (A's seeded ids, or throwaway copies for destructive operations). matrix.spec.ts fails for an
-// operation of the OpenAPI document without an entry here, so a new route cannot skip the matrix: add its factory
-// (docs/development.md §9.1, CLAUDE.md "When you change X").
+// the given resources (A's seeded ids, the ids of group G, or throwaway copies for destructive operations).
+// matrix.spec.ts fails for an operation of the OpenAPI document without an entry here, and for an operation that takes
+// a target space (`group` in its body or query) without an `intoGroup` request, so a new route cannot skip the matrix:
+// add its factory (docs/development.md §9.1, CLAUDE.md "When you change X").
 
-/** The resources a request addresses: A's seeded ids by default, throwaway copies for destructive cases. */
+/**
+ * The resources a request addresses: A's seeded ids by default, the ids of group G's space for the group cases, throwaway
+ * copies for destructive cases.
+ */
 export interface Ids {
+  /** `{group}`: a group of the addressed user (G for A's and G's ids), an id or a name */
+  group: string
+  /** the space the ids live in: null for a personal space, else the group id (create bodies name it as their target) */
+  space: string | null
+  /**
+   * The name prefix of the run's groups (`authz-<run>`, helpers/authz-seed.ts groupPrefix): a group that `createGroup`
+   * makes is named with it, so the teardown removes it should a broken admin check let a non-admin create it.
+   */
+  groupPrefix: string
   task: string
   revision: string
   scanId: string
@@ -49,7 +62,7 @@ export interface RequestSpec {
 }
 
 export interface OperationRequests {
-  /** a minimal valid request addressing or referencing `ids` */
+  /** a minimal valid request addressing or referencing `ids`, in the space `ids.space` where the operation takes one */
   valid(ids: Ids): RequestSpec
   /**
    * A side-effect-free variant for principals that may call the operation: it passes the scope checks and then fails
@@ -59,10 +72,20 @@ export interface OperationRequests {
   safe?(ids: Ids): RequestSpec
   /** the body references owned documents (revision, upload, credential): docs/security.md §7 "create references" */
   bodyRefs?: true
+  /**
+   * For every operation that takes a target space (`group` in its body or query: creates, uploads, moves, the editor's
+   * group folder): the request that creates in, moves into or opens the group `ids.group`, addressing `ids` otherwise.
+   * A caller who is not a member of that group gets 404 (docs/security.md §7 "target spaces").
+   */
+  intoGroup?(ids: Ids): RequestSpec
 }
 
-/** Path parameters that name a resource owned by a user (another user's value is 404, never 403). */
+/**
+ * Path parameters that name a resource of a space, a user's or a group's (another space's value is 404, never 403), and
+ * `{group}` (a group the caller is not a member of is 404).
+ */
 export const OWNED_PARAMS = new Set([
+  'group',
   'task',
   'revision',
   'scanId',
@@ -83,6 +106,7 @@ export const OWNED_PARAMS = new Set([
 
 /** A value for every path parameter name of the document. */
 export const PARAMS: Record<string, (ids: Ids) => string> = {
+  group: (ids) => ids.group,
   task: (ids) => ids.task,
   revision: (ids) => ids.revision,
   scanId: (ids) => ids.scanId,
@@ -107,6 +131,8 @@ export const PARAMS: Record<string, (ids: Ids) => string> = {
 }
 
 const SMALL = { workers: 1, processes: 1, resources: { cpus: 0.25, memoryMiB: 256 } }
+/** Settings whose workers can never be placed (no node is in this pool): a scan that wrongly starts never runs. */
+const NOWHERE = { ...SMALL, nodeSelector: { pool: 'authz-matrix-nowhere' } }
 /** `wait` above its maximum: 400 validationFailed after every scope check, without side effects. */
 const BAD_WAIT = { wait: 999 }
 const none = (): RequestSpec => ({})
@@ -119,6 +145,15 @@ const scantorError = { type: 'taskError', message: 'authz matrix', retryable: fa
 const EMPTY_GZIP = Buffer.from('1f8b0800000000000003030000000000000000', 'hex')
 /** Below the 1 s minimum of a script run's timeoutMs: 400 validationFailed before any script, run or scan is loaded. */
 const BAD_RUN_SETTINGS = { timeoutMs: 1 }
+const GZIP = { 'Content-Type': 'application/gzip' }
+/** The body of a move into `group` (a group id or name; null: the caller's personal space). */
+const into = (group: string | null): RequestSpec => ({ body: { group } })
+/**
+ * The side-effect-free move of a resource: a group resource moves into its own group (a no-op, 200), a personal one
+ * gets a body without `group` (400 validationFailed), since `null` names the caller's personal space and would move
+ * another user's resource to the admin.
+ */
+const stay = (ids: Ids): RequestSpec => ({ body: ids.space === null ? {} : { group: ids.space } })
 
 export const REQUESTS: Record<string, OperationRequests> = {
   // ── public, setup, tools ──────────────────────────────────────────────────────────────────────────
@@ -162,21 +197,33 @@ export const REQUESTS: Record<string, OperationRequests> = {
   createCredential: {
     valid: (ids) => ({ body: { kind: 'gitToken', name: 'authz-matrix', host: ids.gitHost, username: 'authz', token: 'authz-token' } }),
     safe: (ids) => ({ body: { kind: 'gitToken', name: '', host: ids.gitHost, username: 'authz', token: 'authz-token' } }),
+    intoGroup: (ids) => ({
+      body: { kind: 'gitToken', name: 'authz-matrix-group', host: ids.gitHost, username: 'authz', token: 'authz-token', group: ids.group },
+    }),
   },
   updateCredential: { valid: () => ({ body: { name: 'authz-renamed' } }) },
   deleteCredential: { valid: none },
+  moveCredential: { valid: () => into(null), safe: stay, intoGroup: (ids) => into(ids.group) },
 
   // ── tasks, files, git ─────────────────────────────────────────────────────────────────────────────
   listTasks: { valid: none },
-  createTask: { valid: () => ({ body: { name: 'authz-matrix-task', language: 'python' } }), safe: () => ({ body: { name: 'new', language: 'python' } }) },
-  uploadTask: {
-    valid: () => ({ body: EMPTY_GZIP, headers: { 'Content-Type': 'application/gzip' }, query: { publish: false } }),
-    safe: () => ({ body: EMPTY_GZIP, headers: { 'Content-Type': 'application/gzip' }, query: BAD_WAIT }),
+  createTask: {
+    valid: () => ({ body: { name: 'authz-matrix-task', language: 'python' } }),
+    safe: () => ({ body: { name: 'new', language: 'python' } }),
+    intoGroup: (ids) => ({ body: { name: 'authz-matrix-group-task', language: 'python', group: ids.group } }),
   },
+  uploadTask: {
+    valid: () => ({ body: EMPTY_GZIP, headers: GZIP, query: { publish: false } }),
+    safe: () => ({ body: EMPTY_GZIP, headers: GZIP, query: BAD_WAIT }),
+    // The group is resolved before the archive is read.
+    intoGroup: (ids) => ({ body: EMPTY_GZIP, headers: GZIP, query: { publish: false, group: ids.group } }),
+  },
+  // The credential must lie in the import's target space (`ids.space`).
   importGitTask: {
-    valid: (ids) => ({ body: { url: GIT_REPOS.private, credentialId: ids.credentialId } }),
-    safe: (ids) => ({ body: { url: 'ext::sh -c touch% /tmp/pwned', credentialId: ids.credentialId } }),
+    valid: (ids) => ({ body: { url: GIT_REPOS.private, credentialId: ids.credentialId, group: ids.space } }),
+    safe: (ids) => ({ body: { url: 'ext::sh -c touch% /tmp/pwned', credentialId: ids.credentialId, group: ids.space } }),
     bodyRefs: true,
+    intoGroup: (ids) => ({ body: { url: GIT_REPOS.private, group: ids.group } }),
   },
   getTask: { valid: none },
   deleteTask: { valid: none },
@@ -187,6 +234,7 @@ export const REQUESTS: Record<string, OperationRequests> = {
   writeTaskFiles: { valid: () => ({ body: { files: { 'authz-notes.txt': 'written by the authorization matrix\n' } } }) },
   deleteTaskFile: { valid: () => ({ query: { path: 'scantor.yaml' } }) },
   pullGitTask: { valid: () => ({ body: {} }) },
+  moveTask: { valid: () => into(null), safe: stay, intoGroup: (ids) => into(ids.group) },
 
   // ── revisions and test runs ───────────────────────────────────────────────────────────────────────
   listRevisions: { valid: none },
@@ -207,10 +255,15 @@ export const REQUESTS: Record<string, OperationRequests> = {
 
   // ── scripts, files and runs ───────────────────────────────────────────────────────────────────────
   listScripts: { valid: none },
-  createScript: { valid: () => ({ body: { name: 'authz-matrix-script' } }), safe: () => ({ body: { name: 'new' } }) },
+  createScript: {
+    valid: () => ({ body: { name: 'authz-matrix-script' } }),
+    safe: () => ({ body: { name: 'new' } }),
+    intoGroup: (ids) => ({ body: { name: 'authz-matrix-group-script', group: ids.group } }),
+  },
   uploadScript: {
-    valid: () => ({ body: EMPTY_GZIP, headers: { 'Content-Type': 'application/gzip' } }),
-    safe: () => ({ body: EMPTY_GZIP, headers: { 'Content-Type': 'application/gzip' }, query: { force: 'maybe' } }),
+    valid: () => ({ body: EMPTY_GZIP, headers: GZIP }),
+    safe: () => ({ body: EMPTY_GZIP, headers: GZIP, query: { force: 'maybe' } }),
+    intoGroup: (ids) => ({ body: EMPTY_GZIP, headers: GZIP, query: { group: ids.group } }),
   },
   getScript: { valid: none },
   deleteScript: { valid: none },
@@ -219,6 +272,7 @@ export const REQUESTS: Record<string, OperationRequests> = {
   readScriptFile: { valid: () => ({ query: { path: 'scantor-script.yaml' } }) },
   writeScriptFiles: { valid: () => ({ body: { files: { 'authz-notes.txt': 'written by the authorization matrix\n' } } }) },
   deleteScriptFile: { valid: () => ({ query: { path: 'scantor-script.yaml' } }) },
+  moveScript: { valid: () => into(null), safe: stay, intoGroup: (ids) => into(ids.group) },
   startScriptRun: {
     valid: (ids) => ({ body: { scans: [ids.scanId], settings: { limit: 1 } } }),
     safe: (ids) => ({ body: { scans: [ids.scanId], settings: BAD_RUN_SETTINGS } }),
@@ -239,9 +293,16 @@ export const REQUESTS: Record<string, OperationRequests> = {
   createUpload: {
     valid: () => ({ body: Buffer.from('authz.example\n'), headers: { 'Content-Type': 'text/plain' }, query: { name: 'authz-matrix.txt', kind: 'list' } }),
     safe: () => ({ body: Buffer.from('authz.example\n'), headers: { 'Content-Type': 'text/plain' }, query: { name: 'authz-matrix.txt', kind: 'bogus' } }),
+    // The group is resolved before the body is read.
+    intoGroup: (ids) => ({
+      body: Buffer.from('authz.example\n'),
+      headers: { 'Content-Type': 'text/plain' },
+      query: { name: 'authz-matrix-group.txt', kind: 'list', group: ids.group },
+    }),
   },
   getUpload: { valid: none },
   deleteUpload: { valid: none },
+  moveUpload: { valid: () => into(null), safe: stay, intoGroup: (ids) => into(ids.group) },
 
   // ── scans, analyses, exports, jobs ────────────────────────────────────────────────────────────────
   listScans: { valid: none },
@@ -249,8 +310,10 @@ export const REQUESTS: Record<string, OperationRequests> = {
     valid: (ids) => ({ body: { revision: ids.revision, scanConfig: { items: ['authz-matrix'] }, settings: SMALL } }),
     safe: (ids) => ({ body: { revision: ids.revision, settings: { ...SMALL, workers: 0 } } }),
     bodyRefs: true,
+    intoGroup: (ids) => ({ body: { revision: ids.revision, scanConfig: { items: ['authz-matrix'] }, settings: NOWHERE, group: ids.group } }),
   },
   getScan: { valid: none },
+  getScanRevision: { valid: none },
   deleteScan: { valid: none },
   pauseScan: { valid: none },
   resumeScan: { valid: none },
@@ -258,6 +321,7 @@ export const REQUESTS: Record<string, OperationRequests> = {
   restartScan: { valid: () => ({ body: { name: 'authz-matrix-restart' } }), safe: () => ({ body: { settings: { workers: 0 } } }) },
   scaleScan: { valid: () => ({ body: { workers: 1 } }) },
   retryFailedAnalyses: { valid: none },
+  moveScan: { valid: () => into(null), safe: stay, intoGroup: (ids) => into(ids.group) },
   listScanConditions: { valid: none },
   listScanEvents: { valid: none },
   listInflightAnalyses: { valid: none },
@@ -279,8 +343,23 @@ export const REQUESTS: Record<string, OperationRequests> = {
 
   // ── editor (always the caller's own) ──────────────────────────────────────────────────────────────
   getEditor: { valid: none },
-  createEditorSession: { valid: () => ({ body: {} }), safe: () => ({ body: { open: 'new' } }) },
+  // A group folder resolves by membership only, also for admins, before the editor starts.
+  createEditorSession: {
+    valid: () => ({ body: {} }),
+    safe: () => ({ body: { open: 'new' } }),
+    intoGroup: (ids) => ({ body: { open: 'alpha', group: ids.group } }),
+  },
   stopEditor: { valid: none },
+
+  // ── groups (members read, admins manage) ──────────────────────────────────────────────────────────
+  listGroups: { valid: none },
+  getGroup: { valid: none },
+  createGroup: { valid: (ids) => ({ body: { name: `${ids.groupPrefix}-matrix-group` } }), safe: () => ({ body: { name: 'Not A Slug' } }) },
+  updateGroup: { valid: () => ({ body: { description: 'authz matrix' } }), safe: () => ({ body: {} }) },
+  // The admin's targets are a throwaway group and user; `{group}` of A's ids is G, which a non-admin never reaches.
+  deleteGroup: { valid: none },
+  addGroupMember: { valid: none },
+  removeGroupMember: { valid: none },
 
   // ── users and nodes (admin) ───────────────────────────────────────────────────────────────────────
   listUsers: { valid: none },

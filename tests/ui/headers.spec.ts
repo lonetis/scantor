@@ -1,10 +1,12 @@
 import type { APIRequestContext, Page } from '@playwright/test'
 import {
   builtinNode,
+  createUiGroup,
   createUiTenant,
   createWorld,
   CRAWL_CONCURRENCY,
   CRAWL_TIMEOUT_MS,
+  deleteUiGroup,
   mapConcurrently,
   routeThroughPlaywright,
   stopTenantEditor,
@@ -12,6 +14,7 @@ import {
   uiPages,
   Viewers,
   visit,
+  type UiGroup,
   type UiPage,
   type UiTenant,
   type UiWorld,
@@ -40,6 +43,8 @@ interface Traffic {
 interface HeadersWorker {
   uiTenant: UiTenant
   world: UiWorld
+  /** the group of the admin group pages */
+  uiGroup: UiGroup
   traffic: Traffic[]
 }
 
@@ -77,12 +82,23 @@ const test = base.extend<object, HeadersWorker>({
     // The world's script run builds its image after the files scan has completed.
     { scope: 'worker', timeout: 240_000 },
   ],
+  uiGroup: [
+    async ({ adminApi }, use) => {
+      const uiGroup = await createUiGroup(adminApi, 'headers')
+      try {
+        await use(uiGroup)
+      } finally {
+        await deleteUiGroup(adminApi, uiGroup)
+      }
+    },
+    { scope: 'worker', timeout: 60_000 },
+  ],
   traffic: [
-    async ({ browser, adminApi, openapi, uiTenant, world }, use) => {
+    async ({ browser, adminApi, openapi, uiTenant, world, uiGroup }, use) => {
       const node = await builtinNode(adminApi)
       const viewers = new Viewers(browser, uiTenant)
       try {
-        const pages = uiPages(world, uiTenant, node)
+        const pages = uiPages(world, uiTenant, node, uiGroup)
         const traffic = await mapConcurrently(pages, CRAWL_CONCURRENCY, async (spec) => record(await (await viewers.context(spec.viewer)).newPage(), spec))
         await stopTenantEditor(uiTenant, openapi)
         await use(traffic)

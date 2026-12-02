@@ -64,7 +64,7 @@ async function getUser(adminApi: ApiClient, userId: string): Promise<User> {
 
 test.describe('users table', () => {
   test(
-    'searches by name or email and shows role, status, privileged flag, worker limit, usage and creation',
+    'searches by name or email and shows role, status, privileged flag, worker limit, personal usage and creation',
     { tag: ['@UI-ADMIN-007'] },
     async ({ page, adminApi }) => {
       const prefix = unique('tbl')
@@ -77,7 +77,7 @@ test.describe('users table', () => {
         ok(await adminApi.call('banUser', { path: { userId: b.id }, body: { reason, cancelScans: false } }), 'banUser')
 
         await openPage(page, '/admin/users')
-        for (const header of ['Name', 'Email', 'Role', 'Status', 'Privileged', 'Worker limit', 'Usage', 'Created']) {
+        for (const header of ['Name', 'Email', 'Role', 'Status', 'Privileged', 'Worker limit', 'Personal usage', 'Created']) {
           await expect(page.getByLabel('Users', { exact: true }).getByRole('columnheader', { name: header, exact: true })).toBeVisible()
         }
         await search(page, prefix)
@@ -91,7 +91,7 @@ test.describe('users table', () => {
         await expect(await cell(page, rowA, 'Privileged')).toHaveText('privileged')
         await expect(await cell(page, rowA, 'Worker limit')).toHaveText('unlimited')
         const usage = (await getUser(adminApi, a.id)).usage
-        await expect(await cell(page, rowA, 'Usage')).toHaveText(`${usage.activeWorkers} workers · ${usage.tasks} tasks · ${usage.scans} scans`)
+        await expect(await cell(page, rowA, 'Personal usage')).toHaveText(`${usage.activeWorkers} workers · ${usage.tasks} tasks · ${usage.scans} scans`)
         await expect((await cell(page, rowA, 'Created')).locator('time')).toHaveText(/just now|\d+ min ago/)
 
         const rowB = userRow(page, b.id)
@@ -380,6 +380,11 @@ test.describe('banning and deleting users', () => {
           (route) => fulfillJson(route, {
             id: jobId,
             kind: 'userPurge',
+            userId: null,
+            // in the deleted user's personal space, like deleteUser's own job
+            groupId: null,
+            group: null,
+            ownerId: userId,
             subject: { kind: 'user', id: userId },
             state: ending,
             progress: { done: 0, total: null },

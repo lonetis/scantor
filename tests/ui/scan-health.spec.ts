@@ -317,7 +317,7 @@ test.describe('crash loops of a user with a worker limit', () => {
       expect(await log.textContent()).not.toContain('\u001b')
 
       const pendingItem = conditionItem(page, 'workersPending')
-      await expect(pendingItem.getByRole('table', { name: 'Pending reasons' })).toContainText('Your worker limit is reached')
+      await expect(pendingItem.getByRole('table', { name: 'Pending reasons' })).toContainText('The worker limit of the personal space is reached')
       expect(Object.keys(pending.details!.reasons as Record<string, number>)).toContain('userMaxWorkers')
 
       // Another user's scan (the tenant's), and an unknown scan, show "Scan not found" and nothing about the scan.
@@ -326,7 +326,9 @@ test.describe('crash loops of a user with a worker limit', () => {
       for (const scanId of [foreign.id, '00000000-0000-4000-8000-000000000000']) {
         await gotoApp(page, `/scans/${scanId}`)
         await expect(page.getByText('Scan not found', { exact: true })).toBeVisible()
-        await expect(page.getByText('It does not exist or belongs to someone else.')).toBeVisible()
+        await expect(
+          page.getByText('It does not exist, or it is in a space you cannot access: a personal space of another user, or a group you are not a member of.'),
+        ).toBeVisible()
         await expect(page.getByRole('toolbar', { name: 'Scan controls' })).toHaveCount(0)
         await expect(page.locator('body')).not.toContainText(foreign.name!)
         await expect(page.locator('body')).not.toContainText(throws.revision.ref)

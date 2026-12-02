@@ -392,13 +392,14 @@ export async function setBannedFlag(userId: string, banned: boolean): Promise<vo
 }
 
 /**
- * Inserts a queued `userPurge` job for a user (the shape `createJob` writes) whose `notBefore` lies an hour ahead, so
- * no runner claims it until {@link releaseJob}. While it exists the user counts as "being deleted", and `deleteUser`
- * returns this job instead of creating another one (one active job per kind and subject).
+ * Inserts a queued `userPurge` job for a user in the shape `deleteUser` writes: created by the admin `adminId`, in the
+ * purged user's personal space (`spaceId` the user, `groupId` null). Its `notBefore` lies an hour ahead, so no runner
+ * claims it until {@link releaseJob}. While it exists the user counts as "being deleted", and `deleteUser` returns this
+ * job instead of creating another one (one active job per kind and subject).
  */
-export async function insertDelayedUserPurge(userId: string): Promise<string> {
+export async function insertDelayedUserPurge(userId: string, adminId: string): Promise<string> {
   const id = randomUUID()
-  const job = `{_id: ${js(id)}, kind: 'userPurge', userId: ${js(userId)}, subject: {kind: 'user', id: ${js(userId)}}, state: 'queued', active: true,
+  const job = `{_id: ${js(id)}, kind: 'userPurge', userId: ${js(adminId)}, spaceId: ${js(userId)}, groupId: null, subject: {kind: 'user', id: ${js(userId)}}, state: 'queued', active: true,
     params: {}, cursor: {}, progress: {done: 0, total: null}, attempts: 0, maxAttempts: 5, lease: null,
     notBefore: new Date(Date.now() + 3600000), error: null, createdAt: new Date(), startedAt: null, finishedAt: null, updatedAt: new Date()}`
   expect(await mongoRoot(`print(db.jobs.insertOne(${job}).acknowledged)`), `userPurge job for ${userId}`).toBe('true')

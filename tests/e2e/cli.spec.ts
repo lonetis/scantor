@@ -8,8 +8,11 @@ import { gunzipSync } from 'node:zlib'
 import tar from 'tar-stream'
 import { parse as parseYaml } from 'yaml'
 import type { Bundle } from '#shared/types/bundles'
-import type { Scan } from '#shared/types/scans'
+import type { Page as ListPage } from '#shared/types/common'
+import type { Group } from '#shared/types/groups'
+import type { Scan, ScanSummary } from '#shared/types/scans'
 import type { Script, ScriptRun } from '#shared/types/scripts'
+import type { Task } from '#shared/types/tasks'
 import { ok } from '../helpers/api-client'
 import { FIXTURE_DATA_SOURCES, scantor } from '../helpers/cli'
 import { CONTAINERS, docker } from '../helpers/docker'
@@ -41,7 +44,7 @@ import { expect, test as base, unique, type ScansFixture } from '../fixtures'
 
 // The scantor CLI end to end (docs/guide/cli.md, docs/tasks.md §9, §11–§12, docs/runtime.md §15): the task pipeline
 // commands, templates estimate, the node daemon's start-up checks, the local development loop and every command group
-// against the test stack. Local commands run the runner's own binary against the inner dockerd; platform commands
+// against the test stack, groups and qualified names through the shim and Traefik included. Local commands run the runner's own binary against the inner dockerd; platform commands
 // use the worker tenant's API key. Every folder, image, task and scan a test creates is removed again.
 
 // Sessions that survive concurrent runs on one stack, and examples published once per worker.
@@ -2351,6 +2354,183 @@ test.describe('script commands', () => {
         const response = await api.call('deleteScript', { path: { script: name } })
         expect([202, 404], `deleteScript ${name} answered ${response.status}`).toContain(response.status)
         await removeTree(root)
+      }
+    },
+  )
+})
+
+test.describe('group commands', () => {
+  test(
+    'admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik',
+    { tag: ['@CLI-018', '@CLI-019', '@CLI-020', '@CLI-021', '@CLI-022'] },
+    async ({ user, otherUser, freshUser, api, adminApi, openapi, tasks, scans }) => {
+      test.setTimeout(600_000)
+      const admin = await createAdminWithKey(adminApi, openapi, 'cli-groups')
+      const groupName = unique('cli-grp')
+      const taskName = unique('cli-grp-echo')
+      const qualified = `${groupName}/${taskName}`
+      const dir = await exampleVariant(ECHO, taskName)
+      // Every command runs the scantor:dev image through the shim pattern against the public URL, so each qualified
+      // name crosses Traefik as one %2F-encoded path segment.
+      const cli = (token: string, args: string[], cwd?: string) => scantor(args, { token, image: true, cwd })
+      let group: Group | undefined
+      try {
+        // An admin creates the group with two members, one given by email and one by id.
+        const created = await cli(admin.apiKey, [
+          'groups',
+          'create',
+          groupName,
+          '--description',
+          'made by the CLI',
+          '--member',
+          user.email,
+          '--member',
+          otherUser.id,
+          '-o',
+          'json',
+        ])
+        expect(created.exitCode, describeRun(created)).toBe(0)
+        group = created.json as Group
+        expect(group).toMatchObject({ name: groupName, description: 'made by the CLI', memberCount: 2, canRunPrivileged: false })
+        expect(group.members.map((member) => member.id).sort()).toEqual([user.id, otherUser.id].sort())
+        const updated = await cli(admin.apiKey, ['groups', 'update', groupName, '--max-workers', '4', '-o', 'json'])
+        expect(updated.exitCode, describeRun(updated)).toBe(0)
+        expect(updated.json).toMatchObject({ id: group.id, maxWorkers: 4 })
+
+        // Members list and read their groups (member emails and usage are for admins only); whoami names them.
+        const listed = await cli(user.apiKey, ['groups', 'list', '-o', 'json'])
+        expect(listed.exitCode, describeRun(listed)).toBe(0)
+        expect((listed.json as { items: { id: string; name: string }[] }).items).toContainEqual(expect.objectContaining({ id: group.id, name: groupName }))
+        const read = await cli(otherUser.apiKey, ['groups', 'get', groupName, '-o', 'json'])
+        expect(read.exitCode, describeRun(read)).toBe(0)
+        expect(read.json).toMatchObject({ id: group.id, memberCount: 2, maxWorkers: 4 })
+        expect((read.json as Group).usage).toBeUndefined()
+        expect((read.json as Group).members.every((member) => member.email === undefined)).toBe(true)
+        const whoami = await cli(user.apiKey, ['whoami', '-o', 'json'])
+        expect((whoami.json as { groups: { id: string; name: string }[] }).groups).toContainEqual({ id: group.id, name: groupName })
+
+        // A member pushes into the group: the task, its revision and the build live in the group space.
+        const pushed = await cli(user.apiKey, ['push', '.', '--group', groupName, '-m', 'pushed into a group', '--wait', '-o', 'json'], dir)
+        expect(pushed.exitCode, describeRun(pushed)).toBe(0)
+        expect(pushed.json).toMatchObject({
+          task: { name: taskName, groupId: group.id, group: { id: group.id, name: groupName }, ownerId: null, userId: user.id },
+          revision: { ref: `${qualified}@1`, state: 'ready', message: 'pushed into a group' },
+          created: true,
+        })
+
+        // The other member reads the revision and scans the group's task by its qualified name; the scan lands in the
+        // group space, the space of the revision's task.
+        const revision = await cli(otherUser.apiKey, ['revisions', 'get', `${qualified}@1`, '-o', 'json'])
+        expect(revision.exitCode, describeRun(revision)).toBe(0)
+        expect(revision.json).toMatchObject({ ref: `${qualified}@1`, number: 1, state: 'ready', groupId: group.id })
+        const started = await cli(otherUser.apiKey, [
+          'scans',
+          'start',
+          `${qualified}@latest`,
+          '--settings',
+          SMALL_RESOURCES,
+          '--workers',
+          '1',
+          '--wait',
+          '-o',
+          'json',
+        ])
+        const scan = started.json as Scan | undefined
+        if (scan?.id) scans.track(scan.id)
+        expect(started.exitCode, describeRun(started)).toBe(0)
+        expect(scan).toMatchObject({ state: 'completed', groupId: group.id, group: { id: group.id, name: groupName }, ownerId: null, userId: otherUser.id })
+        expect(scan!.revision.ref).toBe(`${qualified}@1`)
+        // --personal starts a scan of the same revision in the caller's personal space (it waits for a node no one has).
+        const personal = await cli(user.apiKey, [
+          'scans',
+          'start',
+          `${qualified}@latest`,
+          '--personal',
+          '--settings',
+          JSON.stringify({ resources: { cpus: 0.25, memoryMiB: 256 }, nodeSelector: { pool: 'shared', labels: { zone: 'scantor-test-nowhere' } } }),
+          '-o',
+          'json',
+        ])
+        const personalScan = personal.json as Scan | undefined
+        if (personalScan?.id) scans.track(personalScan.id)
+        expect(personal.exitCode, describeRun(personal)).toBe(0)
+        expect(personalScan).toMatchObject({ groupId: null, group: null, ownerId: user.id })
+
+        // A non-member gets notFound (exit 2) for the group, its revisions and its scans, as for unknown names.
+        for (const args of [
+          ['groups', 'get', groupName],
+          ['revisions', 'get', `${qualified}@1`],
+          ['scans', 'get', scan!.id],
+        ]) {
+          const outsider = await cli(freshUser.apiKey, [...args, '-o', 'json'])
+          expect(outsider.exitCode, describeRun(outsider)).toBe(2)
+          expect(errorJson(outsider)).toMatchObject({ error: { code: 'notFound', exitCode: 2 } })
+        }
+
+        // The group cannot be deleted while it holds the task and the scan; the error names what it holds.
+        const inUse = await cli(admin.apiKey, ['groups', 'delete', groupName, '-o', 'json'])
+        expect(inUse.exitCode, describeRun(inUse)).toBe(2)
+        expect(errorJson(inUse)).toMatchObject({ error: { code: 'groupInUse', details: { tasks: 1, scripts: 0, scans: 1, uploads: 0, credentials: 0 } } })
+        expect(errorJson(inUse)!.error.message).toContain('it still holds 1 task, 0 scripts, 1 scan, 0 uploads, 0 credentials; move or delete them first')
+
+        // Membership is read with every request: a removed member gets notFound at once, an added one gets access at once.
+        const removed = await cli(admin.apiKey, ['groups', 'members', 'remove', groupName, otherUser.email, '-o', 'json'])
+        expect(removed.exitCode, describeRun(removed)).toBe(0)
+        expect(removed.json).toEqual({ group: groupName, removed: [otherUser.id] })
+        for (const args of [
+          ['revisions', 'get', `${qualified}@1`],
+          ['scans', 'get', scan!.id],
+        ]) {
+          const former = await cli(otherUser.apiKey, [...args, '-o', 'json'])
+          expect(former.exitCode, describeRun(former)).toBe(2)
+          expect(errorJson(former)).toMatchObject({ error: { code: 'notFound', exitCode: 2 } })
+        }
+        const added = await cli(admin.apiKey, ['groups', 'members', 'add', groupName, freshUser.email, '-o', 'json'])
+        expect(added.exitCode, describeRun(added)).toBe(0)
+        expect(added.json).toMatchObject({ id: group.id, memberCount: 2 })
+        const joined = await cli(freshUser.apiKey, ['revisions', 'get', `${qualified}@1`, '-o', 'json'])
+        expect(joined.exitCode, describeRun(joined)).toBe(0)
+
+        // Moving out: the scan and the task go into the mover's personal space, where the bare name addresses the task.
+        const scanMoved = await cli(user.apiKey, ['scans', 'move', scan!.id, '--personal', '-o', 'json'])
+        expect(scanMoved.exitCode, describeRun(scanMoved)).toBe(0)
+        expect(scanMoved.json).toMatchObject({ id: scan!.id, groupId: null, ownerId: user.id, userId: otherUser.id })
+        const both = await cli(user.apiKey, ['tasks', 'move', qualified, '--group', groupName, '--personal'])
+        expect(both.exitCode, describeRun(both)).toBe(2)
+        const taskMoved = await cli(user.apiKey, ['tasks', 'move', qualified, '--personal', '-o', 'json'])
+        expect(taskMoved.exitCode, describeRun(taskMoved)).toBe(0)
+        tasks.track(taskName)
+        expect(taskMoved.json).toMatchObject({ name: taskName, groupId: null, group: null, ownerId: user.id, userId: user.id })
+        const bare = await cli(user.apiKey, ['revisions', 'get', `${taskName}@1`, '-o', 'json'])
+        expect(bare.exitCode, describeRun(bare)).toBe(0)
+        expect(bare.json).toMatchObject({ ref: `${taskName}@1`, groupId: null })
+        const stale = await cli(user.apiKey, ['revisions', 'get', `${qualified}@1`, '-o', 'json'])
+        expect(stale.exitCode, describeRun(stale)).toBe(2)
+
+        // Empty, the group is deleted; afterwards it is unknown even to its former members.
+        const deleted = await cli(admin.apiKey, ['groups', 'delete', groupName, '--wait', '-o', 'json'])
+        expect(deleted.exitCode, describeRun(deleted)).toBe(0)
+        expect(deleted.json).toMatchObject({ kind: 'groupDelete', state: 'succeeded' })
+        const after = await cli(user.apiKey, ['groups', 'get', groupName, '-o', 'json'])
+        expect(after.exitCode, describeRun(after)).toBe(2)
+        group = undefined
+      } finally {
+        // What a failed test left in the group moves into the tenant's personal space (purged with the tenant), so the
+        // group can go.
+        if (group) {
+          const query = { group: group.id, limit: 200 }
+          for (const left of ok(await adminApi.call<ListPage<ScanSummary>>('listScans', { query }), 'listScans').items) {
+            if (left.state !== 'deleting' && left.state !== 'deleted') await api.call('moveScan', { path: { scanId: left.id }, body: { group: null } })
+          }
+          for (const left of ok(await adminApi.call<ListPage<Task>>('listTasks', { query }), 'listTasks').items) {
+            const moved = await api.call('moveTask', { path: { task: left.id }, body: { group: null } })
+            if (moved.status === 200) tasks.track(left.id)
+          }
+          const response = await adminApi.call('deleteGroup', { path: { group: group.id } })
+          expect([202, 404], `deleteGroup ${group.name} answered ${response.status}: ${JSON.stringify(response.body)}`).toContain(response.status)
+        }
+        await deleteUser(adminApi, admin.id)
+        await removeTree(dir)
       }
     },
   )

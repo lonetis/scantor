@@ -54,8 +54,11 @@ const SCAN_SUMMARY_KEYS = [
   'completedAt',
   'conditionsCount',
   'createdAt',
+  'group',
+  'groupId',
   'id',
   'name',
+  'ownerId',
   'progress',
   'revision',
   'settings',
@@ -383,6 +386,10 @@ test.describe('reads', () => {
     const summary = page.items.find((item) => item.id === cancelled.id) as ScanSummary
     expect(summary).toMatchObject({
       userId: cancelled.userId,
+      // A scan of a personal task lands in the starter's personal space.
+      groupId: null,
+      group: null,
+      ownerId: cancelled.userId,
       name: 'cancelled',
       task: { id: sleep.task.id, name: sleep.task.name },
       revision: { id: sleep.revision.id, number: sleep.revision.number, ref: sleep.revision.ref },

@@ -165,8 +165,8 @@ export class ApiClient {
     return this.call<Page<Task>>('listTasks', { query })
   }
 
-  /** Uploads a tar.gz of a task folder (helpers/tasks.ts packs one). */
-  uploadTask(archive: Buffer, query: { publish?: boolean; force?: boolean; message?: string; wait?: number } = {}) {
+  /** Uploads a tar.gz of a task folder (helpers/tasks.ts packs one); `group` uploads into that group's space. */
+  uploadTask(archive: Buffer, query: { publish?: boolean; force?: boolean; message?: string; wait?: number; group?: string } = {}) {
     return this.call<UploadTaskResult>('uploadTask', { body: archive, headers: { 'Content-Type': 'application/gzip' }, query })
   }
 

@@ -306,8 +306,8 @@ script = Script(run=run, config=Config, result=Result)
 // ── scripts and runs ────────────────────────────────────────────────────────────────────────────────
 
 /** Creates a script (the scaffold) and overwrites it with `files`. */
-export async function createScriptWithFiles(api: ApiClient, name: string, files: Record<string, string>): Promise<Script> {
-  const created = ok(await api.call<Script>('createScript', { body: { name } }), 'createScript')
+export async function createScriptWithFiles(api: ApiClient, name: string, files: Record<string, string>, group?: string): Promise<Script> {
+  const created = ok(await api.call<Script>('createScript', { body: group === undefined ? { name } : { name, group } }), 'createScript')
   ok(await api.call('writeScriptFiles', { path: { script: created.id }, body: { files } }), 'writeScriptFiles')
   return ok(await api.call<Script>('getScript', { path: { script: created.id } }), 'getScript')
 }
