@@ -1,6 +1,6 @@
 // In-process concurrency primitives of the api component: a FIFO counting semaphore (helper slots, build slots), the
-// same per key (the per-user helper slots) and a per-key read/write lock (the per-user workspace lock of
-// docs/editor.md §9.8). All are fair: waiters are served in arrival order, and a waiting writer blocks later readers
+// same per key (the per-user helper slots, keyed by the acting user) and a per-key read/write lock (the workspace lock
+// of docs/editor.md §9.8, keyed by space: `user:<id>` or `group:<id>`). All are fair: waiters are served in arrival order, and a waiting writer blocks later readers
 // so it cannot starve.
 
 export type Release = () => void
@@ -110,7 +110,7 @@ export class Semaphore {
   }
 }
 
-/** A semaphore of `capacity` slots per key (a user id). Entries are dropped when idle. */
+/** A semaphore of `capacity` slots per key (an acting user). Entries are dropped when idle. */
 export class KeyedSemaphore {
   private readonly semaphores = new Map<string, Semaphore>()
 
@@ -165,7 +165,7 @@ interface LockState {
   queue: { mode: LockMode; grant: () => void }[]
 }
 
-/** A read/write lock per key (a user id). Entries are dropped when idle. */
+/** A read/write lock per key (a workspace space). Entries are dropped when idle. */
 export class KeyedRwLock {
   private readonly locks = new Map<string, LockState>()
 

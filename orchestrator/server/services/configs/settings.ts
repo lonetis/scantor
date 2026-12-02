@@ -8,7 +8,7 @@ import type { Config } from '../../utils/config'
 // Effective scan settings (docs/data-model.md §4.5.1): the request's partial settings merged over the revision's
 // settingsDefaults (the manifest defaults normalised by check-static), with `privileged` always copied from the
 // revision and `nodeSelector.pool` defaulting to `shared`. The merged settings are checked against the static bounds
-// and the instance limits (docs/api.md §5.1 step 7: 400 validationFailed with `settings.<field>` paths).
+// and the instance limits (docs/api.md §5.1 step 8: 400 validationFailed with `settings.<field>` paths).
 
 export const DEFAULT_POOL = 'shared'
 

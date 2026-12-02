@@ -27,6 +27,9 @@ const { createBundle, loadBundle, reuseVerdict, STALE_BUNDLE_GRACE_MS } = await 
 const { scantorVersion } = await import('../../../server/utils/version')
 
 const USER_ID = '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
+/** the requesting user: a bundle's and its job's creator */
+const ACTOR_ID = '5a1c2d3e-4f50-4617-8a9b-0c1d2e3f4a5b'
+const GROUP_ID = '9d8c7b6a-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const TASK_ID = '7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c'
 const REVISION_ID = 'c2a9e4b1-7d3f-4e5a-9b8c-1d2e3f4a5b6c'
 const config = { bundleRetentionDays: 7 }
@@ -71,16 +74,18 @@ async function expectApiError(promise: Promise<unknown>, code: string, details?:
 beforeEach(async () => {
   for (const collection of Object.values(store)) collection.docs.length = 0
   deleted.length = 0
-  await store.tasks.insertOne({ _id: TASK_ID, userId: USER_ID, name: 'echo', deletingAt: null } as unknown as TaskDoc)
+  await store.tasks.insertOne({ _id: TASK_ID, userId: USER_ID, spaceId: USER_ID, groupId: null, name: 'echo', deletingAt: null } as unknown as TaskDoc)
 })
 
 describe('createBundle', () => {
   it('inserts a queued bundle with its names, key, expiry and bundle job', async () => {
     const before = Date.now()
-    const { bundle, created } = await createBundle(revision(), {}, config)
+    const { bundle, created } = await createBundle(revision(), ACTOR_ID, {}, config)
     expect(created).toBe(true)
     expect(bundle).toMatchObject({
-      userId: USER_ID,
+      userId: ACTOR_ID,
+      spaceId: USER_ID,
+      groupId: null,
       taskId: TASK_ID,
       taskName: 'echo',
       revisionId: REVISION_ID,
@@ -102,7 +107,9 @@ describe('createBundle', () => {
     expect(store.jobs.docs).toHaveLength(1)
     expect(store.jobs.docs[0]).toMatchObject({
       kind: 'bundle',
-      userId: USER_ID,
+      userId: ACTOR_ID,
+      spaceId: USER_ID,
+      groupId: null,
       subject: { kind: 'bundle', id: bundle._id },
       params: { bundleId: bundle._id },
       state: 'queued',
@@ -111,25 +118,49 @@ describe('createBundle', () => {
     expect(bundle.jobId).toBe(store.jobs.docs[0]!._id)
   })
 
+  it('puts the bundle and its job into the space of the task, created by the requester', async () => {
+    await store.tasks.updateOne({ _id: TASK_ID }, { $set: { spaceId: GROUP_ID, groupId: GROUP_ID } })
+    // The revision still carries the old space (a move of its task is cascading): the task decides.
+    const { bundle } = await createBundle(revision(), ACTOR_ID, {}, config)
+    expect(bundle).toMatchObject({ userId: ACTOR_ID, spaceId: GROUP_ID, groupId: GROUP_ID })
+    expect(store.jobs.docs[0]).toMatchObject({ userId: ACTOR_ID, spaceId: GROUP_ID, groupId: GROUP_ID })
+  })
+
+  it('follows a move of the task that happened while the bundle was inserted', async () => {
+    const insertOne = store.bundles.insertOne.bind(store.bundles)
+    vi.spyOn(store.bundles, 'insertOne').mockImplementationOnce(async (doc) => {
+      const result = await insertOne(doc)
+      await store.tasks.updateOne({ _id: TASK_ID }, { $set: { spaceId: GROUP_ID, groupId: GROUP_ID } })
+      return result
+    })
+    const { bundle } = await createBundle(revision(), ACTOR_ID, {}, config)
+    expect(bundle).toMatchObject({ spaceId: GROUP_ID, groupId: GROUP_ID })
+    expect(only()).toMatchObject({ spaceId: GROUP_ID, groupId: GROUP_ID })
+    expect(store.jobs.docs[0]).toMatchObject({ spaceId: GROUP_ID, groupId: GROUP_ID })
+  })
+
   it('refuses unready and privileged revisions and tasks being deleted', async () => {
-    await expectApiError(createBundle(revision({ state: 'building', image: null }), {}, config), 'revisionNotReady', { state: 'building', allowed: ['ready'] })
-    await expectApiError(createBundle(revision({ state: 'failed', image: null }), {}, config), 'revisionNotReady', { state: 'failed' })
-    await expectApiError(createBundle(revision({ privileged: true }), {}, config), 'bundleUnsupported', { reason: 'privileged' })
+    await expectApiError(createBundle(revision({ state: 'building', image: null }), ACTOR_ID, {}, config), 'revisionNotReady', {
+      state: 'building',
+      allowed: ['ready'],
+    })
+    await expectApiError(createBundle(revision({ state: 'failed', image: null }), ACTOR_ID, {}, config), 'revisionNotReady', { state: 'failed' })
+    await expectApiError(createBundle(revision({ privileged: true }), ACTOR_ID, {}, config), 'bundleUnsupported', { reason: 'privileged' })
     await store.tasks.updateOne({ _id: TASK_ID }, { $set: { deletingAt: new Date() } })
-    await expectApiError(createBundle(revision(), {}, config), 'notFound')
+    await expectApiError(createBundle(revision(), ACTOR_ID, {}, config), 'notFound')
     expect(store.bundles.docs).toHaveLength(0)
     expect(store.jobs.docs).toHaveLength(0)
   })
 
   it('returns an active bundle and a current ready one (200), also to concurrent requests', async () => {
-    const first = await createBundle(revision(), {}, config)
-    const again = await createBundle(revision(), { rebuild: true }, config)
+    const first = await createBundle(revision(), ACTOR_ID, {}, config)
+    const again = await createBundle(revision(), ACTOR_ID, { rebuild: true }, config)
     expect(again).toMatchObject({ created: false, bundle: { _id: first.bundle._id } })
     await store.bundles.updateOne({ _id: first.bundle._id }, { $set: { state: 'running' } })
-    expect((await createBundle(revision(), {}, config)).created).toBe(false)
+    expect((await createBundle(revision(), ACTOR_ID, {}, config)).created).toBe(false)
 
     await settle({ state: 'ready', scantorVersion, bytes: 10, sha256: 'a'.repeat(64), finishedAt: new Date() })
-    expect(await createBundle(revision(), {}, config)).toMatchObject({ created: false, bundle: { _id: first.bundle._id, state: 'ready' } })
+    expect(await createBundle(revision(), ACTOR_ID, {}, config)).toMatchObject({ created: false, bundle: { _id: first.bundle._id, state: 'ready' } })
     expect(store.jobs.docs).toHaveLength(1)
     expect(deleted).toEqual([])
   })
@@ -140,9 +171,9 @@ describe('createBundle', () => {
     ['an expired bundle', { state: 'ready', scantorVersion, expiresAt: new Date(Date.now() - 1000) }, false],
     ['a bundle of another runtime version', { state: 'ready', scantorVersion: '0.0.1' }, false],
   ] as const)('replaces %s (201) and deletes the old archive and document', async (_label, fields, rebuild) => {
-    const first = await createBundle(revision(), {}, config)
+    const first = await createBundle(revision(), ACTOR_ID, {}, config)
     await settle(fields as Partial<BundleDoc>)
-    const second = await createBundle(revision(), { rebuild }, config)
+    const second = await createBundle(revision(), ACTOR_ID, { rebuild }, config)
     expect(second.created).toBe(true)
     expect(second.bundle._id).not.toBe(first.bundle._id)
     expect(only()).toMatchObject({ _id: second.bundle._id, state: 'queued' })
@@ -151,12 +182,12 @@ describe('createBundle', () => {
   })
 
   it('replaces an active bundle whose job is gone once the grace has passed', async () => {
-    const first = await createBundle(revision(), {}, config)
+    const first = await createBundle(revision(), ACTOR_ID, {}, config)
     // The job vanished (its onFailed hook could not write), but the bundle is fresh: still answered as is.
     await store.jobs.updateMany({}, { $set: { state: 'failed', active: false } })
-    expect((await createBundle(revision(), {}, config)).created).toBe(false)
+    expect((await createBundle(revision(), ACTOR_ID, {}, config)).created).toBe(false)
     await store.bundles.updateOne({ _id: first.bundle._id }, { $set: { updatedAt: new Date(Date.now() - STALE_BUNDLE_GRACE_MS - 1000) } })
-    const second = await createBundle(revision(), {}, config)
+    const second = await createBundle(revision(), ACTOR_ID, {}, config)
     expect(second.created).toBe(true)
     expect(deleted).toEqual([first.bundle.key])
   })
@@ -169,14 +200,14 @@ describe('createBundle', () => {
       await insertOne({ ...doc, _id: winnerId })
       return insertOne(doc)
     })
-    const result = await createBundle(revision(), {}, config)
+    const result = await createBundle(revision(), ACTOR_ID, {}, config)
     expect(result).toMatchObject({ created: false, bundle: { _id: winnerId } })
     expect(store.jobs.docs).toHaveLength(0)
   })
 
   it('deletes the bundle again when its job cannot be created', async () => {
     vi.spyOn(store.jobs, 'insertOne').mockRejectedValueOnce(new Error('mongo down'))
-    await expect(createBundle(revision(), {}, config)).rejects.toThrow('mongo down')
+    await expect(createBundle(revision(), ACTOR_ID, {}, config)).rejects.toThrow('mongo down')
     expect(store.bundles.docs).toHaveLength(0)
   })
 })
@@ -184,7 +215,7 @@ describe('createBundle', () => {
 describe('loadBundle', () => {
   it('returns the bundle of the revision, 404 when there is none or it expired', async () => {
     await expectApiError(loadBundle({ _id: REVISION_ID }), 'notFound')
-    const { bundle } = await createBundle(revision(), {}, config)
+    const { bundle } = await createBundle(revision(), ACTOR_ID, {}, config)
     expect((await loadBundle({ _id: REVISION_ID }))._id).toBe(bundle._id)
     await store.bundles.updateOne({ _id: bundle._id }, { $set: { expiresAt: new Date(Date.now() - 1) } })
     await expectApiError(loadBundle({ _id: REVISION_ID }), 'notFound')

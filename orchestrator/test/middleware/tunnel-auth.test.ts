@@ -27,6 +27,7 @@ vi.mock('../../server/utils/credential-lookup', () => ({
     return { result: valid ? { session: { id: 'session-1', createdAt: new Date() }, user: USER } : null }
   },
 }))
+vi.mock('../../server/utils/groups', () => ({ groupIdsOf: async () => [] }))
 vi.mock('../../server/utils/operations', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../server/utils/operations')>()
   const op = (operationId: string) => ({ operationId, tags: ['t'], 'x-scantor-scope': 'owner', 'x-mcp': false })

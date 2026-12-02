@@ -39,5 +39,5 @@ export default defineEventHandler(async (event) => {
     settled: scanSettled,
     watch: { collection: useCollections().scans as never, id: owned._id },
   })
-  return scanRepresentation(scan)
+  return scanRepresentation(scan, principal)
 })

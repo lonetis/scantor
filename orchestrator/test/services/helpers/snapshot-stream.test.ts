@@ -17,6 +17,7 @@ vi.mock('../../../server/services/helpers/executor', () => ({
 }))
 
 const { snapshotStream } = await import('../../../server/services/helpers/ops')
+const u1 = { space: { kind: 'user' as const, id: 'u1' }, actorId: 'u1' }
 
 beforeEach(() => {
   signals.length = 0
@@ -28,7 +29,7 @@ describe('snapshotStream', () => {
       throw new Error('no workspace helper slot became free within 30 s; retry later')
     }
     const sink = new PassThrough()
-    await expect(snapshotStream('u1', 'echo', sink)).rejects.toThrow('no workspace helper slot')
+    await expect(snapshotStream(u1, 'echo', sink)).rejects.toThrow('no workspace helper slot')
     expect(sink.destroyed).toBe(true)
   })
 
@@ -37,7 +38,7 @@ describe('snapshotStream', () => {
     outcome = async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: `${JSON.stringify({ type: 'summary', ...summary })}\n` })
     const sink = new PassThrough()
     const abort = new AbortController()
-    await expect(snapshotStream('u1', 'echo', sink, abort.signal)).resolves.toMatchObject(summary)
+    await expect(snapshotStream(u1, 'echo', sink, abort.signal)).resolves.toMatchObject(summary)
     expect(signals).toEqual([abort.signal])
     expect(sink.destroyed).toBe(false)
   })

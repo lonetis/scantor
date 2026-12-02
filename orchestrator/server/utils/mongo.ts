@@ -8,6 +8,7 @@ import type {
   EditorDoc,
   EventDoc,
   ExportDoc,
+  GroupDoc,
   JobDoc,
   LockDoc,
   MetaDoc,
@@ -35,7 +36,7 @@ import { type Logger, useLogger } from './logger'
 // (docs/api.md §5.2). Boot step 2 of docs/architecture.md §4.1 is `connectMongo` + `prepareDatabase`.
 
 export const QUERY_USER = 'scantor_query'
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 export interface ScantorCollections {
   tasks: Collection<TaskDoc>
@@ -58,6 +59,7 @@ export interface ScantorCollections {
   scripts: Collection<ScriptDoc>
   scriptRuns: Collection<ScriptRunDoc>
   scriptRunLogs: Collection<ScriptRunLogChunkDoc>
+  groups: Collection<GroupDoc>
   meta: Collection<MetaDoc>
   /** better-auth `user`, read directly for listings only */
   authUsers: Collection<AuthUserDoc>
@@ -87,6 +89,7 @@ export const COLLECTION_NAMES = {
   scripts: 'scripts',
   scriptRuns: 'scriptRuns',
   scriptRunLogs: 'scriptRunLogs',
+  groups: 'groups',
   meta: 'meta',
   authUsers: 'user',
   authApiKeys: 'apikey',
@@ -114,6 +117,7 @@ export function collectionsOf(db: Db): ScantorCollections {
     scripts: db.collection<ScriptDoc>(COLLECTION_NAMES.scripts),
     scriptRuns: db.collection<ScriptRunDoc>(COLLECTION_NAMES.scriptRuns),
     scriptRunLogs: db.collection<ScriptRunLogChunkDoc>(COLLECTION_NAMES.scriptRunLogs),
+    groups: db.collection<GroupDoc>(COLLECTION_NAMES.groups),
     meta: db.collection<MetaDoc>(COLLECTION_NAMES.meta),
     authUsers: db.collection<AuthUserDoc>(COLLECTION_NAMES.authUsers),
     authApiKeys: db.collection<AuthApiKeyDoc>(COLLECTION_NAMES.authApiKeys),
@@ -132,26 +136,48 @@ export interface IndexDefinition extends IndexSpec {
 }
 
 const TTL_NOW = { expireAfterSeconds: 0 }
+/**
+ * Partial indexes over the move marker of tasks and scripts (docs/data-model.md §2.3): only documents that are being
+ * moved are indexed (`moving` is null otherwise), and an equality or range query on the field implies the filter, so
+ * the planner uses them.
+ */
+function movingOnly(field: 'moving.from.spaceId' | 'moving.at'): IndexSpec {
+  return { key: { [field]: 1 }, options: { partialFilterExpression: { [field]: { $exists: true } } } }
+}
 
-/** Every scantor index of docs/data-model.md §4 (better-auth creates its own indexes lazily). */
+/**
+ * Every scantor index of docs/data-model.md §4 (better-auth creates its own indexes lazily). Names are unique per space
+ * and lists and purges select by space (`spaceId`); `userId` (the creator) is never a query key (§2.2).
+ */
 export function indexDefinitions(config: Pick<Config, 'eventsTtlDays'>): IndexDefinition[] {
   return [
-    { collection: 'tasks', key: { userId: 1, name: 1 }, options: { unique: true } },
-    { collection: 'tasks', key: { userId: 1, createdAt: -1, _id: -1 } },
+    { collection: 'tasks', key: { spaceId: 1, name: 1 }, options: { unique: true } },
+    { collection: 'tasks', key: { spaceId: 1, createdAt: -1, _id: -1 } },
+    // tasks moving out of a space (deleteGroup's usage count, a name still taken by a moving folder) and stale moves (GC)
+    { collection: 'tasks', ...movingOnly('moving.from.spaceId') },
+    { collection: 'tasks', ...movingOnly('moving.at') },
+    // moveCredential: tasks outside the target space whose git source uses the credential
+    {
+      collection: 'tasks',
+      key: { 'source.git.credentialId': 1 },
+      options: { partialFilterExpression: { 'source.git.credentialId': { $type: 'string' } } },
+    },
 
     { collection: 'revisions', key: { taskId: 1, number: 1 }, options: { unique: true } },
     { collection: 'revisions', key: { taskId: 1, state: 1, number: -1 } },
     { collection: 'revisions', key: { taskId: 1, 'source.packSha256': 1 } },
-    { collection: 'revisions', key: { userId: 1, createdAt: -1 } },
+    { collection: 'revisions', key: { spaceId: 1, createdAt: -1 } },
 
     { collection: 'testRuns', key: { taskId: 1, createdAt: -1 } },
-    { collection: 'testRuns', key: { userId: 1, createdAt: -1 } },
+    { collection: 'testRuns', key: { spaceId: 1, createdAt: -1, _id: -1 } },
+    // moveUpload: unfinished test runs outside the target space that reference the upload
+    { collection: 'testRuns', key: { uploadIds: 1 }, options: { partialFilterExpression: { uploadIds: { $type: 'array' } } } },
     { collection: 'testRuns', key: { expiresAt: 1 }, options: TTL_NOW },
 
     { collection: 'testRunAnalyses', key: { testRunId: 1, seq: 1 }, options: { unique: true } },
     { collection: 'testRunAnalyses', key: { expiresAt: 1 }, options: TTL_NOW },
 
-    { collection: 'scans', key: { userId: 1, createdAt: -1, _id: -1 } },
+    { collection: 'scans', key: { spaceId: 1, createdAt: -1, _id: -1 } },
     { collection: 'scans', key: { state: 1, updatedAt: 1 } },
     { collection: 'scans', key: { 'task.id': 1, state: 1 } },
     { collection: 'scans', key: { 'revision.id': 1 } },
@@ -163,7 +189,8 @@ export function indexDefinitions(config: Pick<Config, 'eventsTtlDays'>): IndexDe
 
     { collection: 'workers', key: { scanId: 1, role: 1, state: 1 } },
     { collection: 'workers', key: { nodeId: 1, state: 1 } },
-    { collection: 'workers', key: { userId: 1, state: 1 } },
+    // placement caps the active workers of a space
+    { collection: 'workers', key: { spaceId: 1, state: 1 } },
     { collection: 'workers', key: { expiresAt: 1 }, options: TTL_NOW },
 
     { collection: 'nodes', key: { name: 1 }, options: { unique: true } },
@@ -175,30 +202,32 @@ export function indexDefinitions(config: Pick<Config, 'eventsTtlDays'>): IndexDe
     { collection: 'nodes', key: { builtIn: 1 }, options: { unique: true, partialFilterExpression: { builtIn: true } } },
     { collection: 'nodes', key: { state: 1 } },
 
-    { collection: 'credentials', key: { userId: 1, name: 1 }, options: { unique: true } },
+    { collection: 'credentials', key: { spaceId: 1, name: 1 }, options: { unique: true } },
 
-    { collection: 'uploads', key: { userId: 1, sha256: 1 }, options: { unique: true } },
-    { collection: 'uploads', key: { userId: 1, createdAt: -1 } },
+    { collection: 'uploads', key: { spaceId: 1, sha256: 1 }, options: { unique: true } },
+    { collection: 'uploads', key: { spaceId: 1, createdAt: -1, _id: -1 } },
 
     { collection: 'events', key: { scanId: 1, at: -1 }, options: { partialFilterExpression: { scanId: { $exists: true } } } },
-    { collection: 'events', key: { userId: 1, at: -1 } },
+    { collection: 'events', key: { spaceId: 1, at: -1 } },
     { collection: 'events', key: { nodeId: 1, at: -1 }, options: { partialFilterExpression: { nodeId: { $exists: true } } } },
     { collection: 'events', key: { at: 1 }, options: { expireAfterSeconds: config.eventsTtlDays * 86_400 } },
 
     { collection: 'jobs', key: { state: 1, kind: 1, notBefore: 1, createdAt: 1 } },
     { collection: 'jobs', key: { state: 1, 'lease.expiresAt': 1 } },
     { collection: 'jobs', key: { kind: 1, 'subject.id': 1 }, options: { unique: true, partialFilterExpression: { active: true } } },
-    { collection: 'jobs', key: { userId: 1, createdAt: -1 } },
+    { collection: 'jobs', key: { spaceId: 1, createdAt: -1, _id: -1 } },
+    // move cascades: every job of a subject, active or finished
+    { collection: 'jobs', key: { 'subject.id': 1 } },
     { collection: 'jobs', key: { expiresAt: 1 }, options: TTL_NOW },
 
-    { collection: 'exports', key: { userId: 1, createdAt: -1 } },
+    { collection: 'exports', key: { spaceId: 1, createdAt: -1, _id: -1 } },
     { collection: 'exports', key: { scanId: 1 } },
     { collection: 'exports', key: { expiresAt: 1 }, options: TTL_NOW },
 
     // One bundle per revision; expired bundles go by TTL (the S3 lifecycle rule uses the same retention).
     { collection: 'bundles', key: { revisionId: 1 }, options: { unique: true } },
     { collection: 'bundles', key: { taskId: 1 } },
-    { collection: 'bundles', key: { userId: 1, createdAt: -1 } },
+    { collection: 'bundles', key: { spaceId: 1, createdAt: -1 } },
     { collection: 'bundles', key: { expiresAt: 1 }, options: TTL_NOW },
 
     { collection: 'editors', key: { state: 1, lastActivityAt: 1 } },
@@ -206,17 +235,24 @@ export function indexDefinitions(config: Pick<Config, 'eventsTtlDays'>): IndexDe
     // admins subscribed to a trigger (node events have no owner)
     { collection: 'notificationSettings', key: { 'ntfy.triggers': 1 }, options: { partialFilterExpression: { 'ntfy.enabled': true } } },
 
-    { collection: 'scripts', key: { userId: 1, name: 1 }, options: { unique: true } },
-    { collection: 'scripts', key: { userId: 1, createdAt: -1, _id: -1 } },
+    { collection: 'scripts', key: { spaceId: 1, name: 1 }, options: { unique: true } },
+    { collection: 'scripts', key: { spaceId: 1, createdAt: -1, _id: -1 } },
+    { collection: 'scripts', ...movingOnly('moving.from.spaceId') },
+    { collection: 'scripts', ...movingOnly('moving.at') },
 
     { collection: 'scriptRuns', key: { scriptId: 1, createdAt: -1 } },
-    { collection: 'scriptRuns', key: { userId: 1, createdAt: -1 } },
+    { collection: 'scriptRuns', key: { spaceId: 1, createdAt: -1, _id: -1 } },
     { collection: 'scriptRuns', key: { scanIds: 1, state: 1 } },
     { collection: 'scriptRuns', key: { state: 1 } },
     // A plain index, not a TTL: the retention GC deletes a run's S3 objects and log chunks before its document.
     { collection: 'scriptRuns', key: { expiresAt: 1 } },
 
     { collection: 'scriptRunLogs', key: { scriptRunId: 1, chunk: 1 }, options: { unique: true } },
+
+    { collection: 'groups', key: { name: 1 }, options: { unique: true } },
+    // multikey: the memberships of a user, read on every request (docs/auth.md §5.5)
+    { collection: 'groups', key: { memberIds: 1 } },
+    { collection: 'groups', key: { createdAt: -1, _id: -1 } },
   ]
 }
 
@@ -271,6 +307,94 @@ export interface Migration {
   up(db: Db, log: Logger): Promise<void>
 }
 
+/** The collections whose documents live in a space (docs/data-model.md §2.2). */
+export const SPACE_COLLECTIONS = [
+  'tasks',
+  'revisions',
+  'testRuns',
+  'bundles',
+  'scans',
+  'workers',
+  'exports',
+  'uploads',
+  'credentials',
+  'scripts',
+  'scriptRuns',
+  'jobs',
+  'events',
+] as const satisfies readonly (keyof ScantorCollections)[]
+
+/**
+ * The userId-keyed indexes the space indexes replace. ensureIndexes never drops an index, so migration 2 drops them
+ * itself, found by key pattern (their names may differ): an old unique `{userId, name}` would otherwise refuse a
+ * personal and a group task of the same name by the same creator.
+ */
+export const SUPERSEDED_USER_INDEXES: { collection: keyof ScantorCollections; key: Record<string, 1 | -1> }[] = [
+  { collection: 'tasks', key: { userId: 1, name: 1 } },
+  { collection: 'tasks', key: { userId: 1, createdAt: -1, _id: -1 } },
+  { collection: 'revisions', key: { userId: 1, createdAt: -1 } },
+  { collection: 'testRuns', key: { userId: 1, createdAt: -1 } },
+  { collection: 'scans', key: { userId: 1, createdAt: -1, _id: -1 } },
+  { collection: 'workers', key: { userId: 1, state: 1 } },
+  { collection: 'credentials', key: { userId: 1, name: 1 } },
+  { collection: 'uploads', key: { userId: 1, sha256: 1 } },
+  { collection: 'uploads', key: { userId: 1, createdAt: -1 } },
+  { collection: 'events', key: { userId: 1, at: -1 } },
+  { collection: 'jobs', key: { userId: 1, createdAt: -1 } },
+  { collection: 'exports', key: { userId: 1, createdAt: -1 } },
+  { collection: 'bundles', key: { userId: 1, createdAt: -1 } },
+  { collection: 'scripts', key: { userId: 1, name: 1 } },
+  { collection: 'scripts', key: { userId: 1, createdAt: -1, _id: -1 } },
+  { collection: 'scriptRuns', key: { userId: 1, createdAt: -1 } },
+]
+
+/** Drops every index of `name` whose key equals `key`; a missing collection or index is fine. */
+async function dropIndexesByKey(db: Db, name: string, key: Record<string, unknown>, log: Logger): Promise<void> {
+  const collection = db.collection(name)
+  const existing = await collection
+    .listIndexes()
+    .toArray()
+    .catch((error: unknown) => {
+      if ((error as { code?: number }).code === 26) return [] // NamespaceNotFound
+      throw error
+    })
+  for (const index of existing) {
+    if (!sameKey(index.key as Record<string, unknown>, key)) continue
+    try {
+      await collection.dropIndex(String(index.name))
+      log.info('dropped superseded index', { collection: name, index: index.name, key })
+    } catch (error) {
+      // IndexNotFound / NamespaceNotFound: another orchestrator dropped it first
+      if ((error as { code?: number }).code !== 27 && (error as { code?: number }).code !== 26) throw error
+    }
+  }
+}
+
+/**
+ * The backfill of migration 2: the personal space of the creator (`spaceId = userId`, `groupId = null`); a document
+ * without a user (system jobs and events, where `userId` is null or absent) gets `spaceId: null`, never a missing field.
+ */
+const SPACE_BACKFILL = [{ $set: { spaceId: { $ifNull: ['$userId', null] }, groupId: null } }]
+
+/**
+ * Schema version 2 (docs/data-model.md §2.3): every document of a space collection gets the space fields of its
+ * creator's personal space (SPACE_BACKFILL), and the superseded userId-keyed indexes are dropped; ensureIndexes then
+ * creates the space indexes. Idempotent. There is no downgrade: an older build would recreate the unique
+ * `{userId, name}` indexes, which a creator's personal and group task of the same name violate. Every component of a
+ * deployment must be upgraded together: a document an older component writes after the migration has no space fields.
+ */
+export const spacesMigration: Migration = {
+  version: 2,
+  name: 'spaces',
+  async up(db, log) {
+    for (const collection of SPACE_COLLECTIONS) {
+      const result = await db.collection(COLLECTION_NAMES[collection]).updateMany({ spaceId: { $exists: false } }, SPACE_BACKFILL)
+      if (result.modifiedCount > 0) log.info('backfilled space fields', { collection, documents: result.modifiedCount })
+    }
+    for (const { collection, key } of SUPERSEDED_USER_INDEXES) await dropIndexesByKey(db, COLLECTION_NAMES[collection], key, log)
+  },
+}
+
 const migrations: Migration[] = [
   {
     version: 1,
@@ -278,6 +402,7 @@ const migrations: Migration[] = [
     // The initial schema needs no data changes: collections and indexes are created by ensureIndexes.
     async up() {},
   },
+  spacesMigration,
 ]
 
 /** Adds a migration; versions must be strictly increasing (register at module load or in a boot plugin). */

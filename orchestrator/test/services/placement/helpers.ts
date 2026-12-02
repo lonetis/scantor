@@ -9,11 +9,14 @@ export function at(seconds: number): Date {
   return new Date(T0.getTime() + seconds * 1000)
 }
 
+/** Personal spaces by default: the space of the creator (`userId`) unless `spaceId`/`groupId` are given. */
 export function scan(id: string, overrides: Partial<PlacementScan> & { settings?: Partial<PlacementScan['settings']>; revision?: Partial<PlacementScan['revision']> } = {}): PlacementScan {
   const { settings, revision, ...rest } = overrides
   return {
     id,
     userId: 'user-a',
+    spaceId: rest.groupId ?? rest.userId ?? 'user-a',
+    groupId: null,
     state: 'running',
     createdAt: T0,
     startedAt: T0,
@@ -41,6 +44,8 @@ export function worker(id: string, scanId: string, overrides: Partial<PlacementW
     id,
     scanId,
     userId: 'user-a',
+    spaceId: overrides.groupId ?? overrides.userId ?? 'user-a',
+    groupId: null,
     role: 'runner',
     state: 'pending',
     nodeId: null,
@@ -88,7 +93,8 @@ export function snapshot(parts: Partial<PlacementSnapshot>): PlacementSnapshot {
     scans: [],
     workers: [],
     nodes: [],
-    userMaxWorkers: {},
+    // the personal spaces of the default users exist, without a cap
+    spaceMaxWorkers: { 'user-a': 0, 'user-b': 0 },
     busy: {},
     minFreeDiskBytes: 5 * GiB,
     maxConcurrentPulls: 4,

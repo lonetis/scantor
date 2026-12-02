@@ -3,11 +3,12 @@ import type { RevisionDoc, ScanDoc, ScriptRunDoc } from '../../../server/types/d
 import { parseConfig } from '../../../server/utils/config'
 import { useLogger } from '../../../server/utils/logger'
 import { FakeCollection } from '../../helpers/fake-collection'
-import { analysis, OWNER, RUN, SCAN, SCRIPT, scan, streamableAnalyses } from './helpers'
+import { analysis, GROUP, OTHER_USER, OWNER, RUN, SCAN, SCRIPT, scan, streamableAnalyses } from './helpers'
 
 // GET /api/script-runtime/bootstrap (docs/scripts.md): decrypted secrets (only here), the run's scans in request order
-// with newest seq, counts (exact only after the final recount) and the revision's schemas, the resume block of a
-// resumed run, the limits and the S3 origin.
+// (scans of the run's space, whoever created them) with newest seq, counts (exact only after the final recount) and the
+// revision's schemas, the resume block of a resumed run (an original of the same script, whoever started it), the
+// limits and the S3 origin.
 
 const scriptRuns = new FakeCollection<ScriptRunDoc>('scriptRuns')
 const scans = new FakeCollection<ScanDoc>('scans')
@@ -32,7 +33,10 @@ const { sealScriptRunSecrets, unsealScriptRunSecrets, scriptRunSecretsAad } = aw
 
 const SCAN_2 = '7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2918'
 const ORIGINAL = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
-const principal = { kind: 'scriptRun' as const, scriptRun: { id: RUN, userId: OWNER, scriptId: SCRIPT, scanIds: [SCAN_2, SCAN], limit: 100 } }
+const principal = {
+  kind: 'scriptRun' as const,
+  scriptRun: { id: RUN, userId: OWNER, spaceId: OWNER, groupId: null, scriptId: SCRIPT, scanIds: [SCAN_2, SCAN], limit: 100 },
+}
 const config = parseConfig({ SCANTOR_S3_INTERNAL_URL: 'http://rustfs:9000', SCANTOR_MAX_RESULT_BYTES: '2MiB', SCANTOR_SCRIPT_RUN_MAX_OUTPUTS: '7' }).config
 const log = useLogger('test')
 
@@ -40,6 +44,8 @@ function run(overrides: Partial<ScriptRunDoc> = {}): ScriptRunDoc {
   return {
     _id: RUN,
     userId: OWNER,
+    spaceId: OWNER,
+    groupId: null,
     scriptId: SCRIPT,
     scriptName: 'csp',
     scanIds: [SCAN_2, SCAN],
@@ -147,6 +153,26 @@ describe('scriptRuntimeBootstrap', () => {
     })
     await scriptRuns.updateOne({ _id: RUN }, { $set: { restartedFrom: { id: ORIGINAL, resume: false } } })
     expect((await scriptRuntimeBootstrap(principal, config, log)).resume).toBeNull()
+  })
+
+  it('reads the group’s scans created by another member and resumes an original another member started', async () => {
+    const groupRun = { ...principal, scriptRun: { ...principal.scriptRun, userId: OTHER_USER, spaceId: GROUP, groupId: GROUP } }
+    await scriptRuns.updateOne({ _id: RUN }, { $set: { userId: OTHER_USER, spaceId: GROUP, groupId: GROUP, restartedFrom: { id: ORIGINAL, resume: true } } })
+    await scans.updateMany({}, { $set: { spaceId: GROUP, groupId: GROUP } })
+    await scriptRuns.insertOne(
+      run({ _id: ORIGINAL, userId: OWNER, spaceId: GROUP, groupId: GROUP, state: 'failed', checkpoint: { state: { at: 1 }, savedAt: new Date(), bytes: 8 } }),
+    )
+    const bootstrap = await scriptRuntimeBootstrap(groupRun, config, log)
+    expect(bootstrap.scans.map((entry) => entry.id)).toEqual([SCAN_2, SCAN])
+    expect(bootstrap.resume).toMatchObject({ runId: ORIGINAL, checkpoint: { at: 1 } })
+    // an "original" of another script hands over nothing
+    await scriptRuns.updateOne({ _id: ORIGINAL }, { $set: { scriptId: 'another-script' } })
+    expect((await scriptRuntimeBootstrap(groupRun, config, log)).resume).toEqual({ runId: ORIGINAL, checkpoint: null, outputs: [] })
+  })
+
+  it('is 404 when a scan of the run left the run’s space', async () => {
+    await scans.updateOne({ _id: SCAN }, { $set: { spaceId: GROUP, groupId: GROUP } })
+    await expect(scriptRuntimeBootstrap(principal, config, log)).rejects.toMatchObject({ code: 'notFound' })
   })
 
   it('is 404 when a scan of the run was deleted meanwhile and 401 once the run stopped', async () => {

@@ -1,5 +1,6 @@
 import type { BundleState } from '../utils/enums'
 import type { Backoff, Description, IsoDate, Platform, ProcessResources } from './common'
+import type { SpaceFields } from './groups'
 
 // Bundle representations (docs/api.md §2; docs/data-model.md §4.21) and the bundle info baked into a bundle
 // image at /scantor/bundle.json (schemas/bundle.schema.json, Go internal/bundle.Info).
@@ -9,8 +10,10 @@ export interface BundlePlatform extends Platform {
   variant?: string
 }
 
-export interface Bundle {
+/** A bundle lives in its task's space. */
+export interface Bundle extends SpaceFields {
   id: string
+  /** `ref`: `<task>@<number>`, qualified for a group task (`team-a/echo@3`) */
   revision: { id: string; number: number; ref: string }
   state: BundleState
   /** `localhost/scantor/<task>:<number>` */

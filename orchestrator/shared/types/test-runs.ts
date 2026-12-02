@@ -1,5 +1,6 @@
 import type { TestRunAnalysisStatus, TestRunState } from '../utils/enums'
 import type { BuildError, Description, FileRef, IsoDate, ScantorError } from './common'
+import type { SpaceFields } from './groups'
 
 // Test-run representations (docs/api.md §2, §4.11; docs/data-model.md §4.3, §4.4).
 
@@ -43,8 +44,10 @@ export interface TestRunAnalysis {
   timings?: AnalysisTimings
 }
 
-export interface TestRun {
+/** A test run lives in its task's space. */
+export interface TestRun extends SpaceFields {
   id: string
+  /** the creator: the user who started it */
   userId: string
   taskId: string
   taskName: string

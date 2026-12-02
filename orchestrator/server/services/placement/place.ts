@@ -84,17 +84,22 @@ export function planPlacement(snapshot: PlacementSnapshot): PlacementPlan {
     pendingByScan.set(scanId, reasons)
   }
 
-  const activeByUser = new Map<string, number>()
+  // Filter 0: the cap of the worker's space (docs/nodes.md §12.3), counted over every active worker of the space. A
+  // worker counts in its scan's current space: its own copy can trail a move of the scan until it follows.
+  const activeBySpace = new Map<string, number>()
   for (const worker of snapshot.workers) {
-    if (isActive(worker)) activeByUser.set(worker.userId, (activeByUser.get(worker.userId) ?? 0) + 1)
+    const spaceId = scans.get(worker.scanId)?.spaceId ?? worker.spaceId
+    if (isActive(worker)) activeBySpace.set(spaceId, (activeBySpace.get(spaceId) ?? 0) + 1)
   }
 
   const pendingWorkers = snapshot.workers.filter((worker) => worker.state === 'pending' && scans.get(worker.scanId)?.state === 'running')
   for (const worker of placementOrder(pendingWorkers, scans)) {
     const scan = scans.get(worker.scanId)!
     let reason: PendingReason | null = null
-    const limit = snapshot.userMaxWorkers[worker.userId] ?? 0
-    if (limit > 0 && (activeByUser.get(worker.userId) ?? 0) >= limit) reason = 'userMaxWorkers'
+    const limit = snapshot.spaceMaxWorkers[scan.spaceId]
+    if (limit === undefined || (limit > 0 && (activeBySpace.get(scan.spaceId) ?? 0) >= limit)) {
+      reason = scan.groupId === null ? 'userMaxWorkers' : 'groupMaxWorkers'
+    }
     let candidates = nodes
     for (const filter of reason ? [] : FILTERS) {
       const next = candidates.filter((node) => filter.accepts(node, worker, scan, view, snapshot))
@@ -119,7 +124,7 @@ export function planPlacement(snapshot: PlacementSnapshot): PlacementPlan {
     })
     touched.add(node.id)
     view.reserve(node.id, worker, worker.processes.desired)
-    activeByUser.set(worker.userId, (activeByUser.get(worker.userId) ?? 0) + 1)
+    activeBySpace.set(scan.spaceId, (activeBySpace.get(scan.spaceId) ?? 0) + 1)
   }
 
   // Live resize of runner processes (docs/nodes.md §12.6), in id order so the result never depends on input order.

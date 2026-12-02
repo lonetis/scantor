@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'deleteUser',
     summary: 'Delete a user',
     description:
-      "Admin only. Locks the user out at once (sessions, API keys, OAuth grants, editor) and starts a userPurge job that cancels the user's scans and deletes every resource of the user, then the account. Poll the returned job with getJob. Not for yourself (400 badRequest).",
+      "Admin only. Locks the user out at once (sessions, API keys, OAuth grants, editor) and starts a userPurge job that removes the user from every group, cancels the scans of the user's personal space and deletes every resource of the personal space, then the account. Resources the user created in groups stay with their groups. Poll the returned job with getJob. Not for yourself (400 badRequest).",
     'x-scantor-scope': 'admin',
     'x-mcp': false,
     'x-admin-only': true,
@@ -38,7 +38,8 @@ export default defineEventHandler(async (event) => {
   if (userId === principal.user.id) throw apiError('badRequest', 'you cannot delete yourself')
   if (!(await findAuthUser(userId))) throw apiError('notFound', 'user not found')
   await lockOutDeletedUser(userId)
-  const { job } = await createJob({ kind: 'userPurge', userId, subject: { kind: 'user', id: userId } })
+  // The job lives in the purged user's personal space (its subject), created by the acting admin.
+  const { job } = await createJob({ kind: 'userPurge', userId: principal.user.id, spaceId: userId, groupId: null, subject: { kind: 'user', id: userId } })
   setResponseStatus(event, 202)
   return { job: toJobRef(job) }
 })

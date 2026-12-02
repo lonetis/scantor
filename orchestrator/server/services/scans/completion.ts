@@ -78,12 +78,12 @@ function statsSet(stats: CountedStats, now: Date): Record<string, unknown> {
   }
 }
 
-const RECOUNT_PROJECTION = { _id: 1, userId: 1, state: 1, round: 1, scheduling: 1, stats: 1 } as const
+const RECOUNT_PROJECTION = { _id: 1, userId: 1, spaceId: 1, groupId: 1, state: 1, round: 1, scheduling: 1, stats: 1 } as const
 
 /** Counting attempts of one recount; only the last one writes even though the hint counters moved meanwhile. */
 export const RECOUNT_ATTEMPTS = 3
 
-type RecountView = Pick<ScanDoc, '_id' | 'userId' | 'state' | 'round' | 'scheduling' | 'stats'>
+type RecountView = Pick<ScanDoc, '_id' | 'userId' | 'spaceId' | 'groupId' | 'state' | 'round' | 'scheduling' | 'stats'>
 
 /** The hint counters the ingestor increments (docs/queue.md §6.8), as read before counting. */
 function hintsUnchanged(stats: ScanStatsDoc): Record<string, number> {

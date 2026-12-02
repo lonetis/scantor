@@ -14,6 +14,7 @@ import { EXCHANGES, scanAmqpUser, scanQueueName } from '../../utils/amqp'
 import { RABBITMQ_VHOST } from '../../utils/rabbitmq-management'
 import { recordEvent } from '../nodes/events'
 import { endpointUrls } from '../nodes/profile'
+import { subjectOf } from '../scans/events'
 import { allowedProcesses, runtimeAction, type RuntimeAction, STATE_POLL_MS } from './state'
 import { mergeRuntime } from './worker-runtime'
 
@@ -173,7 +174,11 @@ export function plaintextConfig(scan: ScanDoc, kind: 'taskConfig' | 'scanConfig'
 
 async function uploadSources(scan: ScanDoc, profile: EndpointProfile): Promise<Record<string, UploadSource>> {
   if (scan.uploadIds.length === 0) return {}
-  const docs = await useCollections().uploads.find({ _id: { $in: scan.uploadIds }, userId: scan.userId }).toArray()
+  // By id only: the uploads were checked against the scan's space at start (and restart), they are immutable and cannot
+  // be deleted while a scan references them; the scan or its uploads may have moved to another space since.
+  const docs = await useCollections()
+    .uploads.find({ _id: { $in: scan.uploadIds } })
+    .toArray()
   const sources: Record<string, UploadSource> = {}
   for (const upload of docs) {
     const { url, expiresAt } = await presignGet({ key: upload.key, expiresInSeconds: UPLOAD_SOURCE_TTL_SECONDS, profile })
@@ -266,17 +271,20 @@ async function recordBootstrap(worker: WorkerDoc, scan: ScanDoc, runtimeVersion:
   if (started.modifiedCount === 0) {
     await workers.updateOne({ _id: worker._id }, [{ $set: { runtime: mergeRuntime(runtimeFields), updatedAt: now } }])
   } else {
-    await recordEvent({
-      type: 'worker.started',
-      level: 'info',
-      userId: worker.userId,
-      scanId: scan._id,
-      workerId: worker._id,
-      nodeId: worker.nodeId ?? undefined,
-      message: `${worker.role} worker started (runtime ${runtimeVersion ?? 'unknown'})`,
-      data: { nodeId: worker.nodeId },
-      at: now,
-    }, log)
+    await recordEvent(
+      {
+        type: 'worker.started',
+        level: 'info',
+        ...subjectOf(worker),
+        scanId: scan._id,
+        workerId: worker._id,
+        nodeId: worker.nodeId ?? undefined,
+        message: `${worker.role} worker started (runtime ${runtimeVersion ?? 'unknown'})`,
+        data: { nodeId: worker.nodeId },
+        at: now,
+      },
+      log,
+    )
   }
   if (worker.role === 'scheduler') {
     await scans.updateOne(

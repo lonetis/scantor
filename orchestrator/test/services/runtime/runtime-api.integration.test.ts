@@ -251,7 +251,7 @@ describe.skipIf(!integrationEnabled)('runtime API against MongoDB and RustFS', (
       expect(response.files[0]!.url.startsWith(`${PUBLIC_S3}/`)).toBe(true)
     })
 
-    it('enforces the owner\'s storage quota', async () => {
+    it('enforces the storage quota of the scan’s space', async () => {
       resetStorageUsageCache()
       const quota = { ...config, userStorageQuotaBytes: 100 }
       const details = await expectApiError(
@@ -262,12 +262,12 @@ describe.skipIf(!integrationEnabled)('runtime API against MongoDB and RustFS', (
       resetStorageUsageCache()
     })
 
-    it('counts the stored files of the owner\'s test runs against the quota', async () => {
+    it('counts the stored files of the space’s test runs against the quota', async () => {
       resetStorageUsageCache()
       const { testRuns, testRunAnalyses } = useCollections()
       const testRunId = randomUUID()
       const owner = scanDoc().userId
-      await testRuns.insertOne({ _id: testRunId, userId: owner } as never)
+      await testRuns.insertOne({ _id: testRunId, userId: owner, spaceId: owner, groupId: null } as never)
       // Only stored files (with a key) count; a file the job did not store does not.
       await testRunAnalyses.insertOne({
         _id: `${testRunId}-0`,

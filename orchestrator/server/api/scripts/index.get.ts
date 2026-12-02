@@ -4,14 +4,22 @@ defineRouteMeta({
     operationId: 'listScripts',
     summary: 'List scripts',
     description:
-      'Lists your scripts, newest first. A script is a Python folder in your workspace (.scripts/<name>/ with scantor-script.yaml, Dockerfile, main.py) that evaluates the results and files of your scans on the master; it has no revisions, a run always uses the folder as it is when the run starts. Each item carries its cached workspace status, the config and result schemas its code last reported (describe) and its latest run. Filter with q (substring of name or description). Admins see every user’s scripts and may filter with userId. Page with cursor and limit. Use getScript for the newest runs of one script.',
+      'Lists the scripts of your personal space and of your groups, newest first. A script is a Python folder (.scripts/<name>/ with scantor-script.yaml, Dockerfile, main.py) in the workspace of its space that evaluates the results and files of the scans of that space on the master; it has no revisions, a run always uses the folder as it is when the run starts. Each item carries its space (group, or ownerId for a personal script), ref (the name to address it by: <group>/<name> for a group script), its cached workspace status, the config and result schemas its code last reported (describe) and its latest run. Filter with q (substring of name or description) and at most one of group (one group), userId (a personal space; others than admins only their own id) and mine (your personal space and groups). Admins see every script. Page with cursor and limit. Use getScript for the newest runs of one script.',
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
       { name: 'q', in: 'query', required: false, description: 'Case-insensitive substring of the name or description.', schema: { type: 'string', maxLength: 64 } },
       { name: 'cursor', in: 'query', required: false, schema: { type: 'string' } },
       { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 200, default: 50 } },
-      { name: 'userId', in: 'query', required: false, description: 'Admins only: the owner to list.', schema: { type: 'string', format: 'uuid' } },
+      { name: 'group', in: 'query', required: false, description: 'Only the scripts of this group (id or name).', schema: { type: 'string', maxLength: 64 } },
+      {
+        name: 'userId',
+        in: 'query',
+        required: false,
+        description: 'Only the scripts of this user’s personal space (others than admins: only their own id).',
+        schema: { type: 'string', format: 'uuid' },
+      },
+      { name: 'mine', in: 'query', required: false, description: 'Only your personal space and your groups (for admins).', schema: { type: 'boolean' } },
     ],
     responses: {
       200: {
@@ -26,8 +34,9 @@ defineRouteMeta({
           },
         },
       },
-      400: { description: 'Invalid query', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      400: { description: 'Invalid query, or more than one of group, userId and mine', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
       403: { description: 'userId of another user without admin power', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      404: { description: 'No such group, or not one of yours', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
     },
     $global: {
       components: {
@@ -85,12 +94,16 @@ defineRouteMeta({
           Script: {
             type: 'object',
             description:
-              'A script: a folder .scripts/<name>/ in your workspace (manifest scantor-script.yaml, Dockerfile, entry main.py) identified by a name unique among your scripts. Scripts have no revisions: each run builds the folder as it is when the run starts.',
-            required: ['id', 'userId', 'name', 'language', 'description', 'source', 'workspace', 'describe', 'latestRun', 'createdAt', 'updatedAt'],
+              'A script: a folder .scripts/<name>/ (manifest scantor-script.yaml, Dockerfile, entry main.py) in the workspace of its space (your personal space or a group), identified by a name unique in that space. Scripts have no revisions: each run builds the folder as it is when the run starts.',
+            required: ['id', 'userId', 'groupId', 'group', 'ownerId', 'name', 'ref', 'language', 'description', 'source', 'workspace', 'describe', 'latestRun', 'createdAt', 'updatedAt'],
             properties: {
               id: { type: 'string', format: 'uuid' },
-              userId: { type: 'string' },
-              name: { type: 'string', description: 'slug, immutable; equals the manifest name' },
+              userId: { type: 'string', description: 'the creator' },
+              groupId: { type: ['string', 'null'], format: 'uuid', description: 'the group whose space holds the script; null for a personal script' },
+              group: { anyOf: [{ $ref: '#/components/schemas/GroupRef' }, { type: 'null' }] },
+              ownerId: { type: ['string', 'null'], description: 'the user whose personal space holds the script; null for a group script' },
+              name: { type: 'string', description: 'slug, immutable; equals the manifest name; unique in the space' },
+              ref: { type: 'string', description: 'the name to address the script by: <group>/<name> for a group script, else the name' },
               language: { type: 'string', description: 'a language of listLanguages that supports scripts' },
               description: { type: ['string', 'null'] },
               source: {

@@ -3,8 +3,10 @@ import { useDocker } from '../../utils/docker'
 import { useKeys } from '../../utils/keys'
 import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
+import { groupIdsOf } from '../../utils/groups'
 import { getCachedUser, isUserBanned } from '../../utils/user-cache'
-import { ensureUserDirs } from '../helpers'
+import { groupRefsOfUser } from '../groups'
+import { ensureSpaceDirs } from '../helpers'
 import { EditorActivity } from './activity'
 import { EditorCodeStore, FailureLimiter } from './codes'
 import { dockerEditorOperations } from './container'
@@ -53,7 +55,7 @@ export function useEditorRuntime(): EditorRuntime {
     sign: (userId, editorStartedAtMs, expiresAtMs) => keyring.editorCookie(userId, editorStartedAtMs, expiresAtMs),
     getUser: (userId) => getCachedUser(userId),
     isBanned: (user) => isUserBanned(user),
-    loadEditor: (userId) => editors.findOne({ _id: userId }, { projection: { state: 1, startedAt: 1 } }),
+    loadEditor: (userId) => editors.findOne({ _id: userId }, { projection: { state: 1, startedAt: 1, groups: 1 } }),
     codes,
   })
   const activity = new EditorActivity(async (userId, at) => {
@@ -78,7 +80,8 @@ export function useEditorRuntime(): EditorRuntime {
       remove: (userId) => removeSocketFile(userId),
       connect: (userId) => connectEditorSocket(userId),
     },
-    ensureUserDirs,
+    ensureSpaceDirs,
+    loadGroups: (userId) => groupRefsOfUser(userId),
     hooks: {
       onStateChanged: (userId) => sessions.invalidate(userId),
       onTeardown: (userId) => {
@@ -90,7 +93,15 @@ export function useEditorRuntime(): EditorRuntime {
     },
     log,
   })
-  const reaper = new EditorReaper({ editors, docker, keys, manager, config, log: log.child({ task: 'editor-reaper' }) })
+  const reaper = new EditorReaper({
+    editors,
+    docker,
+    keys,
+    manager,
+    config,
+    loadMemberships: async (userIds) => new Map(await Promise.all(userIds.map(async (userId) => [userId, new Set(await groupIdsOf(userId))] as const))),
+    log: log.child({ task: 'editor-reaper' }),
+  })
   runtime = { codes, limiter: new FailureLimiter(), sessions, proxy, activity, manager, reaper }
   return runtime
 }

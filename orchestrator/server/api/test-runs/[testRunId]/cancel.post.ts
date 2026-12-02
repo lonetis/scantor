@@ -20,12 +20,12 @@ defineRouteMeta({
 import { defineEventHandler } from 'h3'
 import { testRunParams } from '#shared/schemas/tasks'
 import { cancelTestRun, loadOwnedTestRun } from '../../../services/test-runs'
-import { toApiTestRun } from '../../../services/test-runs/mappers'
+import { apiTestRun } from '../../../services/test-runs/mappers'
 import { requireUser } from '../../../utils/authz'
 import { validateParams } from '../../../utils/zod'
 
 export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { testRunId } = validateParams(event, testRunParams)
-  return toApiTestRun(await cancelTestRun(await loadOwnedTestRun(principal, testRunId)))
+  return apiTestRun(await cancelTestRun(await loadOwnedTestRun(principal, testRunId)))
 })

@@ -9,6 +9,7 @@ import { findPage } from '../../utils/pagination'
 import { contentDisposition, DOWNLOAD_URL_TTL_SECONDS, presignDownload, presignGet } from '../../utils/s3'
 import { isoDate } from '../../utils/serialize'
 import { readStoredFileContent, type StoredFile } from '../files/content'
+import { loadGroupRefs } from '../groups/refs'
 import { cancelScriptRunState } from './cleanup'
 import { scriptRunLogTail } from './logs'
 import { effectiveScriptRunState, toApiScriptRun } from './mappers'
@@ -21,24 +22,31 @@ export async function reloadScriptRun(doc: ScriptRunDoc): Promise<ScriptRunDoc> 
   return (await useCollections().scriptRuns.findOne({ _id: doc._id })) ?? doc
 }
 
-async function scanNames(scanIds: readonly string[]): Promise<Map<string, string | null>> {
+/**
+ * The names of the scans by id, only of scans still in `spaceId` (the run's space): a scan that was moved to another
+ * space or deleted is reported without a name, so no name of a space the reader may not access leaks.
+ */
+async function scanNames(scanIds: readonly string[], spaceId: string): Promise<Map<string, string | null>> {
   const scans = await useCollections()
-    .scans.find({ _id: { $in: [...scanIds] }, state: { $ne: 'deleted' } }, { projection: { name: 1 } })
+    .scans.find({ _id: { $in: [...scanIds] }, spaceId, state: { $ne: 'deleted' } }, { projection: { name: 1 } })
     .toArray()
   return new Map(scans.map((scan) => [scan._id, scan.name ?? null]))
 }
 
 /** The single-run representation (getScriptRun, start, restart, cancel): with the scans' names and the log tail. */
 export async function scriptRunRepresentation(doc: ScriptRunDoc): Promise<ScriptRun> {
-  const [names, logTail] = await Promise.all([scanNames(doc.scanIds), scriptRunLogTail(doc)])
-  return toApiScriptRun(doc, { scanNames: names, logTail })
+  const [names, logTail, groups] = await Promise.all([scanNames(doc.scanIds, doc.spaceId), scriptRunLogTail(doc), loadGroupRefs([doc.groupId])])
+  return toApiScriptRun(doc, { groups, scanNames: names, logTail })
 }
 
-/** listScriptRuns: the runs of a script, newest first, without the log tail. */
+/** listScriptRuns: the runs of a script (all in the script's space), newest first, without the log tail. */
 export async function listScriptRuns(script: ScriptDoc, query: { limit?: number; cursor?: string }): Promise<Page<ScriptRun>> {
   const page = await findPage(useCollections().scriptRuns, { scriptId: script._id }, query, (doc) => doc)
-  const names = await scanNames([...new Set(page.items.flatMap((doc) => doc.scanIds))])
-  return { ...page, items: page.items.map((doc) => toApiScriptRun(doc, { scanNames: names })) }
+  const [names, groups] = await Promise.all([
+    scanNames([...new Set(page.items.flatMap((doc) => doc.scanIds))], script.spaceId),
+    loadGroupRefs(page.items.map((doc) => doc.groupId)),
+  ])
+  return { ...page, items: page.items.map((doc) => toApiScriptRun(doc, { groups, scanNames: names })) }
 }
 
 /**

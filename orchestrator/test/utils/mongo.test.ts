@@ -1,16 +1,27 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Db, MongoClient } from 'mongodb'
-import { collectionsOf, ensureIndexes, ensureReadOnlyUsers, indexDefinitions, QUERY_USER } from '../../server/utils/mongo'
+import {
+  collectionsOf,
+  ensureIndexes,
+  ensureReadOnlyUsers,
+  indexDefinitions,
+  QUERY_USER,
+  runMigrations,
+  SCHEMA_VERSION,
+  SPACE_COLLECTIONS,
+  spacesMigration,
+} from '../../server/utils/mongo'
 import { useLogger } from '../../server/utils/logger'
+import { FakeCollection } from '../helpers/fake-collection'
 
-// Indexes of docs/data-model.md §4 and the idempotent ensure logic.
+// Indexes of docs/data-model.md §4, the idempotent ensure logic and the schema migrations (§2.3).
 
 describe('indexDefinitions', () => {
   const definitions = indexDefinitions({ eventsTtlDays: 30 })
   const keys = (collection: string) => definitions.filter((d) => d.collection === collection).map((d) => ({ key: d.key, options: d.options ?? {} }))
 
   it('declares the unique and TTL indexes of the data model', () => {
-    expect(keys('tasks')).toContainEqual({ key: { userId: 1, name: 1 }, options: { unique: true } })
+    expect(keys('tasks')).toContainEqual({ key: { spaceId: 1, name: 1 }, options: { unique: true } })
     expect(keys('revisions')).toContainEqual({ key: { taskId: 1, number: 1 }, options: { unique: true } })
     expect(keys('analyses')).toContainEqual({ key: { scanId: 1, seq: 1 }, options: { unique: true } })
     expect(keys('testRunAnalyses')).toContainEqual({ key: { testRunId: 1, seq: 1 }, options: { unique: true } })
@@ -22,9 +33,10 @@ describe('indexDefinitions', () => {
       options: { unique: true, partialFilterExpression: { tokenHash: { $type: 'string' } } },
     })
     expect(keys('nodes')).toContainEqual({ key: { builtIn: 1 }, options: { unique: true, partialFilterExpression: { builtIn: true } } })
-    expect(keys('uploads')).toContainEqual({ key: { userId: 1, sha256: 1 }, options: { unique: true } })
-    expect(keys('credentials')).toContainEqual({ key: { userId: 1, name: 1 }, options: { unique: true } })
-    expect(keys('scripts')).toContainEqual({ key: { userId: 1, name: 1 }, options: { unique: true } })
+    expect(keys('uploads')).toContainEqual({ key: { spaceId: 1, sha256: 1 }, options: { unique: true } })
+    expect(keys('credentials')).toContainEqual({ key: { spaceId: 1, name: 1 }, options: { unique: true } })
+    expect(keys('scripts')).toContainEqual({ key: { spaceId: 1, name: 1 }, options: { unique: true } })
+    expect(keys('groups')).toContainEqual({ key: { name: 1 }, options: { unique: true } })
     expect(keys('scriptRunLogs')).toContainEqual({ key: { scriptRunId: 1, chunk: 1 }, options: { unique: true } })
   })
 
@@ -32,16 +44,42 @@ describe('indexDefinitions', () => {
     expect(keys('bundles')).toEqual([
       { key: { revisionId: 1 }, options: { unique: true } },
       { key: { taskId: 1 }, options: {} },
-      { key: { userId: 1, createdAt: -1 }, options: {} },
+      { key: { spaceId: 1, createdAt: -1 }, options: {} },
       { key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } },
     ])
   })
 
+  it('keys names, lists and purges on the space, never on the creator (data-model §2.3)', () => {
+    const userKeyed = definitions.filter((d) => 'userId' in d.key)
+    expect(userKeyed).toEqual([])
+    for (const collection of ['tasks', 'scripts', 'scans', 'exports', 'uploads', 'scriptRuns', 'testRuns', 'jobs']) {
+      expect(keys(collection), collection).toContainEqual({ key: { spaceId: 1, createdAt: -1, _id: -1 }, options: {} })
+    }
+    expect(keys('workers')).toContainEqual({ key: { spaceId: 1, state: 1 }, options: {} })
+    expect(keys('events')).toContainEqual({ key: { spaceId: 1, at: -1 }, options: {} })
+  })
+
+  it('indexes the move marker of tasks and scripts partially, for the usage count of deleteGroup and the GC', () => {
+    for (const field of ['moving.from.spaceId', 'moving.at']) {
+      const moving = { key: { [field]: 1 }, options: { partialFilterExpression: { [field]: { $exists: true } } } }
+      expect(keys('tasks'), field).toContainEqual(moving)
+      expect(keys('scripts'), field).toContainEqual(moving)
+    }
+  })
+
+  it('indexes groups by unique name, by member (the per-request membership lookup) and for the list', () => {
+    expect(keys('groups')).toEqual([
+      { key: { name: 1 }, options: { unique: true } },
+      { key: { memberIds: 1 }, options: {} },
+      { key: { createdAt: -1, _id: -1 }, options: {} },
+    ])
+  })
+
   it('indexes script runs for their lists, scan deletion, the GC and the retention sweep, without a TTL', () => {
-    expect(keys('scripts')).toContainEqual({ key: { userId: 1, createdAt: -1, _id: -1 }, options: {} })
+    expect(keys('scripts')).toContainEqual({ key: { spaceId: 1, createdAt: -1, _id: -1 }, options: {} })
     expect(keys('scriptRuns')).toEqual([
       { key: { scriptId: 1, createdAt: -1 }, options: {} },
-      { key: { userId: 1, createdAt: -1 }, options: {} },
+      { key: { spaceId: 1, createdAt: -1, _id: -1 }, options: {} },
       { key: { scanIds: 1, state: 1 }, options: {} },
       { key: { state: 1 }, options: {} },
       // the retention GC deletes S3 objects and log chunks first, so expiresAt must not be a TTL index
@@ -78,6 +116,7 @@ describe('indexDefinitions', () => {
       'scripts',
       'scriptRuns',
       'scriptRunLogs',
+      'groups',
     ]) {
       expect(indexed.has(name as never), name).toBe(true)
     }
@@ -114,14 +153,20 @@ describe('ensureIndexes', () => {
         { key: { _id: 1 } },
         { key: { at: 1 }, expireAfterSeconds: 7 * 86_400 },
         { key: { scanId: 1, at: -1 } },
-        { key: { userId: 1, at: -1 } },
+        { key: { spaceId: 1, at: -1 } },
         { key: { nodeId: 1, at: -1 } },
       ],
     })
     await ensureIndexes(db, { eventsTtlDays: 30 }, useLogger('test'))
     expect(commands).toEqual([{ collMod: 'events', index: { keyPattern: { at: 1 }, expireAfterSeconds: 30 * 86_400 } }])
     expect(created.events).toBeUndefined()
-    expect(created.tasks).toEqual([{ key: { userId: 1, name: 1 }, unique: true }, { key: { userId: 1, createdAt: -1, _id: -1 } }])
+    expect(created.tasks).toEqual([
+      { key: { spaceId: 1, name: 1 }, unique: true },
+      { key: { spaceId: 1, createdAt: -1, _id: -1 } },
+      { key: { 'moving.from.spaceId': 1 }, partialFilterExpression: { 'moving.from.spaceId': { $exists: true } } },
+      { key: { 'moving.at': 1 }, partialFilterExpression: { 'moving.at': { $exists: true } } },
+      { key: { 'source.git.credentialId': 1 }, partialFilterExpression: { 'source.git.credentialId': { $type: 'string' } } },
+    ])
   })
 
   it('maps collections to their documented names', () => {
@@ -134,10 +179,122 @@ describe('ensureIndexes', () => {
       scripts: 'scripts',
       scriptRuns: 'scriptRuns',
       scriptRunLogs: 'scriptRunLogs',
+      groups: 'groups',
       authUsers: 'user',
       authApiKeys: 'apikey',
       meta: 'meta',
     })
+  })
+})
+
+describe('migration 2 (spaces)', () => {
+  interface FakeIndex {
+    name: string
+    key: Record<string, number>
+    unique?: boolean
+  }
+
+  /** A database of FakeCollections whose indexes are listed and dropped by name; `dropFails` names throw IndexNotFound. */
+  function migrationDb(indexes: Record<string, FakeIndex[]>, dropFails: string[] = []) {
+    const collections = new Map<string, FakeCollection>()
+    const dropped: string[] = []
+    const collection = (name: string) => {
+      let fake = collections.get(name)
+      if (!fake) {
+        fake = Object.assign(new FakeCollection(name), {
+          listIndexes: () => ({
+            toArray: async () => {
+              if (!(name in indexes)) throw Object.assign(new Error('ns not found'), { code: 26 })
+              return indexes[name]
+            },
+          }),
+          dropIndex: async (index: string) => {
+            if (dropFails.includes(index)) throw Object.assign(new Error('index not found'), { code: 27 })
+            indexes[name] = indexes[name]!.filter((candidate) => candidate.name !== index)
+            dropped.push(`${name}.${index}`)
+          },
+        })
+        collections.set(name, fake)
+      }
+      return fake
+    }
+    return { db: { collection } as unknown as Db, collection, dropped, indexes }
+  }
+
+  const USER = '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
+  const GROUP = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
+
+  it('backfills the creator’s personal space on every space collection, once', async () => {
+    const { db, collection } = migrationDb({})
+    await collection('tasks').insertMany([
+      { _id: 't1', userId: USER, name: 'echo' },
+      { _id: 't2', userId: USER, spaceId: GROUP, groupId: GROUP, name: 'echo' },
+    ])
+    await collection('jobs').insertMany([
+      { _id: 'j1', userId: USER, kind: 'export' },
+      { _id: 'j2', userId: null, kind: 'notification' },
+    ])
+    await collection('events').insertOne({ _id: 'e1', userId: null, type: 'node.offline' })
+    // a document without any userId field (an old system job) gets spaceId null, never a missing field
+    await collection('jobs').insertOne({ _id: 'j3', kind: 'nodeCleanup' })
+    await spacesMigration.up(db, useLogger('test'))
+    expect(collection('tasks').docs).toEqual([
+      { _id: 't1', userId: USER, spaceId: USER, groupId: null, name: 'echo' },
+      { _id: 't2', userId: USER, spaceId: GROUP, groupId: GROUP, name: 'echo' },
+    ])
+    expect(collection('jobs').docs).toEqual([
+      { _id: 'j1', userId: USER, spaceId: USER, groupId: null, kind: 'export' },
+      { _id: 'j2', userId: null, spaceId: null, groupId: null, kind: 'notification' },
+      { _id: 'j3', spaceId: null, groupId: null, kind: 'nodeCleanup' },
+    ])
+    const withoutUser = collection('jobs').docs.find((doc) => doc._id === 'j3')!
+    expect('spaceId' in withoutUser && withoutUser.spaceId === null).toBe(true)
+    expect(collection('events').docs[0]).toMatchObject({ spaceId: null, groupId: null })
+    // only documents without the fields are touched; a second run changes nothing
+    expect(collection('tasks').filters.at(-1)).toEqual({ spaceId: { $exists: false } })
+    const before = JSON.stringify(collection('tasks').docs)
+    await spacesMigration.up(db, useLogger('test'))
+    expect(JSON.stringify(collection('tasks').docs)).toBe(before)
+    const derived = ['bundles', 'events', 'exports', 'jobs', 'revisions', 'scriptRuns', 'testRuns', 'workers']
+    expect([...SPACE_COLLECTIONS].sort()).toEqual([...derived, 'credentials', 'scans', 'scripts', 'tasks', 'uploads'].sort())
+  })
+
+  it('drops the superseded userId indexes by key pattern, whatever their names, and tolerates missing ones', async () => {
+    const { db, dropped, indexes } = migrationDb(
+      {
+        tasks: [
+          { name: '_id_', key: { _id: 1 } },
+          { name: 'custom_unique_name', key: { userId: 1, name: 1 }, unique: true },
+          { name: 'userId_1_createdAt_-1__id_-1', key: { userId: 1, createdAt: -1, _id: -1 } },
+          { name: 'spaceId_1_name_1', key: { spaceId: 1, name: 1 }, unique: true },
+        ],
+        uploads: [
+          { name: '_id_', key: { _id: 1 } },
+          { name: 'userId_1_sha256_1', key: { userId: 1, sha256: 1 }, unique: true },
+        ],
+        // dropped concurrently by another orchestrator
+        scripts: [{ name: 'userId_1_name_1', key: { userId: 1, name: 1 }, unique: true }],
+        // analyses keep their own indexes
+        analyses: [{ name: 'scanId_1_seq_1', key: { scanId: 1, seq: 1 }, unique: true }],
+      },
+      ['userId_1_name_1'],
+    )
+    await spacesMigration.up(db, useLogger('test'))
+    expect(dropped.sort()).toEqual(['tasks.custom_unique_name', 'tasks.userId_1_createdAt_-1__id_-1', 'uploads.userId_1_sha256_1'])
+    expect(indexes.tasks!.map((index) => index.name)).toEqual(['_id_', 'spaceId_1_name_1'])
+    expect(indexes.analyses).toHaveLength(1)
+  })
+
+  it('runs under the migrations lock and records schema version 2', async () => {
+    expect(SCHEMA_VERSION).toBe(2)
+    const { db, collection } = migrationDb({})
+    await collection('meta').insertOne({ _id: 'schema', version: 1 })
+    await collection('tasks').insertOne({ _id: 't1', userId: USER, name: 'echo' })
+    expect(await runMigrations(db, useLogger('test'))).toBe(2)
+    expect(collection('meta').docs[0]).toMatchObject({ _id: 'schema', version: 2 })
+    expect(collection('tasks').docs[0]).toMatchObject({ spaceId: USER, groupId: null })
+    expect(collection('locks').docs).toEqual([])
+    expect(await runMigrations(db, useLogger('test'))).toBe(2)
   })
 })
 

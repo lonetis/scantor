@@ -8,7 +8,13 @@ defineRouteMeta({
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
-      { name: 'task', in: 'path', required: true, description: 'Task id or one of your task names.', schema: { type: 'string', maxLength: 64 } },
+      {
+        name: 'task',
+        in: 'path',
+        required: true,
+        description: 'Task id, one of your task names, or <group>/<name> for a task of one of your groups (send the / as %2F).',
+        schema: { type: 'string', maxLength: 129 },
+      },
       { name: 'revision', in: 'path', required: true, description: 'Revision number, latest or revision id.', schema: { type: 'string', maxLength: 36 } },
       { name: 'wait', in: 'query', required: false, description: 'Seconds to wait for the revision to be ready or failed (0–120).', schema: { type: 'integer', minimum: 0, maximum: 120, default: 0 } },
     ],
@@ -23,7 +29,7 @@ defineRouteMeta({
 import { defineEventHandler } from 'h3'
 import { revisionParams, waitQuery } from '#shared/schemas/tasks'
 import { reloadRevision } from '../../../../../services/revisions'
-import { isRevisionSettled, toApiRevision } from '../../../../../services/revisions/mappers'
+import { apiRevision, isRevisionSettled } from '../../../../../services/revisions/mappers'
 import { requireUser, resolveTask, resolveTaskRevision } from '../../../../../utils/authz'
 import { useCollections } from '../../../../../utils/mongo'
 import { loadWithWait } from '../../../../../utils/wait'
@@ -41,5 +47,5 @@ export default defineEventHandler(async (event) => {
     settled: isRevisionSettled,
     watch: { collection: useCollections().revisions as never, id: revision._id },
   })
-  return toApiRevision(current)
+  return apiRevision(current)
 })

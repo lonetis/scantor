@@ -10,6 +10,7 @@ import { recordEvent } from '../nodes/events'
 import { schedulerRestartingCondition } from '../reconciler/scheduler'
 import { tryCompleteScan } from '../scans/completion'
 import { CONDITION_SEVERITY } from '../scans/conditions'
+import { subjectOf } from '../scans/events'
 import { clearScanCondition, raiseScanCondition } from './conditions'
 
 // Scheduler routes of the runtime API (docs/api.md §8.5–§8.7, docs/runtime.md §11): template resolutions, the
@@ -88,16 +89,19 @@ export async function recordResolution(principal: WorkerPrincipal, input: Resolv
     if (stored) return { stored: false, resolution: toApiResolution(stored) }
     throw staleEpoch(input.epoch, fresh.scheduling.epoch)
   }
-  await recordEvent({
-    type: 'scan.schedulingResolved',
-    level: 'info',
-    userId: scan.userId,
-    scanId: scan._id,
-    workerId: principal.worker.id,
-    message: `template ${input.template} resolved (${input.key})`,
-    data: { key: input.key, template: input.template, provenance: input.provenance },
-    at: now,
-  }, log)
+  await recordEvent(
+    {
+      type: 'scan.schedulingResolved',
+      level: 'info',
+      ...subjectOf(scan),
+      scanId: scan._id,
+      workerId: principal.worker.id,
+      message: `template ${input.template} resolved (${input.key})`,
+      data: { key: input.key, template: input.template, provenance: input.provenance },
+      at: now,
+    },
+    log,
+  )
   return { stored: true, resolution: toApiResolution(resolution) }
 }
 
@@ -182,32 +186,37 @@ export async function recordSchedulingDone(principal: WorkerPrincipal, input: Do
         message: `scheduling failed: ${input.error?.message ?? 'unknown error'}`,
         details: { error: input.error ? { ...input.error, at: isoDate(input.error.at) } : null },
       },
-      scan.userId,
       now,
     )
-    await recordEvent({
-      type: 'scan.schedulingFailed',
-      level: 'error',
-      userId: scan.userId,
-      scanId: scan._id,
-      workerId: principal.worker.id,
-      message: `scheduling failed: ${input.error?.message ?? 'unknown error'}`,
-      data: { error: input.error ? { ...input.error, at: isoDate(input.error.at) } : null },
-      at: now,
-    }, log)
+    await recordEvent(
+      {
+        type: 'scan.schedulingFailed',
+        level: 'error',
+        ...subjectOf(updated),
+        scanId: scan._id,
+        workerId: principal.worker.id,
+        message: `scheduling failed: ${input.error?.message ?? 'unknown error'}`,
+        data: { error: input.error ? { ...input.error, at: isoDate(input.error.at) } : null },
+        at: now,
+      },
+      log,
+    )
   } else {
-    await recordEvent({
-      type: 'scan.schedulingDone',
-      level: 'info',
-      userId: scan.userId,
-      scanId: scan._id,
-      workerId: principal.worker.id,
-      message: `scheduling finished with ${updated.scheduling.confirmed} analyses`,
-      data: { confirmed: updated.scheduling.confirmed },
-      at: now,
-    }, log)
+    await recordEvent(
+      {
+        type: 'scan.schedulingDone',
+        level: 'info',
+        ...subjectOf(updated),
+        scanId: scan._id,
+        workerId: principal.worker.id,
+        message: `scheduling finished with ${updated.scheduling.confirmed} analyses`,
+        data: { confirmed: updated.scheduling.confirmed },
+        at: now,
+      },
+      log,
+    )
   }
-  await clearScanCondition(scan._id, 'schedulerRestarting', scan.userId, {}, now)
+  await clearScanCondition(scan._id, 'schedulerRestarting', {}, now)
   await drainScheduler(principal.worker.id, principal.worker.nodeId, failed ? 'schedulingFailed' : 'schedulingDone', now)
   await tryCompleteScan(scan._id, 'schedulerDone')
   return { serverTime: Date.now(), scheduling: { state: current!.scheduling.state, confirmed: current!.scheduling.confirmed } }
@@ -230,13 +239,13 @@ export async function countSchedulerRestart(scanId: string, epoch: number, error
   const scan = await scans.findOneAndUpdate(
     { _id: scanId, 'scheduling.epoch': epoch, 'scheduling.state': { $in: [...UNFINISHED] } },
     { $inc: { 'scheduling.restarts': 1 }, $set: { updatedAt: now } },
-    { returnDocument: 'after', projection: { userId: 1, scheduling: 1 } },
+    { returnDocument: 'after', projection: { userId: 1, spaceId: 1, groupId: 1, scheduling: 1 } },
   )
   if (!scan) return null
   const restarts = scan.scheduling.restarts
   if (restarts <= maxRestarts) {
     const condition = { ...schedulerRestartingCondition(restarts, error), severity: CONDITION_SEVERITY.schedulerRestarting }
-    await raiseScanCondition(scanId, condition, scan.userId, now)
+    await raiseScanCondition(scanId, condition, now)
   } else {
     const failure: ScantorErrorDoc = {
       ...error,
@@ -253,11 +262,21 @@ export async function countSchedulerRestart(scanId: string, epoch: number, error
       await raiseScanCondition(
         scanId,
         { type: 'schedulingFailed', severity: 'error', reason: 'maxRestarts', message: failure.message, details: { error: { ...failure, at: isoDate(now) } } },
-        scan.userId,
         now,
       )
-      await recordEvent({ type: 'scan.schedulingFailed', level: 'error', userId: scan.userId, scanId, message: failure.message, data: { error: { ...failure, at: isoDate(now) } }, at: now }, log)
-      await clearScanCondition(scanId, 'schedulerRestarting', scan.userId, {}, now)
+      await recordEvent(
+        {
+          type: 'scan.schedulingFailed',
+          level: 'error',
+          ...subjectOf(scan),
+          scanId,
+          message: failure.message,
+          data: { error: { ...failure, at: isoDate(now) } },
+          at: now,
+        },
+        log,
+      )
+      await clearScanCondition(scanId, 'schedulerRestarting', {}, now)
       await tryCompleteScan(scanId, 'schedulingFailed')
     }
   }

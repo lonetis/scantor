@@ -4,7 +4,9 @@ import type { ExportScanBody } from '#shared/schemas/analyses'
 import type { Page } from '#shared/types/common'
 import type { Export } from '#shared/types/exports'
 import type { ExportFormat } from '#shared/utils/enums'
+import type { GroupRef } from '#shared/types/groups'
 import type { ExportDoc, JobDoc, ScanDoc } from '../../types/documents'
+import type { AccessFilter } from '../../utils/authz'
 import type { Config } from '../../utils/config'
 import { apiError, invalidState } from '../../utils/errors'
 import { cancelActiveJobs, createJob } from '../../utils/jobs'
@@ -13,16 +15,22 @@ import { findPage, type PageOptions } from '../../utils/pagination'
 import { deleteObject, isS3NotFound, presignDownload } from '../../utils/s3'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
 import { normalizeFieldPaths } from '../analyses/fields'
+import { loadGroupRefs, spaceFieldsOf } from '../groups/refs'
 import { analysisSecretSegments } from '../analyses/masking'
 import { assertNoSecretReference } from '../query/secrets'
 import { validateFilter } from '../query/validator'
+import { followScanSpace } from '../scans/follow'
 
 // Background exports (docs/api.md §4.15, docs/data-model.md §4.14, §6.9): an `exports` document plus an `export`
-// job that writes `exports/<userId>/<exportId>.<format>` to S3. Exports inherit the owner of their scan. A ready
-// export carries a presigned download (10 minutes, attachment), created anew for every representation.
+// job that writes `exports/<scanId>/<exportId>.<format>` to S3. Exports live in their scan's space (copied at create,
+// cascaded by a scan move, followed after the insert and again before the export is marked ready, followScanSpace);
+// `userId` is the user who requested the export. The key names neither the space nor the
+// creator, so moves never touch S3; exports of older versions keep their stored `key` (`exports/<userId>/…`), and
+// every delete goes by the stored key of each document, never by a prefix. A ready export carries a presigned
+// download (10 minutes, attachment), created anew for every representation.
 
-export function exportKey(userId: string, exportId: string, format: ExportFormat): string {
-  return `exports/${userId}/${exportId}.${format}`
+export function exportKey(scanId: string, exportId: string, format: ExportFormat): string {
+  return `exports/${scanId}/${exportId}.${format}`
 }
 
 /** The download file name: `scantor-<scanId>-<first 8 of exportId>.<format>`. */
@@ -30,10 +38,13 @@ export function exportFileName(doc: Pick<ExportDoc, '_id' | 'scanId' | 'format'>
   return `scantor-${doc.scanId}-${doc._id.slice(0, 8)}.${doc.format}`
 }
 
-export async function toApiExport(doc: ExportDoc): Promise<Export> {
+/** `groups`: the group refs of the response (loadGroupRefs), holding the export's group. */
+export async function toApiExport(doc: ExportDoc, groups?: ReadonlyMap<string, GroupRef>): Promise<Export> {
+  const refs = groups ?? (await loadGroupRefs([doc.groupId]))
   const representation: Export = {
     id: doc._id,
     userId: doc.userId,
+    ...spaceFieldsOf(doc, refs),
     scanId: doc.scanId,
     format: doc.format,
     filter: doc.filter,
@@ -94,11 +105,12 @@ export function assertExportable(scan: Pick<ScanDoc, 'state'>): void {
   }
 }
 
-/** exportScan: inserts the export `queued` and its job. */
+/** exportScan: inserts the export `queued` (in the scan's space, created by `actorId`) and its job. */
 export async function createExport(
   scan: ScanDoc,
   body: ExportScanBody,
   config: Pick<Config, 'exportRetentionDays'>,
+  actorId: string,
   exports: Collection<ExportDoc> = useCollections().exports,
 ): Promise<ExportDoc> {
   assertExportable(scan)
@@ -108,14 +120,16 @@ export async function createExport(
   const id = randomUUID()
   const doc: ExportDoc = {
     _id: id,
-    userId: scan.userId,
+    userId: actorId,
+    spaceId: scan.spaceId,
+    groupId: scan.groupId,
     scanId: scan._id,
     format: body.format,
     filter,
     fields,
     afterSeq: body.afterSeq ?? null,
     state: 'queued',
-    key: exportKey(scan.userId, id, body.format),
+    key: exportKey(scan._id, id, body.format),
     bytes: 0,
     rows: 0,
     error: null,
@@ -129,7 +143,14 @@ export async function createExport(
   await exports.insertOne(doc)
   let job: JobDoc
   try {
-    ;({ job } = await createJob({ kind: 'export', userId: scan.userId, subject: { kind: 'export', id }, params: { exportId: id } }))
+    ;({ job } = await createJob({
+      kind: 'export',
+      userId: actorId,
+      spaceId: scan.spaceId,
+      groupId: scan.groupId,
+      subject: { kind: 'export', id },
+      params: { exportId: id },
+    }))
   } catch (error) {
     // Without its job the export would stay queued forever.
     await exports.deleteOne({ _id: id }).catch(() => undefined)
@@ -137,18 +158,25 @@ export async function createExport(
   }
   await exports.updateOne({ _id: id }, { $set: { jobId: job._id } })
   doc.jobId = job._id
+  // A move of the scan that cascaded after the route read the scan left the export and its job in the old space.
+  const space = await followScanSpace(scan._id, doc, { exportIds: [id], jobIds: [job._id] })
+  doc.spaceId = space.spaceId
+  doc.groupId = space.groupId
   return doc
 }
 
+/** listExports: `access` is the caller's space filter (accessFilter, awaited by the route). */
 export async function listExports(
-  owner: { userId?: string },
+  access: AccessFilter,
   scanId: string | undefined,
   options: PageOptions,
   exports: Collection<ExportDoc> = useCollections().exports,
 ): Promise<Page<Export>> {
-  const clauses: Filter<ExportDoc>[] = [owner]
+  const clauses: Filter<ExportDoc>[] = [access]
   if (scanId) clauses.push({ scanId: scanId.toLowerCase() })
-  return findPage(exports, { $and: clauses }, options, toApiExport)
+  const page = await findPage(exports, { $and: clauses }, options, (doc) => doc)
+  const groups = await loadGroupRefs(page.items.map((doc) => doc.groupId))
+  return { items: await Promise.all(page.items.map((doc) => toApiExport(doc, groups))), nextCursor: page.nextCursor }
 }
 
 /** deleteExport: the S3 object (if written), then the document; a running export job is cancelled first. */

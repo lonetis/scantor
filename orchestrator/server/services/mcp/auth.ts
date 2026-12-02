@@ -8,8 +8,8 @@ import {
   DEFAULT_API_KEY_PATTERN,
   EDITOR_API_KEY_PATTERN,
   effectiveAdmin,
+  type CredentialPrincipal,
   toUserRole,
-  type UserPrincipal,
 } from '../../utils/principal'
 import { isUserBanned, toCachedUser } from '../../utils/user-cache'
 import { hasOAuthConsent } from '../../utils/users'
@@ -25,7 +25,8 @@ export interface AccessTokenClaims {
 
 // Authentication of `/mcp` (docs/mcp.md §3): OAuth access tokens verified by requireMcpAuth (in server.ts) and
 // re-checked per request (user exists, not banned, consent exists), or scantor API keys (level `write`, `admin` for
-// an admin's `default` key). Both become user principals `via: 'mcp'`.
+// an admin's `default` key). Both become user principals `via: 'mcp'` without memberships (CredentialPrincipal): `/mcp`
+// touches no resource, and every tool call's REST request reads the memberships fresh.
 
 /** The API key of an `/mcp` request (`x-api-key` or `Authorization: Bearer sk_scantor_…`), if any. */
 export function mcpApiKeyOf(headers: Headers): string | null {
@@ -40,7 +41,7 @@ export function mcpApiKeyOf(headers: Headers): string | null {
  * request's `origin`. A lookup that fails (database outage) throws 503 `unavailable` (utils/credential-lookup.ts),
  * which `/mcp` answers without an OAuth challenge.
  */
-export async function principalFromApiKey(key: string, origin: RequestOrigin = 'public'): Promise<UserPrincipal | null> {
+export async function principalFromApiKey(key: string, origin: RequestOrigin = 'public'): Promise<CredentialPrincipal | null> {
   if (!DEFAULT_API_KEY_PATTERN.test(key) && !EDITOR_API_KEY_PATTERN.test(key)) return null
   const { result: session } = await lookupSession(new Headers({ 'x-api-key': key }), origin)
   if (!session || isUserBanned(toCachedUser(session.user))) return null
@@ -69,7 +70,7 @@ export function tokenScopes(claims: AccessTokenClaims): string[] {
  * Per-request checks of an OAuth access token (docs/mcp.md §3.6): the user exists and is not banned, the client
  * still has a consent row, and the level follows from the scopes and the user's role.
  */
-export async function principalFromToken(claims: AccessTokenClaims): Promise<UserPrincipal | null> {
+export async function principalFromToken(claims: AccessTokenClaims): Promise<CredentialPrincipal | null> {
   if (!claims.sub) return null
   const ctx = await useAuthContext()
   const user = (await ctx.internalAdapter.findUserById(claims.sub)) as Record<string, unknown> | null

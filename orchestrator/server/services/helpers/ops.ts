@@ -1,7 +1,8 @@
 import type { Readable, Writable } from 'node:stream'
 import type { Config } from '../../utils/config'
-import { executeHelper, useHelperRuntime } from './executor'
+import { ensureSpaceDirsWith, executeHelper, executeMove, GroupGoneError, useHelperRuntime } from './executor'
 import { checkHelperResult, HelperError, type HelperErrorContext, isHelperCode, parseHelperStdout } from './protocol'
+import { groupSpace, type HelperTarget, personalSpace, spaceFlags, spaceKey, type WorkspaceSpace } from './space'
 import type {
   CommitExpectation,
   CommitOutput,
@@ -24,8 +25,10 @@ import type {
 
 // Typed workspace operations (docs/editor.md §9.4): each builds the exact flags of `scantor workspace <op>`, runs the
 // helper and parses its single JSON document. Limits are passed as flags, never through the environment
-// (docs/editor.md §9.2). Folder operations take a FolderRef: a task name, or `{script: name}` for a script folder
-// (`--script <name>`); the helper alone maps it to a path.
+// (docs/editor.md §9.2). Every operation on a workspace takes a HelperTarget first: the space whose workspace it acts on
+// (the document's space: `helperTarget(doc, actorId)`, never its creator) and the acting user, whose helper slots it
+// uses. Folder operations take a FolderRef: a task name, or `{script: name}` for a script folder (`--script <name>`);
+// the helper alone maps it to a path.
 
 export const FILE_LIST_MAX_ENTRIES = 5000
 export const FILE_READ_MAX_BYTES = 1024 ** 2
@@ -37,6 +40,11 @@ function limitFlags(config: Config, which: { files?: boolean; bytes?: boolean; w
   if (which.workspace) flags.push('--max-workspace-bytes', String(config.workspaceMaxBytes))
   if (which.pack) flags.push('--max-pack-bytes', String(config.taskMaxPackBytes))
   return flags
+}
+
+/** The run options of a target: the space it mounts and the actor whose slots it uses. */
+function on(target: HelperTarget): Pick<HelperRunOptions, 'space' | 'actorId'> {
+  return target.actorId === undefined ? { space: target.space } : { space: target.space, actorId: target.actorId }
 }
 
 async function runJson<T>(op: HelperOp, options: HelperRunOptions, secrets: readonly string[] = [], context: HelperErrorContext = {}): Promise<T> {
@@ -61,68 +69,107 @@ export function folderArgs(ref: FolderRef): string[] {
   return [`--${kind}`, name]
 }
 
-// ── user directories ────────────────────────────────────────────────────────
+// ── space directories ───────────────────────────────────────────────────────
 
-/** Removes the user's workspace and editor-home directories (`purge`, user deletion). */
+/**
+ * Creates the directories of a space once per process (`init`): a user's workspace and editor home directories, or a
+ * group's workspace `groups/<groupId>`. Every other operation does it itself; the editor calls it for the user and each
+ * group before it mounts their subpaths (Docker refuses a missing subpath).
+ */
+export function ensureSpaceDirs(space: WorkspaceSpace): Promise<void> {
+  return ensureSpaceDirsWith(useHelperRuntime(), space)
+}
+
+/** Removes the user's workspace and editor-home directories (`purge --user`, user deletion); group workspaces stay. */
 export async function purgeUserDirs(userId: string): Promise<{ removed: string[] }> {
-  return runJson('purge', { userId, args: ['--user', userId] })
+  const space = personalSpace(userId)
+  return runJson('purge', { space, args: spaceFlags(space) })
+}
+
+/**
+ * Removes a group's workspace `groups/<groupId>` (`purge --group`, group deletion), under the group space's exclusive
+ * lock; untracked folders members created in their editors go with it.
+ */
+export async function purgeGroupDirs(groupId: string): Promise<{ removed: string[] }> {
+  const space = groupSpace(groupId)
+  return runJson('purge', { space, args: spaceFlags(space) })
+}
+
+/**
+ * Moves a task or script folder from one space's workspace into another's (`move`, rebinding a task or script). It
+ * initialises the target space, holds the exclusive locks of both spaces in sorted key order and checks the target
+ * workspace cap. Idempotent: when the folder is already in the target (and gone from the source) it answers
+ * `{moved: false}`. Fails with HelperError: helper code `exists` (409 alreadyExists: a folder of that name is in the
+ * target, also an untracked one), `notFound` (404: in neither space), `workspaceFull` (413 payloadTooLarge), `invalidPath`
+ * (422: a symlink in either path).
+ */
+export async function moveFolder(input: { from: WorkspaceSpace; to: WorkspaceSpace; actorId?: string }, folder: FolderRef): Promise<{ moved: boolean }> {
+  const op: HelperOp = 'move'
+  const result = await executeMove({
+    from: input.from,
+    to: input.to,
+    actorId: input.actorId,
+    args: ['--from', spaceKey(input.from), '--to', spaceKey(input.to), ...folderArgs(folder), ...limitFlags(config(), { workspace: true })],
+  })
+  checkHelperResult(op, result)
+  return parseHelperStdout<{ moved: boolean }>(op, result)
 }
 
 // ── browsing ────────────────────────────────────────────────────────────────
 
-export async function listFiles(userId: string, folder: FolderRef, options: { path: string; recursive: boolean }): Promise<ListOutput> {
+export async function listFiles(target: HelperTarget, folder: FolderRef, options: { path: string; recursive: boolean }): Promise<ListOutput> {
   return runJson('list', {
-    userId,
+    ...on(target),
     args: [...folderArgs(folder), '--path', options.path, `--recursive=${options.recursive}`, '--max-entries', String(FILE_LIST_MAX_ENTRIES)],
   })
 }
 
-/** `list --archive`: lists a revision snapshot streamed on stdin (no volume mounted). */
-export async function listArchive(userId: string, archive: Readable, options: { path: string; recursive: boolean }): Promise<ListOutput> {
+/** `list --archive`: lists a revision snapshot streamed on stdin (no volume mounted; the actor's helper slots). */
+export async function listArchive(actorId: string, archive: Readable, options: { path: string; recursive: boolean }): Promise<ListOutput> {
   return runJson('list', {
-    userId,
+    actorId,
     stdin: archive,
     args: ['--archive', '--path', options.path, `--recursive=${options.recursive}`, '--max-entries', String(FILE_LIST_MAX_ENTRIES)],
   })
 }
 
-export async function readFile(userId: string, folder: FolderRef, path: string): Promise<ReadOutput> {
-  return runJson('read', { userId, args: [...folderArgs(folder), '--path', path, '--max-bytes', String(FILE_READ_MAX_BYTES)] })
+export async function readFile(target: HelperTarget, folder: FolderRef, path: string): Promise<ReadOutput> {
+  return runJson('read', { ...on(target), args: [...folderArgs(folder), '--path', path, '--max-bytes', String(FILE_READ_MAX_BYTES)] })
 }
 
-/** `read --archive`: reads one file of a revision snapshot streamed on stdin (no volume mounted). */
-export async function readArchive(userId: string, archive: Readable, path: string): Promise<ReadOutput> {
-  return runJson('read', { userId, stdin: archive, args: ['--archive', '--path', path, '--max-bytes', String(FILE_READ_MAX_BYTES)] })
+/** `read --archive`: reads one file of a revision snapshot streamed on stdin (no volume mounted; the actor's helper slots). */
+export async function readArchive(actorId: string, archive: Readable, path: string): Promise<ReadOutput> {
+  return runJson('read', { actorId, stdin: archive, args: ['--archive', '--path', path, '--max-bytes', String(FILE_READ_MAX_BYTES)] })
 }
 
 // ── writing ─────────────────────────────────────────────────────────────────
 
 export type FileContentInput = string | { base64: string }
 
-export async function writeFiles(userId: string, folder: FolderRef, files: Record<string, FileContentInput>): Promise<WriteFilesOutput> {
+export async function writeFiles(target: HelperTarget, folder: FolderRef, files: Record<string, FileContentInput>): Promise<WriteFilesOutput> {
   return runJson('write-files', {
-    userId,
+    ...on(target),
     stdin: Buffer.from(JSON.stringify({ files }), 'utf8'),
     args: [...folderArgs(folder), ...limitFlags(config(), { files: true, bytes: true, workspace: true })],
   })
 }
 
-export async function deleteFiles(userId: string, folder: FolderRef, path: string, recursive: boolean): Promise<DeleteFilesOutput> {
-  return runJson('delete-files', { userId, args: [...folderArgs(folder), '--path', path, `--recursive=${recursive}`] })
+export async function deleteFiles(target: HelperTarget, folder: FolderRef, path: string, recursive: boolean): Promise<DeleteFilesOutput> {
+  return runJson('delete-files', { ...on(target), args: [...folderArgs(folder), '--path', path, `--recursive=${recursive}`] })
 }
 
 /** Removes a whole folder (`delete-files --path "" --recursive`, task and script deletion). Missing folders are fine. */
-export async function deleteFolder(userId: string, folder: FolderRef): Promise<void> {
+export async function deleteFolder(target: HelperTarget, folder: FolderRef): Promise<void> {
   try {
-    await deleteFiles(userId, folder, '', true)
+    await deleteFiles(target, folder, '', true)
   } catch (error) {
     if (!isHelperCode(error, 'notFound')) throw error
   }
 }
 
 /** Removes a whole task folder (task deletion). Missing folders are fine. */
-export async function deleteTaskFolder(userId: string, task: string): Promise<void> {
-  await deleteFolder(userId, task)
+export async function deleteTaskFolder(target: HelperTarget, task: string): Promise<void> {
+  await deleteFolder(target, task)
 }
 
 /** A task scaffold renders a template's entry; a script scaffold renders the language's script scaffold (no template). */
@@ -130,12 +177,12 @@ export type ScaffoldInput =
   | { task: string; language: string; template: string; description?: string }
   | { script: string; language: string; description?: string }
 
-export async function scaffold(userId: string, input: ScaffoldInput): Promise<{ workspace: WorkspaceSummary }> {
+export async function scaffold(target: HelperTarget, input: ScaffoldInput): Promise<{ workspace: WorkspaceSummary }> {
   const cfg = config()
   const folder = 'script' in input ? folderArgs({ script: input.script }) : folderArgs({ task: input.task })
   const template = 'script' in input ? [] : ['--template', input.template]
   return runJson('scaffold', {
-    userId,
+    ...on(target),
     // The scaffold renders BaseImage from the image pair of this deployment (docs/tasks.md §12.1).
     env: { SCANTOR_IMAGE_PREFIX: cfg.imagePrefix, SCANTOR_IMAGE_TAG: cfg.imageTag },
     args: [
@@ -155,9 +202,9 @@ export async function scaffold(userId: string, input: ScaffoldInput): Promise<{ 
  * `extract`: unpacks an uploaded folder archive into a new staging directory and validates its manifest; `kind: 'script'`
  * expects `scantor-script.yaml` instead of `scantor.yaml` (`--kind script`).
  */
-export async function extract(userId: string, stagingId: string, archive: Readable, options: { kind?: FolderKind } = {}): Promise<ExtractOutput> {
+export async function extract(target: HelperTarget, stagingId: string, archive: Readable, options: { kind?: FolderKind } = {}): Promise<ExtractOutput> {
   return runJson('extract', {
-    userId,
+    ...on(target),
     stdin: archive,
     args: [
       '--staging',
@@ -176,7 +223,7 @@ export interface GitHelperAccess {
 }
 
 export async function gitClone(
-  userId: string,
+  target: HelperTarget,
   input: { url: string; ref: string; path: string; stagingId: string },
   access: GitHelperAccess,
 ): Promise<GitCloneOutput> {
@@ -184,7 +231,7 @@ export async function gitClone(
   return runJson(
     'git-clone',
     {
-      userId,
+      ...on(target),
       network: 'egress',
       env: access.env,
       args: [
@@ -205,7 +252,7 @@ export async function gitClone(
 }
 
 export async function gitPull(
-  userId: string,
+  target: HelperTarget,
   input: { task: string; url: string; ref: string; path: string; baseCommit: string; stagingId: string },
   access: GitHelperAccess,
 ): Promise<GitPullOutput> {
@@ -213,7 +260,7 @@ export async function gitPull(
   return runJson(
     'git-pull',
     {
-      userId,
+      ...on(target),
       network: 'egress',
       env: access.env,
       args: [
@@ -240,9 +287,9 @@ export async function gitPull(
 /** `commit`: swaps a staged tree into the folder named by `task` or `script`, if its current hash is `expect`. */
 export type CommitInput = { stagingId: string; expect: CommitExpectation; from?: string } & WorkspaceFolder
 
-export async function commit(userId: string, input: CommitInput): Promise<CommitOutput> {
+export async function commit(target: HelperTarget, input: CommitInput): Promise<CommitOutput> {
   return runJson('commit', {
-    userId,
+    ...on(target),
     args: [
       '--staging',
       input.stagingId,
@@ -255,18 +302,27 @@ export async function commit(userId: string, input: CommitInput): Promise<Commit
   })
 }
 
-/** Removes a staging directory; failures are not fatal for the caller (helpers also expire staging after 1 h). */
-export async function discard(userId: string, stagingId: string): Promise<void> {
-  await runJson('discard', { userId, args: ['--staging', stagingId] })
+/**
+ * Removes a staging directory; failures are not fatal for the caller (helpers also expire staging after 1 h). Done
+ * without a helper when the target is a group that is gone or being deleted: its purge removes the staging directories
+ * with the group workspace, and `init` refuses to create that workspace again (GroupGoneError).
+ */
+export async function discard(target: HelperTarget, stagingId: string): Promise<void> {
+  try {
+    await runJson('discard', { ...on(target), args: ['--staging', stagingId] })
+  } catch (error) {
+    if (error instanceof GroupGoneError) return
+    throw error
+  }
 }
 
 // ── snapshots ───────────────────────────────────────────────────────────────
 
 /** `snapshot --hash-only`: the current summary of a folder, or null when the folder does not exist. */
-export async function snapshotHash(userId: string, folder: FolderRef): Promise<WorkspaceSummary | null> {
+export async function snapshotHash(target: HelperTarget, folder: FolderRef): Promise<WorkspaceSummary | null> {
   try {
     return await runJson<WorkspaceSummary>('snapshot', {
-      userId,
+      ...on(target),
       args: [...folderArgs(folder), '--hash-only', ...limitFlags(config(), { files: true, bytes: true, pack: true })],
     })
   } catch (error) {
@@ -282,13 +338,13 @@ export async function snapshotHash(userId: string, folder: FolderRef): Promise<W
  * without an error, so its readers end with a premature close instead of waiting forever. Callers discard partial
  * output when this rejects.
  */
-export async function snapshotStream(userId: string, folder: FolderRef, sink: Writable, signal?: AbortSignal): Promise<SnapshotSummary> {
+export async function snapshotStream(target: HelperTarget, folder: FolderRef, sink: Writable, signal?: AbortSignal): Promise<SnapshotSummary> {
   const op: HelperOp = 'snapshot'
   let result: HelperResult
   try {
     result = await executeHelper(
       op,
-      { userId, args: [...folderArgs(folder), ...limitFlags(config(), { files: true, bytes: true, pack: true })], signal },
+      { ...on(target), args: [...folderArgs(folder), ...limitFlags(config(), { files: true, bytes: true, pack: true })], signal },
       { stdout: sink },
     )
   } catch (error) {

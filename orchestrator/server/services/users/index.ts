@@ -13,7 +13,10 @@ import { type AuthUser, findAuthUser, toAuthUser } from '../../utils/users'
 
 const EMPTY_USAGE: UserUsage = { activeWorkers: 0, tasks: 0, scans: 0 }
 
-/** Usage counters of several users in three grouped queries. */
+/**
+ * Usage counters of several users' PERSONAL spaces (the space their `maxWorkers` caps; docs/data-model.md §2.2) in
+ * three grouped queries. Group resources a user created count for the group, not here.
+ */
 export async function usageOf(userIds: string[]): Promise<Map<string, UserUsage>> {
   const { workers, tasks, scans } = useCollections()
   const usage = new Map<string, UserUsage>(userIds.map((id) => [id, { ...EMPTY_USAGE }]))
@@ -24,7 +27,10 @@ export async function usageOf(userIds: string[]): Promise<Map<string, UserUsage>
     field: keyof UserUsage,
   ) => {
     const rows = await (collection as typeof workers)
-      .aggregate<{ _id: string; n: number }>([{ $match: { userId: { $in: userIds }, ...filter } }, { $group: { _id: '$userId', n: { $sum: 1 } } }])
+      .aggregate<{ _id: string; n: number }>([
+        { $match: { spaceId: { $in: userIds }, groupId: null, ...filter } },
+        { $group: { _id: '$spaceId', n: { $sum: 1 } } },
+      ])
       .toArray()
     for (const row of rows) {
       const entry = usage.get(row._id)

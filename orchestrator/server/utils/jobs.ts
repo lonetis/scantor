@@ -16,7 +16,7 @@ import { useCollections } from './mongo'
  *   registerJobKind('scanDelete', {
  *     component: 'reconciler',           // which SCANTOR_COMPONENTS member runs it (docs/data-model.md §4.12)
  *     concurrency: 2,                    // or (config) => config.buildConcurrency
- *     perUserConcurrency: undefined,     // optional cap per job owner (exports)
+ *     perUserConcurrency: undefined,     // optional cap per space of the subject (exports, bundles, script runs)
  *     maxAttempts: 5,                    // default for jobs created without maxAttempts
  *     refundAttemptOnStop: undefined,    // optional: a requeue at runner stop does not count the attempt
  *     async handler(job, ctx) {
@@ -28,7 +28,7 @@ import { useCollections } from './mongo'
  *     async onRequeued(job, ctx) { … },       // optional: a running job went back to queued (stop, lease expiry, retry)
  *   })
  *
- * Creating a job (API handlers): `await createJob({ kind, userId, subject, params })` inserts it `queued`; a
+ * Creating a job (API handlers): `await createJob({ kind, userId, spaceId, groupId, subject, params })` inserts it `queued`; a
  * second active job of the same kind and subject is refused by the partial unique index and the existing one is
  * returned (`created: false`). The runner claims queued jobs FIFO per kind with a 30 s lease renewed every 10 s,
  * retries failed attempts with exponential backoff (`notBefore`), requeues jobs whose lease expired, and enforces
@@ -58,7 +58,10 @@ export interface JobKindDefinition {
   component: OrchestratorComponent
   /** maximum number of jobs of this kind running at once in this process */
   concurrency: number | ((config: Config) => number)
-  /** optional maximum number of jobs of this kind running at once per owner (`userId`) */
+  /**
+   * optional maximum number of jobs of this kind running at once per space (`spaceId`: a personal space or a group
+   * space, whoever started them; jobs without a space count per `userId`)
+   */
   perUserConcurrency?: number | ((config: Config) => number)
   /** default for jobs created without `maxAttempts` */
   maxAttempts?: number
@@ -147,7 +150,15 @@ jobEvents.setMaxListeners(50)
 
 export interface CreateJobInput {
   kind: JobKind
+  /** the creator: the user whose action created the job, not the subject's creator (null for system jobs) */
   userId: string | null
+  /**
+   * the subject's space, copied from the subject document (null for system jobs without a space, for example node jobs);
+   * listJobs, getJob, the per-space concurrency and the user purge key on it
+   */
+  spaceId: string | null
+  /** spaceId for a group space, else null */
+  groupId: string | null
   subject: { kind: JobSubjectKind; id: string }
   params?: Record<string, unknown>
   maxAttempts?: number
@@ -172,6 +183,8 @@ export async function createJob(
     _id: randomUUID(),
     kind: input.kind,
     userId: input.userId,
+    spaceId: input.spaceId,
+    groupId: input.groupId,
     subject: input.subject,
     state: 'queued',
     active: true,

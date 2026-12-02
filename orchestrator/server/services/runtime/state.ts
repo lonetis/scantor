@@ -92,7 +92,7 @@ export function runtimeReportFields(role: WorkerRole, report: Pick<StateReport, 
   return { lastSeenAt: now, scheduler: { published, confirmed, nacked, backpressure } }
 }
 
-type PolledScan = Pick<ScanDoc, '_id' | 'state' | 'scheduling' | 'userId' | 'conditions'>
+type PolledScan = Pick<ScanDoc, '_id' | 'state' | 'scheduling' | 'conditions'>
 
 export interface RuntimeStateResponse {
   serverTime: number
@@ -112,7 +112,7 @@ export async function handleRuntimeState(principal: WorkerPrincipal, report: Sta
       [{ $set: { runtime: mergeRuntime(runtimeReportFields(identity.role, report, now)), 'processes.running': report.processes.running, updatedAt: now } }],
       { returnDocument: 'after' },
     ),
-    scans.findOne({ _id: identity.scanId }, { projection: { state: 1, scheduling: 1, userId: 1, conditions: 1 } }) as Promise<PolledScan | null>,
+    scans.findOne({ _id: identity.scanId }, { projection: { state: 1, scheduling: 1, conditions: 1 } }) as Promise<PolledScan | null>,
   ])
   if (!worker) {
     forgetWorker(identity.id)
@@ -129,7 +129,7 @@ export async function handleRuntimeState(principal: WorkerPrincipal, report: Sta
   if (action === 'stop') forgetWorker(identity.id)
   else recordWorkerBusy({ workerId: identity.id, scanId: identity.scanId, nodeId: identity.nodeId, busy: report.busy, at: now })
   if (action === 'run' && scan && schedulerRunsAgain(scan, worker, report, now)) {
-    await clearScanCondition(scan._id, 'schedulerRestarting', scan.userId, {}, now, new Date(now.getTime() - MIN_RESTART_BACKOFF_MS))
+    await clearScanCondition(scan._id, 'schedulerRestarting', {}, now, new Date(now.getTime() - MIN_RESTART_BACKOFF_MS))
   }
   if (worker.runtime === null) log.debug('state poll before the first bootstrap', { workerId: identity.id })
   return {

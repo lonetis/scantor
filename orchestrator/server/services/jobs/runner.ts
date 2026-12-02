@@ -18,7 +18,7 @@ import type { Logger } from '../../utils/logger'
 
 // The jobs runner of one component (docs/architecture.md §4.1 "jobs runner", docs/data-model.md §6.8). It claims
 // queued jobs of its kinds with a lease, renews leases while handlers run, persists cursors through the handler
-// context, retries with exponential backoff, enforces per-kind (and optional per-user) concurrency, requeues jobs
+// context, retries with exponential backoff, enforces per-kind (and optional per-space) concurrency, requeues jobs
 // whose lease expired because their runner died, and puts a job that defers itself (JobDeferredError) back to
 // `queued` until its time comes, so waiting holds no slot. All writes are conditional on the lease owner. Whenever a
 // running job goes back to `queued` (stop, lease expiry, retryable failure), the kind's onRequeued hook resets the
@@ -46,6 +46,14 @@ export interface JobsRunnerOptions {
   pollMs?: number
   /** lease renewal and expiry sweep interval (default JOB_RENEW_MS) */
   renewMs?: number
+}
+
+/**
+ * The key of the per-space concurrency (JobKindDefinition.perUserConcurrency): the subject's space, so the jobs of a
+ * group space count together whoever started them; a job without a space counts per user, a system job not at all.
+ */
+export function spaceKeyOf(job: Pick<JobDoc, 'spaceId' | 'userId'>): string | null {
+  return job.spaceId ?? job.userId
 }
 
 export function backoffDelay(attempts: number, backoff = DEFAULT_BACKOFF): number {
@@ -145,10 +153,10 @@ export class JobsRunner {
     }
   }
 
-  private countRunning(kind: JobKind, userId?: string | null): number {
+  private countRunning(kind: JobKind, space?: string): number {
     let count = 0
     for (const entry of this.running.values()) {
-      if (entry.job.kind === kind && (userId === undefined || entry.job.userId === userId)) count++
+      if (entry.job.kind === kind && (space === undefined || spaceKeyOf(entry.job) === space)) count++
     }
     return count
   }
@@ -156,13 +164,18 @@ export class JobsRunner {
   private async claim(kind: JobKind, definition: JobKindDefinition): Promise<JobDoc | null> {
     const now = this.now()
     const filter: Filter<JobDoc> = { state: 'queued', kind, notBefore: { $lte: now } }
-    const perUser = this.limit(definition.perUserConcurrency)
-    if (perUser !== undefined) {
+    const perSpace = this.limit(definition.perUserConcurrency)
+    if (perSpace !== undefined) {
       const busy = new Set<string>()
       for (const entry of this.running.values()) {
-        if (entry.job.kind === kind && entry.job.userId && this.countRunning(kind, entry.job.userId) >= perUser) busy.add(entry.job.userId)
+        const space = spaceKeyOf(entry.job)
+        if (entry.job.kind === kind && space !== null && this.countRunning(kind, space) >= perSpace) busy.add(space)
       }
-      if (busy.size > 0) filter.userId = { $nin: [...busy] }
+      // Neither a job of a busy space nor, for a job without a space, one of a busy user.
+      if (busy.size > 0) {
+        filter.spaceId = { $nin: [...busy] }
+        filter.$or = [{ spaceId: { $ne: null } }, { userId: { $nin: [...busy] } }]
+      }
     }
     return this.options.jobs.findOneAndUpdate(
       filter,

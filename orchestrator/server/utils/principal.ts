@@ -25,7 +25,19 @@ export interface UserPrincipal {
   apiKey?: { id: string; configId: ApiKeyConfigId }
   /** via mcp */
   mcp?: { clientId: string | null; level: McpLevel; operationId: string }
+  /**
+   * the ids of the live groups the user is a member of, read fresh for every request by the auth middleware (never
+   * from the user cache or an MCP snapshot); with the user's own id they are the spaces the caller can access
+   */
+  groupIds: string[]
 }
+
+/**
+ * A user principal without memberships: what a credential resolves to before the auth middleware adds the memberships
+ * (sessions and API keys), what `/mcp` authenticates and what an internal capability carries (docs/auth.md §5.2). The
+ * REST request of a tool call re-reads the memberships, so a capability never replays them from mint time.
+ */
+export type CredentialPrincipal = Omit<UserPrincipal, 'groupIds'>
 
 export interface NodePrincipal {
   kind: 'node'
@@ -53,14 +65,19 @@ export interface SetupPrincipal {
 }
 
 /**
- * The container of one running script run (`/api/script-runtime/*`): it acts for the run's owner (the script's owner)
- * and may read only the scans the run was started with.
+ * The container of one running script run (`/api/script-runtime/*`): it acts in the run's space (the script's space)
+ * and may read only the scans the run was started with, while they are in that space.
  */
 export interface ScriptRunPrincipal {
   kind: 'scriptRun'
   scriptRun: {
     id: string
+    /** the run's creator (the user who started it) */
     userId: string
+    /** the run's space (the script's): the user id of a personal space or the group id */
+    spaceId: string
+    /** spaceId for a group space, else null */
+    groupId: string | null
     scriptId: string
     scanIds: string[]
     /** analyses per stream of a sample run; null = all */

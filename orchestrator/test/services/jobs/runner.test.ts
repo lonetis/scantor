@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JobDoc } from '../../../server/types/documents'
 import type { Config } from '../../../server/utils/config'
 import { cancelActiveJobs, createJob, FatalJobError, JobDeferredError, type JobKindDefinition, JOB_LEASE_MS } from '../../../server/utils/jobs'
-import { backoffDelay, JobsRunner } from '../../../server/services/jobs/runner'
+import { backoffDelay, JobsRunner, spaceKeyOf } from '../../../server/services/jobs/runner'
 import { type Logger, useLogger } from '../../../server/utils/logger'
 import { FakeCollection } from '../../helpers/fake-collection'
 
 // The jobs runner (docs/data-model.md §4.12, §6.8): leased claims, cursors, retries with backoff, per-kind and
-// per-user concurrency, lease expiry and cancellation.
+// per-space concurrency, lease expiry and cancellation.
 
 const config = {} as Config
 const log = useLogger('test').child({})
@@ -43,8 +43,12 @@ function job(id: string): JobDoc {
   return found as unknown as JobDoc
 }
 
-async function create(kind: JobDoc['kind'], subjectId: string, userId: string | null = 'u1', maxAttempts?: number) {
-  return (await createJob({ kind, userId, subject: { kind: 'scan', id: subjectId }, ...(maxAttempts ? { maxAttempts } : {}) }, jobs.asCollection())).job
+/** A job of `userId`'s personal space, or of the space `space` (a group id) when given. */
+async function create(kind: JobDoc['kind'], subjectId: string, userId: string | null = 'u1', maxAttempts?: number, space?: string) {
+  const spaceFields = space !== undefined ? { spaceId: space, groupId: space } : { spaceId: userId, groupId: null }
+  return (
+    await createJob({ kind, userId, ...spaceFields, subject: { kind: 'scan', id: subjectId }, ...(maxAttempts ? { maxAttempts } : {}) }, jobs.asCollection())
+  ).job
 }
 
 function deferred() {
@@ -68,12 +72,23 @@ afterEach(async () => {
 describe('createJob', () => {
   it('inserts a queued active job', async () => {
     const created = await create('scanDelete', 's1')
-    expect(created).toMatchObject({ kind: 'scanDelete', state: 'queued', active: true, attempts: 0, maxAttempts: 5, cursor: {}, lease: null })
+    expect(created).toMatchObject({
+      kind: 'scanDelete',
+      state: 'queued',
+      active: true,
+      attempts: 0,
+      maxAttempts: 5,
+      cursor: {},
+      lease: null,
+      userId: 'u1',
+      spaceId: 'u1',
+      groupId: null,
+    })
   })
 
   it('returns the active job of the same kind and subject instead of a second one', async () => {
     const first = await create('scanDelete', 's1')
-    const second = await createJob({ kind: 'scanDelete', userId: 'u1', subject: { kind: 'scan', id: 's1' } }, jobs.asCollection())
+    const second = await createJob({ kind: 'scanDelete', userId: 'u1', spaceId: 'u1', groupId: null, subject: { kind: 'scan', id: 's1' } }, jobs.asCollection())
     expect(second).toEqual({ job: expect.objectContaining({ _id: first._id }), created: false })
     expect(jobs.docs).toHaveLength(1)
   })
@@ -179,6 +194,41 @@ describe('JobsRunner', () => {
     expect(started.sort()).toEqual(['alice:e1', 'bob:e3'])
     gate.resolve()
     await vi.waitFor(() => expect(started).toHaveLength(3))
+  })
+
+  it('limits jobs per space: the jobs of a group space count together whoever created them, apart from personal ones', async () => {
+    const gate = deferred()
+    const started: string[] = []
+    const instance = runner([
+      [
+        'export',
+        {
+          component: 'reconciler',
+          concurrency: 5,
+          perUserConcurrency: 1,
+          async handler(claimed) {
+            started.push(claimed.subject.id)
+            await gate.promise
+          },
+        },
+      ],
+    ])
+    await create('export', 'g1', 'alice', undefined, 'team')
+    await create('export', 'g2', 'bob', undefined, 'team')
+    await create('export', 'p1', 'alice')
+    await create('export', 'p2', 'bob')
+    instance.start()
+    await vi.waitFor(() => expect(started).toHaveLength(3))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(started.sort()).toEqual(['g1', 'p1', 'p2'])
+    gate.resolve()
+    await vi.waitFor(() => expect(started).toHaveLength(4))
+  })
+
+  it('keys the per-space concurrency by space, falling back to the user', () => {
+    expect(spaceKeyOf({ spaceId: 'team', userId: 'alice' })).toBe('team')
+    expect(spaceKeyOf({ spaceId: null, userId: 'alice' })).toBe('alice')
+    expect(spaceKeyOf({ spaceId: null, userId: null })).toBeNull()
   })
 
   it('retries a failed attempt after the backoff, then succeeds', async () => {

@@ -7,6 +7,7 @@ import { FakeCollection } from '../../helpers/fake-collection'
 
 export const OWNER = '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
 export const OTHER_USER = '1c7a7a1f-4d1f-4b7f-8a1f-6e2a9c1b8d22'
+export const GROUP = '7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a'
 export const SCAN = '5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f'
 export const RUN = '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f'
 export const SCRIPT = '6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d'
@@ -69,10 +70,13 @@ export function analysis(seq: number, overrides: Partial<AnalysisDoc> = {}): Ana
   } as AnalysisDoc
 }
 
+/** A scan of OWNER's personal space (override spaceId/groupId for a group scan). */
 export function scan(overrides: Partial<ScanDoc> = {}): ScanDoc {
   return {
     _id: SCAN,
     userId: OWNER,
+    spaceId: OWNER,
+    groupId: null,
     name: 'scan one',
     state: 'completed',
     task: { id: 't', name: 'files' },

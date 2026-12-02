@@ -11,6 +11,7 @@ import { deleteScriptRunData, scriptImagesInUse } from '../script-runs/cleanup'
 import { removeContainerById } from '../script-runs/container'
 import { failScriptRun } from '../script-runs/job'
 import { recomputeLatestRunPointer } from '../script-runs/pointer'
+import { settleStaleScriptMove, STALE_MOVE_MARGIN_MS, staleScriptMoves } from './move'
 
 // Garbage collection of script runs (docs/scripts.md), run by the reconciler under the `scriptsGc` lease: once when the
 // lease is acquired and then every minute:
@@ -25,6 +26,8 @@ import { recomputeLatestRunPointer } from '../script-runs/pointer'
 //   - images `scripts/<scriptId>:<packSha256>` older than SCANTOR_DRAFT_IMAGE_RETENTION that no active run uses
 //   - finished runs past their `expiresAt` (SCANTOR_SCRIPT_RUN_RETENTION_DAYS): S3 prefix, log chunks, document; not
 //     while an active run resumes from one (its bootstrap handed out that run's checkpoint and outputs)
+//   - script move markers older than SCANTOR_HELPER_TIMEOUT + 10 minutes (a moveScript request that crashed or timed
+//     out): the folder move is repeated (idempotent) and the move finished, or rolled back when the helper refuses it
 
 export const SCRIPTS_GC_TICK_MS = 60_000
 const STALE_RUN_GRACE_MS = 5 * 60_000
@@ -80,6 +83,18 @@ export class ScriptsGc {
     await this.removeOrphanContainers()
     await this.removeOldImages(now)
     await this.deleteExpiredRuns(now)
+    await this.settleStaleMoves(now)
+  }
+
+  async settleStaleMoves(now: number): Promise<void> {
+    const stale = await staleScriptMoves(new Date(now - this.config.helperTimeoutMs - STALE_MOVE_MARGIN_MS))
+    for (const script of stale) {
+      try {
+        await settleStaleScriptMove(script, this.log)
+      } catch (error) {
+        this.log.warn('settling a stale script move failed; retrying on the next sweep', { scriptId: script._id, err: error })
+      }
+    }
   }
 
   private async fail(scriptRunId: string, message: string): Promise<void> {

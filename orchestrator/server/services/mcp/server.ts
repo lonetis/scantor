@@ -8,7 +8,7 @@ import { PROTOCOL_BODY_LIMIT } from '../../utils/body-limits'
 import { useConfig } from '../../utils/config'
 import { ApiError } from '../../utils/errors'
 import { useLogger } from '../../utils/logger'
-import type { UserPrincipal } from '../../utils/principal'
+import type { CredentialPrincipal } from '../../utils/principal'
 import { originUrlOf } from '../../utils/tunnel'
 import { scantorVersion } from '../../utils/version'
 import { type AccessTokenClaims, mcpApiKeyOf, principalFromApiKey, principalFromToken, tokenClientId, tokenScopes } from './auth'
@@ -25,7 +25,7 @@ import { loadCatalogue, toolsForLevel } from './tools'
 const log = useLogger('mcp')
 
 interface McpAuthExtra {
-  principal: UserPrincipal
+  principal: CredentialPrincipal
   requestId: string
 }
 
@@ -80,7 +80,7 @@ function serverInfo(originUrl: string) {
   }
 }
 
-async function buildServer(principal: UserPrincipal, requestId: string, readGuide: GuideReader, loopbackOrigin: string, originUrl: string): Promise<McpServer> {
+async function buildServer(principal: CredentialPrincipal, requestId: string, readGuide: GuideReader, loopbackOrigin: string, originUrl: string): Promise<McpServer> {
   const [catalogue, instructions] = await Promise.all([loadCatalogue(), loadInstructions(readGuide)])
   const server = new McpServer(serverInfo(originUrl), { instructions, capabilities: CAPABILITIES })
   const tools = toolsForLevel(catalogue, principal.mcp?.level ?? 'read')
@@ -162,7 +162,7 @@ export function createScantorMcpHandler(readGuide: GuideReader, loopbackOrigin: 
   return async (request) => {
     const key = mcpApiKeyOf(request.headers)
     if (key) {
-      let principal: UserPrincipal | null
+      let principal: CredentialPrincipal | null
       try {
         principal = await principalFromApiKey(key, origin)
       } catch (error) {

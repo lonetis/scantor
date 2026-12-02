@@ -1,7 +1,7 @@
 import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { notifyAssignmentsChanged } from './assignments'
-import { recordEvent } from './events'
+import { NODE_EVENT_SPACE, recordEvent } from './events'
 import { markNodeWorkersLost } from './workers'
 
 // Node offline detection (reconciler, docs/nodes.md §7.4, docs/architecture.md §11.4 step 5): a node without a status
@@ -124,14 +124,18 @@ export async function detectOfflineNodes(offlineAfterMs: number, log: Logger, no
     offline.push(node._id)
     const lost = await markNodeWorkersLost(node._id, 'nodeOffline', now)
     if (lost.length > 0) await notifyAssignmentsChanged(node._id)
-    await recordEvent({
-      type: 'node.offline',
-      level: 'warning',
-      nodeId: node._id,
-      message: `node ${node.name} sent no status for ${Math.round(offlineAfterMs / 1000)} s; ${lost.length} worker${lost.length === 1 ? '' : 's'} lost`,
-      data: { lostWorkers: lost.length },
-      at: now,
-    }, log)
+    await recordEvent(
+      {
+        type: 'node.offline',
+        level: 'warning',
+        ...NODE_EVENT_SPACE,
+        nodeId: node._id,
+        message: `node ${node.name} sent no status for ${Math.round(offlineAfterMs / 1000)} s; ${lost.length} worker${lost.length === 1 ? '' : 's'} lost`,
+        data: { lostWorkers: lost.length },
+        at: now,
+      },
+      log,
+    )
     log.warn('node offline', { nodeId: node._id, lostWorkers: lost.length })
   }
   return offline

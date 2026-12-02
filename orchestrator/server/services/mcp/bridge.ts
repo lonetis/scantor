@@ -1,11 +1,11 @@
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import { buildHttpRequest } from 'mcp-from-openapi'
 import { INTERNAL_AUTH_HEADER, mintInternalCapability } from '../../utils/internal-auth'
-import type { UserPrincipal } from '../../utils/principal'
+import type { CredentialPrincipal } from '../../utils/principal'
 import { clampWait } from './arguments'
 import { type CatalogueTool, MCP_MAX_WAIT_SECONDS } from './tools'
 import { capJson, capText, isSeqPaginated } from './truncate'
-import { wrapUntrusted } from './untrusted'
+import { wrapUntrusted, wrapUntrustedErrorDetails } from './untrusted'
 
 // Tool execution (docs/mcp.md §4.3–§4.7): every call goes through the real REST route over loopback HTTP (the
 // private loopback listener of server/utils/loopback.ts) with a single-use internal capability bound to method, path
@@ -62,7 +62,10 @@ function mediaType(response: Response): string {
   return (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase()
 }
 
-/** Maps a REST response onto a tool result (docs/mcp.md §4.4); `args` are the (clamped) tool arguments. */
+/**
+ * Maps a REST response onto a tool result (docs/mcp.md §4.4), wrapping the untrusted values of bodies and of error
+ * details (§4.6); `args` are the (clamped) tool arguments.
+ */
 export async function toToolResult(response: Response, operationId: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
   const body = await readBodyCapped(response, MAX_BRIDGE_BODY_BYTES)
   if (!body) {
@@ -79,11 +82,12 @@ export async function toToolResult(response: Response, operationId: string, args
   if (!response.ok) {
     const envelope = (parseJson(body.toString('utf8')) ?? {}) as { error?: { code?: string; message?: string; details?: unknown } }
     const retryAfter = Number(response.headers.get('retry-after'))
+    const code = envelope.error?.code ?? 'internal'
     return errorResult({
       httpStatus: response.status,
-      code: envelope.error?.code ?? 'internal',
+      code,
       message: envelope.error?.message ?? (body.toString('utf8').slice(0, 500) || response.statusText),
-      ...(envelope.error?.details === undefined ? {} : { details: envelope.error.details }),
+      ...(envelope.error?.details === undefined ? {} : { details: wrapUntrustedErrorDetails(operationId, code, envelope.error.details) }),
       ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterSeconds: retryAfter } : {}),
     })
   }
@@ -115,7 +119,7 @@ export async function toToolResult(response: Response, operationId: string, args
 export async function callApiTool(
   tool: CatalogueTool,
   input: Record<string, unknown>,
-  principal: UserPrincipal,
+  principal: CredentialPrincipal,
   requestId: string,
   loopbackOrigin: string,
 ): Promise<CallToolResult> {

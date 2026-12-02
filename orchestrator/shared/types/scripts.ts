@@ -1,10 +1,12 @@
 import type { ScriptRunErrorType, ScriptRunLogStream, ScriptRunState, ScriptSourceKind } from '../utils/enums'
 import type { BuildError, IsoDate, JobAccepted } from './common'
+import type { SpaceFields } from './groups'
 import type { TaskFileContent, TaskFileList } from './tasks'
 
 // Script and script-run representations (docs/api.md, tags `scripts`, `script-files`, `script-runs`; docs/scripts.md,
 // docs/data-model.md). Internal fields of the documents (S3 keys, sealed secrets, upload ids, the log bookkeeping,
-// container and image ids) never appear here.
+// container and image ids, the move marker) never appear here. Both carry the space fields of their space (a run lives
+// in its script's space); `userId` is the creator: the user who created the script, or who started the run.
 
 // ── scripts ─────────────────────────────────────────────────────────────────
 
@@ -49,10 +51,13 @@ export interface ScriptRunSummary extends ScriptRunPointer {
   progress: ScriptRunProgress | null
 }
 
-export interface Script {
+export interface Script extends SpaceFields {
   id: string
+  /** the creator */
   userId: string
   name: string
+  /** the name to address it by: `<group>/<name>` for a group script, else the name */
+  ref: string
   language: string
   description: string | null
   source: ScriptSource
@@ -148,11 +153,14 @@ export interface ScriptRunLogState {
   droppedLines: number
 }
 
-export interface ScriptRun {
+export interface ScriptRun extends SpaceFields {
   id: string
+  /** the creator: the user who started (or restarted) the run */
   userId: string
   scriptId: string
   scriptName: string
+  /** the script's name to address it by: `<group>/<name>` for a group script, else the name */
+  scriptRef: string
   scans: ScriptRunScan[]
   state: ScriptRunState
   input: ScriptRunInput

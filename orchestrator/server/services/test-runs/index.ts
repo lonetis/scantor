@@ -12,14 +12,17 @@ import type { UserPrincipal } from '../../utils/principal'
 import { presignDownload } from '../../utils/s3'
 import { isoDate } from '../../utils/serialize'
 import { findStoredFile, readStoredFileContent, type StoredFile } from '../files/content'
+import { loadGroupRefs } from '../groups/refs'
 import { requestCancellation } from './live'
-import { toApiTestRun } from './mappers'
+import { apiTestRun, toApiTestRun } from './mappers'
 
 // Test runs (docs/api.md §4.11): listing per task, loading with ownership, the analyses of a run, cancellation, file
-// downloads and inline file reads. Creation is in ./create, execution in ./job, the SSE stream in ./stream.
+// downloads and inline file reads. Creation is in ./create, execution in ./job, the SSE stream in ./stream. A test run
+// lives in its task's space (it follows the task when it moves): every member of that space and admins reach it.
 
 export const ACTIVE_TEST_RUN_STATES = ['queued', 'building', 'running'] as const
 
+/** `{testRunId}`: a test run of an accessible space (the task's space), else 404. */
 export async function loadOwnedTestRun(principal: UserPrincipal, testRunId: string): Promise<TestRunDoc> {
   return loadOwned(useCollections().testRuns, testRunId.toLowerCase(), principal, { what: 'test run' })
 }
@@ -34,11 +37,13 @@ export async function testRunAnalyses(testRunId: string): Promise<TestRunAnalysi
 
 /** The `TestRun` representation, with its analyses when requested. */
 export async function testRunRepresentation(doc: TestRunDoc, withAnalyses: boolean): Promise<TestRun> {
-  return toApiTestRun(doc, withAnalyses ? await testRunAnalyses(doc._id) : undefined)
+  return apiTestRun(doc, withAnalyses ? await testRunAnalyses(doc._id) : undefined)
 }
 
 export async function listTestRuns(task: TaskDoc, query: { limit?: number; cursor?: string }): Promise<Page<TestRun>> {
-  return findPage(useCollections().testRuns, { taskId: task._id }, query, (doc) => toApiTestRun(doc))
+  const page = await findPage(useCollections().testRuns, { taskId: task._id }, query, (doc) => doc)
+  const refs = await loadGroupRefs(page.items.map((doc) => doc.groupId))
+  return { items: page.items.map((doc) => toApiTestRun(doc, refs)), nextCursor: page.nextCursor }
 }
 
 /**

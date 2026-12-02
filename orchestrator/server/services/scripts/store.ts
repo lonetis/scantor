@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto'
 import type { ScriptSourceKind } from '#shared/utils/enums'
 import type { ScriptDoc } from '../../types/documents'
-import { apiError } from '../../utils/errors'
+import { type ApiError, apiError } from '../../utils/errors'
 import { useCollections } from '../../utils/mongo'
 import { scriptLanguageNames } from '../catalog/languages'
 import type { WorkspaceSummary } from '../helpers/types'
 
-// Persistence of `scripts` (docs/data-model.md, docs/scripts.md): creation with the unique (userId, name) index and
-// the workspace cache every helper summary refreshes. Scripts have no revisions; `latestRun` and `describe` are
-// written by the script-run lifecycle.
+// Persistence of `scripts` (docs/data-model.md, docs/scripts.md): creation with the unique (spaceId, name) index (names
+// are unique per space: a user's personal space or a group) and the workspace cache every helper summary refreshes.
+// Scripts have no revisions; `latestRun` and `describe` are written by the script-run lifecycle.
 
 /** The manifest file of a script folder (the task manifest is scantor.yaml). */
 export const SCRIPT_MANIFEST_FILE = 'scantor-script.yaml'
 
 export interface NewScriptInput {
+  /** the creator */
   userId: string
+  /** the space: the user id of a personal space or the group id */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   name: string
   language: string
   description?: string | null
@@ -25,6 +30,8 @@ export function newScriptDoc(input: NewScriptInput, now = new Date()): ScriptDoc
   return {
     _id: randomUUID(),
     userId: input.userId,
+    spaceId: input.spaceId,
+    groupId: input.groupId,
     name: input.name,
     language: input.language,
     description: input.description ?? null,
@@ -33,6 +40,7 @@ export function newScriptDoc(input: NewScriptInput, now = new Date()): ScriptDoc
     describe: null,
     latestRun: null,
     deletingAt: null,
+    moving: null,
     createdAt: now,
     updatedAt: now,
   }
@@ -52,24 +60,51 @@ export function isScriptLanguage(language: string): boolean {
   return scriptLanguageNames().includes(language)
 }
 
-function isDuplicateKey(error: unknown): boolean {
+export function isDuplicateKey(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 11000
 }
 
-/** Inserts a script; a taken name (also of a script being deleted) is 409 alreadyExists. */
-export async function insertScript(doc: ScriptDoc): Promise<ScriptDoc> {
+/**
+ * 409 invalidState while a move of the script is in progress (moveScript): starts, uploads, file writes, deletion
+ * and further moves wait until the move finished (or the scripts GC settled a stale one).
+ */
+export function assertScriptNotMoving(script: Pick<ScriptDoc, 'name' | 'moving'>): void {
+  if (script.moving) {
+    throw apiError('invalidState', `script ${script.name} is being moved; retry when the move finished`, { state: 'moving', allowed: ['idle'] })
+  }
+}
+
+/** The 409 of a name taken in a space; `groupName` names the group of a group space. */
+export function scriptNameTaken(name: string, groupName: string | null): ApiError {
+  return apiError('alreadyExists', groupName ? `a script named ${name} already exists in group ${groupName}` : `a script named ${name} already exists`)
+}
+
+/**
+ * Inserts a script; a name taken in its space (also by a script being deleted or moved there) is 409 alreadyExists.
+ * `groupName` names the group of a group space in that message.
+ */
+export async function insertScript(doc: ScriptDoc, groupName: string | null = null): Promise<ScriptDoc> {
   try {
     await useCollections().scripts.insertOne(doc)
     return doc
   } catch (error) {
-    if (isDuplicateKey(error)) throw apiError('alreadyExists', `a script named ${doc.name} already exists`)
+    if (isDuplicateKey(error)) throw scriptNameTaken(doc.name, groupName)
     throw error
   }
 }
 
-/** The caller's script by name, including scripts being deleted (callers decide how to treat those). */
-export async function findScriptByName(userId: string, name: string): Promise<ScriptDoc | null> {
-  return useCollections().scripts.findOne({ userId, name })
+/** The script of a space by name, including scripts being deleted or moved (callers decide how to treat those). */
+export async function findScriptByName(spaceId: string, name: string): Promise<ScriptDoc | null> {
+  return useCollections().scripts.findOne({ spaceId, name })
+}
+
+/**
+ * True while a script named `name` is being moved out of the space (its document already lives in the target space,
+ * its folder `.scripts/<name>/` may not have moved yet): a new script of that name must not take over the folder
+ * (services/scripts/move.ts).
+ */
+export async function isScriptMovingOut(spaceId: string, name: string): Promise<boolean> {
+  return (await useCollections().scripts.findOne({ 'moving.from.spaceId': spaceId, name, moving: { $ne: null } }, { projection: { _id: 1 } })) !== null
 }
 
 export async function loadScript(scriptId: string): Promise<ScriptDoc | null> {

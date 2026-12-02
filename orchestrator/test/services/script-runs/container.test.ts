@@ -142,6 +142,8 @@ describe('toApiScriptRun', () => {
   const doc = {
     _id: RUN_ID,
     userId: USER_ID,
+    spaceId: USER_ID,
+    groupId: null,
     scriptId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
     scriptName: 'csp',
     scanIds: ['a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'],
@@ -207,6 +209,21 @@ describe('toApiScriptRun', () => {
     const json = JSON.stringify(run)
     for (const internal of ['sealed', 'source.tar.gz', 'cid', 'sha256:abc', 'internal', '"job"', 'uploadId', 'cursor']) expect(json).not.toContain(internal)
     expect(run).not.toHaveProperty('logTail')
+    expect(run).not.toHaveProperty('spaceId')
+    expect(run).toMatchObject({ userId: USER_ID, groupId: null, group: null, ownerId: USER_ID, scriptRef: 'csp' })
+  })
+
+  it('carries the group of a group run and the qualified script ref', () => {
+    const GROUP = '7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a'
+    const run = toApiScriptRun({ ...doc, spaceId: GROUP, groupId: GROUP }, { groups: new Map([[GROUP, { id: GROUP, name: 'team-a' }]]) })
+    expect(run).toMatchObject({
+      userId: USER_ID,
+      groupId: GROUP,
+      group: { id: GROUP, name: 'team-a' },
+      ownerId: null,
+      scriptName: 'csp',
+      scriptRef: 'team-a/csp',
+    })
   })
 
   it('summarises a run for recentRuns', () => {

@@ -8,6 +8,8 @@ import { createManagerWorld, FakeCodeServer, type ManagerWorld, waitFor } from '
 
 const USER = { id: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11', email: 'louis@example.com' }
 const STRANGER = '2b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
+const TEAM_A = { id: '7a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f12', name: 'team-a' }
+const LAB = { id: '8a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f13', name: 'lab' }
 const NOW = Date.parse('2026-10-21T12:00:00.000Z')
 const config = { editorIdleTimeoutMs: 30 * 60_000, editorStartTimeoutMs: 60_000 }
 
@@ -53,6 +55,23 @@ describe('decideEditor', () => {
     expect(decideEditor(doc({ state: 'stopping', updatedAt: new Date(NOW - STOPPING_STALE_MS - 1) }), context)).toEqual({ kind: 'retryStop' })
   })
 
+  it('stops a running or starting editor that mounts a group the user is no longer a member of', () => {
+    const mounted = doc({ groups: [TEAM_A, LAB] })
+    expect(decideEditor(mounted, { ...context, memberships: new Set([TEAM_A.id, LAB.id]) })).toEqual({ kind: 'probe' })
+    // Joining another group never stops the editor (getEditor reports restartRequired instead).
+    expect(decideEditor(mounted, { ...context, memberships: new Set([TEAM_A.id, LAB.id, STRANGER]) })).toEqual({ kind: 'probe' })
+    expect(decideEditor(mounted, { ...context, memberships: new Set([TEAM_A.id]) })).toEqual({ kind: 'stop', reason: 'groupsChanged' })
+    const starting = doc({ state: 'starting', startedAt: new Date(NOW - 1000), groups: [TEAM_A] })
+    expect(decideEditor(starting, { ...context, memberships: new Set() })).toEqual({ kind: 'stop', reason: 'groupsChanged' })
+    // A start that has not recorded its groups, unknown memberships and editors without groups are left to the other rules.
+    expect(decideEditor(doc({ state: 'starting', startedAt: new Date(NOW - 1000) }), { ...context, memberships: new Set() })).toEqual({ kind: 'keep' })
+    expect(decideEditor(mounted, context)).toEqual({ kind: 'probe' })
+    expect(decideEditor(doc({}), { ...context, memberships: new Set() })).toEqual({ kind: 'probe' })
+    // Idle and key expiry still come first.
+    const idle = doc({ groups: [TEAM_A], lastActivityAt: new Date(NOW - config.editorIdleTimeoutMs - 1) })
+    expect(decideEditor(idle, { ...context, memberships: new Set() })).toEqual({ kind: 'stop', reason: 'idle' })
+  })
+
   it('treats every transition as abandoned at boot', () => {
     const boot = { ...context, staleTransitions: true }
     expect(decideEditor(doc({ state: 'starting', startedAt: new Date(NOW) }), boot)).toMatchObject({ kind: 'failStart' })
@@ -66,12 +85,25 @@ describe('EditorReaper.sweep', () => {
   beforeAll(() => codeServer.start())
   afterAll(() => codeServer.stop())
 
-  async function runningWorld(): Promise<{ world: ManagerWorld; reaper: EditorReaper }> {
+  async function runningWorld(options: { failMemberships?: boolean } = {}): Promise<{ world: ManagerWorld; reaper: EditorReaper; reads: string[][] }> {
     const world = createManagerWorld(codeServer)
     await world.manager.ensureStarted(USER)
     await waitFor(async () => (await world.editors.findOne({ _id: USER.id }))?.state === 'running')
-    const reaper = new EditorReaper({ editors: world.editors.asCollection(), docker: world.docker, keys: world.keys, manager: world.manager, config: world.config, log: useLogger('test') })
-    return { world, reaper }
+    const reads: string[][] = []
+    const reaper = new EditorReaper({
+      editors: world.editors.asCollection(),
+      docker: world.docker,
+      keys: world.keys,
+      manager: world.manager,
+      config: world.config,
+      loadMemberships: async (userIds) => {
+        reads.push([...userIds])
+        if (options.failMemberships) throw new Error('mongo unreachable')
+        return new Map(userIds.map((userId) => [userId, new Set((world.memberships.get(userId) ?? []).map((group) => group.id))]))
+      },
+      log: useLogger('test'),
+    })
+    return { world, reaper, reads }
   }
 
   it('keeps a healthy editor and removes orphan containers and keys of users without a live editor', async () => {
@@ -114,6 +146,29 @@ describe('EditorReaper.sweep', () => {
     const { world, reaper } = await runningWorld()
     world.docker.containers.clear()
     expect((await reaper.sweep({ staleTransitions: false })).stopped).toEqual([{ userId: USER.id, reason: 'orphan' }])
+  })
+
+  it('stops an editor whose user left a mounted group (the backstop of the membership hook)', async () => {
+    const { world, reaper, reads } = await runningWorld()
+    // Without mounted groups the memberships are not even read.
+    expect((await reaper.sweep({ staleTransitions: false })).stopped).toEqual([])
+    expect(reads).toEqual([])
+    await world.editors.updateOne({ _id: USER.id }, { $set: { groups: [TEAM_A] } })
+    world.memberships.set(USER.id, [TEAM_A, LAB])
+    expect((await reaper.sweep({ staleTransitions: false })).stopped).toEqual([])
+    world.memberships.set(USER.id, [LAB])
+    expect((await reaper.sweep({ staleTransitions: false })).stopped).toEqual([{ userId: USER.id, reason: 'groupsChanged' }])
+    expect(reads).toEqual([[USER.id], [USER.id]])
+    expect((await world.editors.findOne({ _id: USER.id }))!.state).toBe('stopped')
+    expect(world.docker.containers.size).toBe(0)
+  })
+
+  it('keeps sweeping when the memberships cannot be read', async () => {
+    const { world, reaper } = await runningWorld({ failMemberships: true })
+    await world.editors.updateOne({ _id: USER.id }, { $set: { groups: [TEAM_A] } })
+    const report = await reaper.sweep({ staleTransitions: false })
+    expect(report).toMatchObject({ stopped: [], errors: 1 })
+    expect((await world.editors.findOne({ _id: USER.id }))!.state).toBe('running')
   })
 
   it('cleans up abandoned transitions at boot', async () => {

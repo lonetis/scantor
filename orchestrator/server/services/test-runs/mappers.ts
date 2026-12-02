@@ -1,12 +1,14 @@
 import type { ScantorError } from '#shared/types/common'
+import type { GroupRef } from '#shared/types/groups'
 import type { TestRun, TestRunAnalysis } from '#shared/types/test-runs'
 import { TERMINAL_TEST_RUN_STATES } from '#shared/utils/enums'
 import type { ScantorErrorDoc, TestRunAnalysisDoc, TestRunDoc, TimingsDoc } from '../../types/documents'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
+import { loadGroupRefs, spaceFieldsOf } from '../groups/refs'
 
-// Test-run representations (docs/api.md §2): `TestRun` omits `secrets` and the internal keys and adds `analyses`
-// when requested; `TestRunAnalysis` is an `Analysis` without round and worker fields. Configs and results are stored
-// masked already (secrets "***").
+// Test-run representations (docs/api.md §2): `TestRun` omits `secrets`, `spaceId`, `uploadIds` and the internal keys,
+// adds the space fields of the task's space and `analyses` when requested; `TestRunAnalysis` is an `Analysis` without
+// round and worker fields. Configs and results are stored masked already (secrets "***").
 
 export function isTestRunSettled(doc: Pick<TestRunDoc, 'state'>): boolean {
   return (TERMINAL_TEST_RUN_STATES as readonly string[]).includes(doc.state)
@@ -50,10 +52,11 @@ export function toApiTestRunAnalysis(doc: TestRunAnalysisDoc): TestRunAnalysis {
   }
 }
 
-export function toApiTestRun(doc: TestRunDoc, analyses?: TestRunAnalysisDoc[]): TestRun {
+export function toApiTestRun(doc: TestRunDoc, refs: ReadonlyMap<string, GroupRef>, analyses?: TestRunAnalysisDoc[]): TestRun {
   return {
     id: doc._id,
     userId: doc.userId,
+    ...spaceFieldsOf(doc, refs),
     taskId: doc.taskId,
     taskName: doc.taskName,
     state: doc.state,
@@ -69,4 +72,9 @@ export function toApiTestRun(doc: TestRunDoc, analyses?: TestRunAnalysisDoc[]): 
     finishedAt: isoDateOrNull(doc.finishedAt),
     expiresAt: isoDate(doc.expiresAt),
   }
+}
+
+/** The representation of one test run, with its group name loaded. */
+export async function apiTestRun(doc: TestRunDoc, analyses?: TestRunAnalysisDoc[]): Promise<TestRun> {
+  return toApiTestRun(doc, await loadGroupRefs([doc.groupId]), analyses)
 }

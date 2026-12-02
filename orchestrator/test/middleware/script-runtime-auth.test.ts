@@ -53,7 +53,15 @@ const RUN = '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f'
 const TOKEN = `ssr_${RUN}.${'A'.repeat(43)}`
 const principal: ScriptRunPrincipal = {
   kind: 'scriptRun',
-  scriptRun: { id: RUN, userId: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11', scriptId: 's', scanIds: [], limit: null },
+  scriptRun: {
+    id: RUN,
+    userId: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11',
+    spaceId: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11',
+    groupId: null,
+    scriptId: 's',
+    scanIds: [],
+    limit: null,
+  },
 }
 
 let server: Server | null = null

@@ -138,12 +138,16 @@ export class LifecycleConvergence {
 
   private async recoverDeletes(now: Date): Promise<void> {
     const { scans, jobs, log } = this.deps
-    const deleting = await scans.find({ state: 'deleting' }, { projection: { _id: 1, userId: 1 } }).toArray()
+    const deleting = await scans.find({ state: 'deleting' }, { projection: { _id: 1, spaceId: 1, groupId: 1 } }).toArray()
     for (const scan of deleting) {
       const last = await jobs.findOne({ kind: 'scanDelete', 'subject.id': scan._id }, { sort: { createdAt: -1 } })
       if (last?.active) continue
       if (last?.state === 'failed' && last.finishedAt && now.getTime() - last.finishedAt.getTime() < DELETE_JOB_RETRY_MS) continue
-      const { created } = await createJob({ kind: 'scanDelete', userId: scan.userId, subject: { kind: 'scan', id: scan._id } }, jobs)
+      // A system job: the user who asked for the deletion is not known any more; the job lives in the scan's space.
+      const { created } = await createJob(
+        { kind: 'scanDelete', userId: null, spaceId: scan.spaceId, groupId: scan.groupId, subject: { kind: 'scan', id: scan._id } },
+        jobs,
+      )
       if (created) log.info('created a missing scanDelete job', { scanId: scan._id })
     }
   }

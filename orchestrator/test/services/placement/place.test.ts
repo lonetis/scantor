@@ -101,26 +101,63 @@ describe('planPlacement: filters and pending reasons', () => {
     expect(placeOne({ nodes: [node('n1', { pool: 'gpu', info: { diskFreeBytes: 0 } })] }).pending[0]?.reason).toBe('selectorMismatch')
   })
 
-  it('userMaxWorkers when the owner reached the limit, counting placements of this pass', () => {
+  it('userMaxWorkers when the personal space reached its limit, counting placements of this pass', () => {
     const other = worker('o1', 's9', { state: 'running', nodeId: 'n1', processes: { desired: 1, assigned: 1, running: 1 } })
-    expect(placeOne({ nodes: [node('n1')], userMaxWorkers: { 'user-a': 1 }, workers: [worker('w1', 's1'), other] }).pending[0]?.reason).toBe('userMaxWorkers')
+    expect(placeOne({ nodes: [node('n1')], spaceMaxWorkers: { 'user-a': 1 }, workers: [worker('w1', 's1'), other] }).pending[0]?.reason).toBe('userMaxWorkers')
 
     const plan = planPlacement(
       snapshot({
         scans: [scan('s1', { settings: { workers: 3 } })],
         workers: [worker('w1', 's1'), worker('w2', 's1'), worker('w3', 's1')],
         nodes: [node('n1')],
-        userMaxWorkers: { 'user-a': 2 },
+        spaceMaxWorkers: { 'user-a': 2 },
       }),
     )
     expect(plan.placements.map((placement) => placement.workerId)).toEqual(['w1', 'w2'])
     expect(plan.pending).toEqual([{ workerId: 'w3', scanId: 's1', reason: 'userMaxWorkers', previous: null }])
   })
 
-  it('treats maxWorkers 0 or a missing user as unlimited and ignores other users', () => {
+  it('treats maxWorkers 0 as unlimited and ignores other spaces', () => {
     const other = worker('o1', 's9', { userId: 'user-b', state: 'running', nodeId: 'n1', processes: { desired: 1, assigned: 1, running: 1 } })
-    expect(placeOne({ nodes: [node('n1')], userMaxWorkers: { 'user-a': 0 } }).placements).toHaveLength(1)
-    expect(placeOne({ nodes: [node('n1')], userMaxWorkers: { 'user-a': 1 }, workers: [worker('w1', 's1'), other] }).placements).toHaveLength(1)
+    expect(placeOne({ nodes: [node('n1')], spaceMaxWorkers: { 'user-a': 0 } }).placements).toHaveLength(1)
+    expect(placeOne({ nodes: [node('n1')], spaceMaxWorkers: { 'user-a': 1, 'user-b': 0 }, workers: [worker('w1', 's1'), other] }).placements).toHaveLength(1)
+  })
+
+  it('caps a group space by the group limit with groupMaxWorkers, apart from its members’ personal caps', () => {
+    const group = { userId: 'user-a', spaceId: 'group-1', groupId: 'group-1' }
+    const personal = worker('p1', 's9', { state: 'running', nodeId: 'n1', processes: { desired: 1, assigned: 1, running: 1 } })
+    const plan = planPlacement(
+      snapshot({
+        scans: [scan('s1', { ...group, settings: { workers: 3 } }), scan('s9')],
+        workers: [worker('w1', 's1', group), worker('w2', 's1', group), worker('w3', 's1', group), personal],
+        nodes: [node('n1')],
+        // the creator's personal space is full; the group space has room for two workers
+        spaceMaxWorkers: { 'user-a': 1, 'group-1': 2 },
+      }),
+    )
+    expect(plan.placements.map((placement) => placement.workerId)).toEqual(['w1', 'w2'])
+    expect(plan.pending).toEqual([{ workerId: 'w3', scanId: 's1', reason: 'groupMaxWorkers', previous: null }])
+    expect(plan.conditions.s1).toEqual({ count: 1, reasons: { groupMaxWorkers: 1 } })
+  })
+
+  it('never places the workers of a space that does not exist (a purged user, a missing or deleting group)', () => {
+    expect(placeOne({ nodes: [node('n1')], spaceMaxWorkers: {} }).pending[0]?.reason).toBe('userMaxWorkers')
+    const group = { spaceId: 'group-1', groupId: 'group-1' }
+    const plan = placeOne({ nodes: [node('n1')], scans: [scan('s1', group)], workers: [worker('w1', 's1', group)] })
+    expect(plan.placements).toEqual([])
+    expect(plan.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'groupMaxWorkers', previous: null }])
+  })
+
+  it('caps and counts a worker in its scan’s current space when its own copy trails a move of the scan', () => {
+    // s1 moved from group-1 (since deleted: no cap) into user-b's personal space; its workers still carry group-1
+    const stale = { spaceId: 'group-1', groupId: 'group-1' }
+    const moved = scan('s1', { spaceId: 'user-b', groupId: null })
+    const placed = placeOne({ nodes: [node('n1')], scans: [moved], workers: [worker('w1', 's1', stale)] })
+    expect(placed.placements.map((placement) => placement.workerId)).toEqual(['w1'])
+
+    const running = worker('o1', 's1', { ...stale, state: 'running', nodeId: 'n1', processes: { desired: 1, assigned: 1, running: 1 } })
+    const capped = placeOne({ nodes: [node('n1')], scans: [moved], workers: [worker('w1', 's1', stale), running], spaceMaxWorkers: { 'user-b': 1 } })
+    expect(capped.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'userMaxWorkers', previous: null }])
   })
 
   it('reports a pending worker only when its reason changes, but always counts it in workersPending', () => {

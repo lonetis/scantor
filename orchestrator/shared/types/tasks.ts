@@ -1,5 +1,6 @@
 import type { RevisionState, TaskSourceKind } from '../utils/enums'
 import type { IsoDate } from './common'
+import type { SpaceFields } from './groups'
 import type { Revision } from './revisions'
 
 // Task representations (docs/api.md §2, §4.6–§4.8; docs/data-model.md §4.1).
@@ -38,8 +39,10 @@ export interface RevisionPointer {
   createdAt: IsoDate
 }
 
-export interface Task {
+/** A task of a space (`groupId`, `group`, `ownerId`); `name` is unique per space, `<group>/<name>` addresses a group task. */
+export interface Task extends SpaceFields {
   id: string
+  /** the creator */
   userId: string
   name: string
   language: string

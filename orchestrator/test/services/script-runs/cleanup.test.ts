@@ -30,9 +30,23 @@ const { setLatestRunPointer } = await import('../../../server/services/script-ru
 const SCRIPT = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const USER = '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
 const SCAN = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
+const GROUP = '7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a'
 
 function run(id: string, state: string, extra: Record<string, unknown> = {}) {
-  return { _id: id, scriptId: SCRIPT, userId: USER, scanIds: [SCAN], state, finishedAt: null, expiresAt: null, error: null, createdAt: new Date(), ...extra }
+  return {
+    _id: id,
+    scriptId: SCRIPT,
+    userId: USER,
+    spaceId: USER,
+    groupId: null,
+    scanIds: [SCAN],
+    state,
+    finishedAt: null,
+    expiresAt: null,
+    error: null,
+    createdAt: new Date(),
+    ...extra,
+  }
 }
 
 beforeEach(() => {
@@ -87,7 +101,7 @@ describe('cancelActiveScriptRuns', () => {
     expect(store.jobs.docs.find((job) => job._id === 'j3')).toMatchObject({ state: 'cancelled', active: false })
     // r2 still stops its container.
     expect(await countActiveScriptRunJobs({ scriptId: SCRIPT })).toBe(1)
-    expect(await cancelActiveScriptRuns({ userId: USER }, null)).toBe(0)
+    expect(await cancelActiveScriptRuns({ personalSpace: USER }, null)).toBe(0)
 
     // The job ends the cancel (the script reported its own error meanwhile) and is still active until it returns.
     await store.scriptRuns.updateOne({ _id: 'r2' }, { $set: { error: { type: 'scriptError', message: 'cancelled: received SIGTERM' } } })
@@ -113,6 +127,24 @@ describe('cancelActiveScriptRuns', () => {
     expect(job).toMatchObject({ state: 'queued', active: true })
     expect((job.notBefore as Date).getTime()).toBeLessThanOrEqual(Date.now())
     expect((job.notBefore as Date).getTime()).toBeGreaterThanOrEqual(before)
+  })
+})
+
+describe('the personal-space scope (user purge, lockout)', () => {
+  it('reaches the runs of the user’s personal space only, never the group runs the user started', async () => {
+    store.scriptRuns.docs.push(
+      run('g1', 'running', { scriptId: 'group-script', spaceId: GROUP, groupId: GROUP }),
+      run('g2', 'completed', { spaceId: GROUP, groupId: GROUP }),
+    )
+    expect(await countActiveScriptRunJobs({ personalSpace: USER })).toBe(2)
+    expect(await cancelActiveScriptRuns({ personalSpace: USER }, 'the user was locked out')).toBe(2)
+    const groupRun = store.scriptRuns.docs.find((doc) => doc._id === 'g1') as unknown as ScriptRunDoc
+    expect(groupRun.state).toBe('running')
+    expect(groupRun.cancelRequest).toBeUndefined()
+    await store.jobs.updateMany({}, { $set: { active: false } })
+    await store.scriptRuns.updateMany({ _id: { $in: ['r2', 'r3'] } }, { $set: { state: 'cancelled' } })
+    expect(await deleteScriptRunsData({ personalSpace: USER })).toBe(3)
+    expect(store.scriptRuns.docs.map((doc) => doc._id).sort()).toEqual(['g1', 'g2'])
   })
 })
 

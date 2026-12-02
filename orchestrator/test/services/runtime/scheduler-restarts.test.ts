@@ -31,7 +31,10 @@ vi.mock('../../../server/services/scans/conditions', async (importOriginal) => (
   ...scanConditions,
 }))
 vi.mock('../../../server/services/nodes/events', () => ({ recordEvent: vi.fn(async () => undefined) }))
-vi.mock('../../../server/services/scans/events', () => ({ writeEvent: vi.fn(async () => undefined) }))
+vi.mock('../../../server/services/scans/events', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../server/services/scans/events')>()),
+  writeEvent: vi.fn(async () => undefined),
+}))
 vi.mock('../../../server/services/scans/completion', () => ({ tryCompleteScan: vi.fn(async () => false) }))
 
 const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as Logger
@@ -74,7 +77,6 @@ describe('countSchedulerRestart', () => {
         message: 'the scheduler restarted 1 time',
         details: { restarts: 1, error: { type: 'taskError', phase: 'schedule', message: 'demo exception in schedule' } },
       },
-      scan.userId,
       expect.any(Date),
     )
     expect(conditions.clearScanCondition).not.toHaveBeenCalled()
@@ -85,8 +87,8 @@ describe('countSchedulerRestart', () => {
     await store.scans.insertOne(scan)
     expect(await countSchedulerRestart(scan._id, 2, error, 3, log)).toBe(4)
     expect(conditions.raiseScanCondition).toHaveBeenCalledTimes(1)
-    expect(conditions.raiseScanCondition).toHaveBeenCalledWith(scan._id, expect.objectContaining({ type: 'schedulingFailed' }), scan.userId, expect.any(Date))
-    expect(conditions.clearScanCondition).toHaveBeenCalledWith(scan._id, 'schedulerRestarting', scan.userId, {}, expect.any(Date))
+    expect(conditions.raiseScanCondition).toHaveBeenCalledWith(scan._id, expect.objectContaining({ type: 'schedulingFailed' }), expect.any(Date))
+    expect(conditions.clearScanCondition).toHaveBeenCalledWith(scan._id, 'schedulerRestarting', {}, expect.any(Date))
     expect((await store.scans.findOne({ _id: scan._id }))!.scheduling).toMatchObject({ state: 'failed', restarts: 4 })
   })
 

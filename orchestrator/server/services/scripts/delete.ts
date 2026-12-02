@@ -2,6 +2,7 @@ import type { JobDoc, ScriptDoc } from '../../types/documents'
 import { FatalJobError, type JobContext, JobDeferredError, type JobKindDefinition } from '../../utils/jobs'
 import { useCollections } from '../../utils/mongo'
 import { deleteFolder } from '../helpers/ops'
+import { helperTarget } from '../helpers/space'
 import { cancelActiveScriptRuns, countActiveScriptRunJobs, deleteScriptRunsData, removeScriptImages } from '../script-runs/cleanup'
 import { scriptFolder } from './files'
 
@@ -9,7 +10,8 @@ import { scriptFolder } from './files'
 // the script at once (`deletingAt`); this job (reconciler component, cursor `{phase}`) then cancels the script's
 // active runs and waits until their jobs ended (deferring itself, so the wait holds no slot), deletes the runs' data
 // (S3 `script-runs/<id>/` prefixes, log chunks, run documents), the script's local images `scripts/<scriptId>:*`,
-// the workspace folder (helper `delete-files --script <name> --path "" --recursive`) and finally the document. Every
+// the workspace folder in the workspace of the script's space as read now (helper `delete-files --script <name> --path ""
+// --recursive`; a script being moved cannot be deleted, so the space is settled) and finally the document. Every
 // phase is idempotent, so a job restarted after a lease expiry resumes at its phase; a run that appears after the stop
 // phase sends the job back to it before the document goes.
 
@@ -50,7 +52,7 @@ async function assertNoLateRun(script: ScriptDoc, ctx: JobContext): Promise<void
   throw new JobDeferredError(new Date(Date.now() + STOP_RECHECK_MS), `run ${late._id} was started while the script was being deleted`)
 }
 
-async function runPhase(phase: ScriptDeletePhase, script: ScriptDoc, ctx: JobContext): Promise<void> {
+async function runPhase(phase: ScriptDeletePhase, script: ScriptDoc, job: JobDoc, ctx: JobContext): Promise<void> {
   switch (phase) {
     case 'stop':
       await stopScriptRuns(script._id)
@@ -62,7 +64,7 @@ async function runPhase(phase: ScriptDeletePhase, script: ScriptDoc, ctx: JobCon
       await removeScriptImages(script._id)
       return
     case 'workspace':
-      await deleteFolder(script.userId, scriptFolder(script))
+      await deleteFolder(helperTarget(script, job.userId ?? undefined), scriptFolder(script))
       return
     case 'script':
       await assertNoLateRun(script, ctx)
@@ -90,9 +92,9 @@ export const scriptDeleteJobKind: JobKindDefinition = {
       const phase = SCRIPT_DELETE_PHASES[index]!
       ctx.signal.throwIfAborted()
       await ctx.saveCursor({ phase }, { done: index, total: SCRIPT_DELETE_PHASES.length })
-      await runPhase(phase, script, ctx)
+      await runPhase(phase, script, job, ctx)
     }
     await ctx.setProgress(SCRIPT_DELETE_PHASES.length, SCRIPT_DELETE_PHASES.length)
-    ctx.log.info('script deleted', { scriptId: script._id, name: script.name, userId: script.userId })
+    ctx.log.info('script deleted', { scriptId: script._id, name: script.name, spaceId: script.spaceId, groupId: script.groupId })
   },
 }

@@ -12,15 +12,18 @@ import { cancelError } from './mappers'
 import { updateLatestRunPointer } from './pointer'
 
 // Cleanup of script runs for the deletion cascades (docs/scripts.md): scriptDelete (stop → runs → images), the user
-// purge (steps 15 and 65), the lockout hook and the scan deletion (runs that read the scan are cancelled). Every
-// function is idempotent.
+// purge (steps 15 and 65) and the lockout hook (the user's personal space only: group work continues), and the scan
+// deletion (runs that read the scan are cancelled). Every function is idempotent.
 
-/** Which runs a cleanup applies to: one script's, one user's, or those reading one scan. */
-export type ScriptRunScope = { scriptId: string } | { userId: string } | { scanId: string }
+/**
+ * Which runs a cleanup applies to: one script's, those of one user's personal space (`{spaceId: userId, groupId:
+ * null}`; never the group runs the user started), or those reading one scan.
+ */
+export type ScriptRunScope = { scriptId: string } | { personalSpace: string } | { scanId: string }
 
 function scopeFilter(scope: ScriptRunScope): Filter<ScriptRunDoc> {
   if ('scriptId' in scope) return { scriptId: scope.scriptId }
-  if ('userId' in scope) return { userId: scope.userId }
+  if ('personalSpace' in scope) return { spaceId: scope.personalSpace, groupId: null }
   return { scanIds: scope.scanId }
 }
 

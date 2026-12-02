@@ -4,12 +4,24 @@ defineRouteMeta({
     operationId: 'testTask',
     summary: 'Test-run the workspace',
     description:
-      'Runs the current workspace of a task on the platform without publishing: builds a draft image (static checks and describe always run; the type check is skipped), validates the configs against the described schemas (defaults filled), then runs schedule limited to limit analyses (default 5, at most 50) and run for each, in one container with internet access. With analysisConfig, schedule is skipped and run is called once with it. maxAttempts (1–5, default 1) and timeoutMs (per analysis, default from the manifest) control retries and timeouts; the whole run is bounded by SCANTOR_TEST_RUN_TIMEOUT. The test run starts queued; with wait (seconds) the call returns when it is completed (whatever the analysis outcomes), failed (build, describe, config or schedule errors, listed in errors) or cancelled. analyses holds results, errors and log tails. Secret config values are "***" in the response.',
+      'Runs the current workspace of a task on the platform without publishing: builds a draft image (static checks and describe always run; the type check is skipped), validates the configs against the described schemas (defaults filled), then runs schedule limited to limit analyses (default 5, at most 50) and run for each, in one container with internet access. With analysisConfig, schedule is skipped and run is called once with it. maxAttempts (1–5, default 1) and timeoutMs (per analysis, default from the manifest) control retries and timeouts; the whole run is bounded by SCANTOR_TEST_RUN_TIMEOUT. Upload ids in the configs must be uploads of the task’s space. The test run starts queued; with wait (seconds) the call returns when it is completed (whatever the analysis outcomes), failed (build, describe, config or schedule errors, listed in errors) or cancelled. analyses holds results, errors and log tails. Secret config values are "***" in the response.',
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
-      { name: 'task', in: 'path', required: true, description: 'Task id or one of your task names.', schema: { type: 'string', maxLength: 64 } },
-      { name: 'wait', in: 'query', required: false, description: 'Seconds to wait for the test run to settle (0–120).', schema: { type: 'integer', minimum: 0, maximum: 120, default: 0 } },
+      {
+        name: 'task',
+        in: 'path',
+        required: true,
+        description: 'Task id, one of your task names, or <group>/<name> for a task of one of your groups (send the / as %2F).',
+        schema: { type: 'string', maxLength: 129 },
+      },
+      {
+        name: 'wait',
+        in: 'query',
+        required: false,
+        description: 'Seconds to wait for the test run to settle (0–120).',
+        schema: { type: 'integer', minimum: 0, maximum: 120, default: 0 },
+      },
     ],
     requestBody: {
       required: false,
@@ -82,10 +94,13 @@ defineRouteMeta({
           TestRun: {
             type: 'object',
             description: 'A platform test run of a task\'s workspace (draft image, local mode); nothing is published.',
-            required: ['id', 'userId', 'taskId', 'taskName', 'state', 'input', 'errors', 'summary', 'createdAt', 'expiresAt'],
+            required: ['id', 'userId', 'groupId', 'group', 'ownerId', 'taskId', 'taskName', 'state', 'input', 'errors', 'summary', 'createdAt', 'expiresAt'],
             properties: {
               id: { type: 'string', format: 'uuid' },
-              userId: { type: 'string' },
+              userId: { type: 'string', description: 'the creator: the user who started the test run' },
+              groupId: { type: ['string', 'null'], format: 'uuid', description: 'the group of a group task; null for a personal task' },
+              group: { anyOf: [{ $ref: '#/components/schemas/GroupRef' }, { type: 'null' }], description: 'the group of a group task' },
+              ownerId: { type: ['string', 'null'], description: 'the user whose personal space holds the task; null for a group task' },
               taskId: { type: 'string', format: 'uuid' },
               taskName: { type: 'string' },
               state: { type: 'string', enum: ['queued', 'building', 'running', 'completed', 'failed', 'cancelled'] },
@@ -141,11 +156,12 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { task } = validateParams(event, taskParams)
   const { wait } = validateQuery(event, waitQuery)
+  const resolved = await resolveTask(principal, task)
   const body = await validateBody(event, testTaskBody)
   // Reserved before the run is created, so a 429 means nothing was queued (clients retry it).
   const reservation = reserveWaitFor(principal.user.id, wait)
   try {
-    const created = await createTestRun(await resolveTask(principal, task), body, useConfig())
+    const created = await createTestRun(resolved, principal.user.id, body, useConfig())
     const current = await loadWithWait(event, {
       waitSeconds: wait,
       userId: principal.user.id,

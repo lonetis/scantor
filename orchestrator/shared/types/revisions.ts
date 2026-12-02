@@ -1,5 +1,6 @@
 import type { RevisionSourceKind, RevisionState } from '../utils/enums'
 import type { BuildError, Description, IsoDate, Platform, ScanSettingsDefaults } from './common'
+import type { SpaceFields } from './groups'
 
 // Revision representations (docs/api.md §2, §4.10; docs/data-model.md §4.2).
 
@@ -19,13 +20,15 @@ export interface RevisionImage {
   platform: Platform
 }
 
-export interface Revision {
+/** A revision lives in its task's space. */
+export interface Revision extends SpaceFields {
   id: string
+  /** the creator: the user who published it */
   userId: string
   taskId: string
   taskName: string
   number: number
-  /** `<taskName>@<number>` */
+  /** `<taskName>@<number>`, qualified for a group task (`team-a/echo@3`) */
   ref: string
   state: RevisionState
   message?: string | null
@@ -47,6 +50,7 @@ export interface Revision {
 export interface RevisionSummary {
   id: string
   number: number
+  /** `<taskName>@<number>`, qualified for a group task */
   ref: string
   state: RevisionState
   source: { kind: RevisionSourceKind; packSha256: string }

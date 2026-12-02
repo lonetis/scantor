@@ -1,9 +1,9 @@
 import { MongoNetworkError, MongoServerError } from 'mongodb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ScanDoc } from '../../../server/types/documents'
+import type { GroupDoc, ScanDoc } from '../../../server/types/documents'
 import type { CachedUser } from '../../../server/utils/user-cache'
 import { FakeCollection } from '../../helpers/fake-collection'
-import { analysis, OWNER, RUN, SCAN, SCRIPT, scan, streamableAnalyses, type WindowHooks } from './helpers'
+import { analysis, GROUP, OTHER_USER, OWNER, RUN, SCAN, SCRIPT, scan, streamableAnalyses, type WindowHooks } from './helpers'
 
 // scriptRuntimeStreamAnalyses (docs/scripts.md): NDJSON lines in seq order over the export's seq windows, masked,
 // with presigned URLs of stored files, checkpoint lines after every window and on silence, exactly one end line or a
@@ -11,9 +11,12 @@ import { analysis, OWNER, RUN, SCAN, SCRIPT, scan, streamableAnalyses, type Wind
 
 const scriptRuns = new FakeCollection('scriptRuns')
 const scans = new FakeCollection<ScanDoc>('scans')
+const groups = new FakeCollection<GroupDoc>('groups')
 const users = new Map<string, CachedUser | null>()
 
-vi.mock('../../../server/utils/mongo', () => ({ useCollections: () => ({ scriptRuns: scriptRuns.asCollection(), scans: scans.asCollection() }) }))
+vi.mock('../../../server/utils/mongo', () => ({
+  useCollections: () => ({ scriptRuns: scriptRuns.asCollection(), scans: scans.asCollection(), groups: groups.asCollection() }),
+}))
 vi.mock('../../../server/utils/user-cache', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../server/utils/user-cache')>()
   return { ...actual, getCachedUser: async (id: string) => users.get(id) ?? null }
@@ -28,7 +31,10 @@ const KEY_1 = `files/${SCAN}/0/e/f1/report.json`
 const FILE_1 = { id: 'f1', name: 'report.json', size: 10, sha256: 'a'.repeat(64), contentType: 'application/json', key: KEY_1 }
 const FILE_UNSTORED = { id: 'f2', name: 'later.bin', size: 1, sha256: 'b'.repeat(64), contentType: 'application/octet-stream' }
 
-const principal = { kind: 'scriptRun' as const, scriptRun: { id: RUN, userId: OWNER, scriptId: SCRIPT, scanIds: [SCAN], limit: null } }
+const principal = {
+  kind: 'scriptRun' as const,
+  scriptRun: { id: RUN, userId: OWNER, spaceId: OWNER, groupId: null, scriptId: SCRIPT, scanIds: [SCAN], limit: null },
+}
 
 interface RunOptions {
   body?: Parameters<typeof planStream>[1] | Partial<Parameters<typeof planStream>[1]>
@@ -76,6 +82,7 @@ const SPREAD = [
 afterEach(async () => {
   await scriptRuns.deleteMany({})
   await scans.deleteMany({})
+  await groups.deleteMany({})
   users.clear()
 })
 
@@ -298,7 +305,7 @@ describe('recheckStream', () => {
   const owner: CachedUser = { id: OWNER, email: 'o@x', name: 'o', role: 'user', banned: false, banExpires: null, canRunPrivileged: false, maxWorkers: 0 }
 
   async function seed(runState: string, scanState: string) {
-    await scriptRuns.insertOne({ _id: RUN, userId: OWNER, state: runState })
+    await scriptRuns.insertOne({ _id: RUN, userId: OWNER, scriptId: SCRIPT, state: runState })
     await scans.insertOne(scan({ state: scanState as ScanDoc['state'] }))
     users.set(OWNER, owner)
   }
@@ -316,12 +323,23 @@ describe('recheckStream', () => {
     await expect(recheckStream(principal, SCAN)).rejects.toMatchObject({ name: 'StreamStop', code })
   })
 
-  it('stops the run of a banned owner and of a scan of another user', async () => {
+  it('stops the run of a banned owner and of a scan that left the run’s space', async () => {
     await seed('running', 'running')
     users.set(OWNER, { ...owner, banned: true })
     await expect(recheckStream(principal, SCAN)).rejects.toMatchObject({ code: 'unauthorized' })
     users.set(OWNER, owner)
-    await scans.updateOne({ _id: SCAN }, { $set: { userId: 'someone-else' } })
+    await scans.updateOne({ _id: SCAN }, { $set: { spaceId: GROUP, groupId: GROUP } })
     await expect(recheckStream(principal, SCAN)).rejects.toMatchObject({ code: 'notFound' })
+  })
+
+  it('passes a group run on a group scan another member created, whatever the starter’s ban, until the group is being deleted', async () => {
+    const groupRun = { ...principal, scriptRun: { ...principal.scriptRun, userId: OTHER_USER, spaceId: GROUP, groupId: GROUP } }
+    await scriptRuns.insertOne({ _id: RUN, userId: OTHER_USER, scriptId: SCRIPT, spaceId: GROUP, groupId: GROUP, state: 'running' })
+    await scans.insertOne(scan({ state: 'running', userId: OWNER, spaceId: GROUP, groupId: GROUP }))
+    await groups.insertOne({ _id: GROUP, name: 'team-a', deletingAt: null } as unknown as GroupDoc)
+    users.set(OTHER_USER, { ...owner, id: OTHER_USER, banned: true })
+    await expect(recheckStream(groupRun, SCAN)).resolves.toBeUndefined()
+    await groups.updateOne({ _id: GROUP }, { $set: { deletingAt: new Date() } })
+    await expect(recheckStream(groupRun, SCAN)).rejects.toMatchObject({ code: 'unauthorized', message: 'the group of the script run is being deleted' })
   })
 })

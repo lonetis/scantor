@@ -4,11 +4,11 @@ defineRouteMeta({
     operationId: 'deleteScriptFile',
     summary: 'Delete a script file',
     description:
-      'Deletes a file (or, with recursive=true, a folder) of a script folder (.scripts/<name>/ in your workspace). Deleting a symlink removes the link only. Returns the deleted paths and the new folder hash. The script root cannot be deleted this way; use deleteScript.',
+      'Deletes a file (or, with recursive=true, a folder) of a script folder (.scripts/<name>/ in the workspace of the script’s space). Deleting a symlink removes the link only. Returns the deleted paths and the new folder hash. The script root cannot be deleted this way; use deleteScript. 409 invalidState while the script is being moved.',
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
-      { name: 'script', in: 'path', required: true, description: 'Script id or one of your script names.', schema: { type: 'string', maxLength: 64 } },
+      { name: 'script', in: 'path', required: true, description: 'Script id, <group>/<name> for a script of one of your groups (send / as %2F), or the name of a script in your personal space.', schema: { type: 'string', maxLength: 129 } },
       { name: 'path', in: 'query', required: true, description: 'Path relative to the script root.', schema: { type: 'string', minLength: 1, maxLength: 1024 } },
       { name: 'recursive', in: 'query', required: false, description: 'Allow deleting a non-empty folder.', schema: { type: 'boolean', default: false } },
     ],
@@ -29,6 +29,7 @@ defineRouteMeta({
         },
       },
       404: { description: 'No such script or path', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      409: { description: 'The script is being moved', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
       422: { description: 'Invalid path', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
     },
   },
@@ -44,5 +45,5 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { script } = validateParams(event, scriptParams)
   const query = validateQuery(event, deleteScriptFileQuery)
-  return deleteScriptFile(await resolveScript(principal, script), query)
+  return deleteScriptFile(await resolveScript(principal, script), principal.user.id, query)
 })

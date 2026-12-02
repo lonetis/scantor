@@ -22,6 +22,7 @@ export const ERROR_CODES = {
   gitDiverged: { status: 409, title: 'Git history diverged' },
   taskInUse: { status: 409, title: 'Task is in use' },
   uploadInUse: { status: 409, title: 'Upload is in use' },
+  groupInUse: { status: 409, title: 'Group still holds resources' },
   revisionNotReady: { status: 409, title: 'Revision is not ready' },
   revisionUnavailable: { status: 409, title: 'Revision no longer exists' },
   bundleUnsupported: { status: 409, title: 'Bundle not supported' },

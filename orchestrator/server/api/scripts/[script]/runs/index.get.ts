@@ -7,7 +7,13 @@ defineRouteMeta({
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [
-      { name: 'script', in: 'path', required: true, description: 'Script id or one of your script names.', schema: { type: 'string', maxLength: 64 } },
+      {
+        name: 'script',
+        in: 'path',
+        required: true,
+        description: 'Script id, <group>/<name> for a script of one of your groups (send / as %2F), or the name of a script in your personal space.',
+        schema: { type: 'string', maxLength: 129 },
+      },
       { name: 'cursor', in: 'query', required: false, schema: { type: 'string' } },
       { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 200, default: 50 } },
     ],

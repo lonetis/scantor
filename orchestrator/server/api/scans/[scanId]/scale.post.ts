@@ -44,7 +44,7 @@ import { validateBody, validateParams } from '../../../utils/zod'
 export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { scanId } = validateParams(event, scanIdParams)
-  const body = await validateBody(event, scaleScanBody)
   const scan = await loadOwnedScan(principal, scanId)
-  return scanRepresentation(await scaleScan(scan, body, useConfig()))
+  const body = await validateBody(event, scaleScanBody)
+  return scanRepresentation(await scaleScan(scan, body, useConfig()), principal)
 })

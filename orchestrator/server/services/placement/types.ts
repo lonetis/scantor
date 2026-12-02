@@ -10,6 +10,9 @@ export const CONTAINER_OVERHEAD_BYTES = 256 * MIB
 export interface PlacementScan {
   id: string
   userId: string
+  /** the scan's space (docs/data-model.md §2.2) */
+  spaceId: string
+  groupId: string | null
   state: ScanState
   createdAt: Date
   startedAt: Date | null
@@ -27,6 +30,12 @@ export interface PlacementWorker {
   id: string
   scanId: string
   userId: string
+  /**
+   * the copy of the scan's space; it can trail a move of the scan until the worker follows, so the caps count the
+   * active workers of a space by the space of their scan (this copy only when the scan is not in the snapshot)
+   */
+  spaceId: string
+  groupId: string | null
   role: WorkerRole
   state: WorkerState
   nodeId: string | null
@@ -65,8 +74,12 @@ export interface PlacementSnapshot {
   /** workers in non-terminal states (pending … draining) */
   workers: PlacementWorker[]
   nodes: PlacementNode[]
-  /** `user.maxWorkers` by user id (0 = unlimited; missing = unlimited) */
-  userMaxWorkers: Record<string, number>
+  /**
+   * The worker cap of each space by `spaceId`: `user.maxWorkers` of a personal space, `group.maxWorkers` of a group
+   * space (0 = unlimited). A space missing here does not exist (a purged user, a missing or deleting group): its
+   * workers are never placed.
+   */
+  spaceMaxWorkers: Record<string, number>
   /** in-memory busy[] length by worker id (state polls) */
   busy: Record<string, number>
   minFreeDiskBytes: number

@@ -1,13 +1,17 @@
+import type { GroupRef } from '#shared/types/groups'
 import type { ScriptRun, ScriptRunLogLine, ScriptRunScan, ScriptRunSummary } from '#shared/types/scripts'
 import { ACTIVE_SCRIPT_RUN_STATES, type ScriptRunState } from '#shared/utils/enums'
+import { formatQualifiedName } from '#shared/utils/slug'
 import type { ScriptRunDoc, ScriptRunErrorDoc } from '../../types/documents'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
+import { spaceFieldsOf } from '../groups/refs'
 
 // Script-run representations (docs/api.md `ScriptRun`, docs/scripts.md). Internal fields never leave the server: the S3
 // keys, the sealed secrets (only their names), upload ids and reservations of outputs, the log bookkeeping, the image
-// id, the container and the job id. Pending outputs are not listed. `scans` carries the names the caller resolved. A
-// running run with a cancel request is reported `cancelled` with the request's error: the cancel is final, only the
-// container is still stopping (its job writes the state).
+// id, the container, the job id and `spaceId`. Pending outputs are not listed. `scans` carries the names the caller
+// resolved. A run carries the space fields of its space (the script's) and `scriptRef`, the script's qualified name; its
+// `userId` is the user who started it. A running run with a cancel request is reported `cancelled` with the request's
+// error: the cancel is final, only the container is still stopping (its job writes the state).
 
 export function isScriptRunActive(state: ScriptRunState): boolean {
   return (ACTIVE_SCRIPT_RUN_STATES as readonly ScriptRunState[]).includes(state)
@@ -57,6 +61,8 @@ export function toScriptRunSummary(doc: Pick<ScriptRunDoc, '_id' | 'state' | 'ca
 }
 
 export interface ScriptRunRepresentationOptions {
+  /** the group refs of the response (loadGroupRefs); must hold the run's group, or `group` is null */
+  groups?: ReadonlyMap<string, GroupRef>
   /** the names of the run's scans by id (a deleted scan has no name) */
   scanNames?: ReadonlyMap<string, string | null>
   /** the last lines of the log (single-run responses) */
@@ -66,11 +72,15 @@ export interface ScriptRunRepresentationOptions {
 export function toApiScriptRun(doc: ScriptRunDoc, options: ScriptRunRepresentationOptions = {}): ScriptRun {
   const scans: ScriptRunScan[] = doc.scanIds.map((id) => ({ id, name: options.scanNames?.get(id) ?? null }))
   const error = isCancelPending(doc) ? cancelError(doc.cancelRequest?.reason ?? null) : doc.error
+  const groups = options.groups ?? new Map<string, GroupRef>()
+  const space = spaceFieldsOf(doc, groups)
   return {
     id: doc._id,
     userId: doc.userId,
+    ...space,
     scriptId: doc.scriptId,
     scriptName: doc.scriptName,
+    scriptRef: formatQualifiedName(space.group?.name ?? null, doc.scriptName),
     scans,
     state: effectiveScriptRunState(doc),
     input: {

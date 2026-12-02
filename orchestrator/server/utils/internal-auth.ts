@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { isLoopbackListenerSocket } from './loopback'
 import { isLoopbackAddress } from './startup-guard'
-import type { UserPrincipal } from './principal'
+import type { CredentialPrincipal } from './principal'
 
 // Single-use internal capabilities `sic_…` (docs/auth.md §5.2, docs/mcp.md §4.3): the MCP bridge mints one per tool
 // call, bound to one method, pathname and operation, valid 60 s, accepted only on the loopback listener of this
@@ -13,8 +13,8 @@ export const INTERNAL_AUTH_HEADER = 'x-scantor-internal-auth'
 export const INTERNAL_CAPABILITY_TTL_MS = 60_000
 
 export interface InternalCapability {
-  /** the principal snapshot the request will run as (via `mcp`) */
-  principal: UserPrincipal
+  /** the principal snapshot the request will run as (via `mcp`); never memberships, which the request re-reads */
+  principal: CredentialPrincipal
   method: string
   pathname: string
   operationId: string

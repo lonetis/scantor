@@ -6,7 +6,8 @@ import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { forgetWorker } from '../inflight'
 import { clearScanCondition, raiseScanCondition } from '../runtime/conditions'
-import { type EventInput, recordEvent, recordEvents } from './events'
+import { subjectOf } from '../scans/events'
+import { type EventInput, NODE_EVENT_SPACE, recordEvent, recordEvents } from './events'
 import { leaseRemainingMs } from './lease'
 import { tailBytesOf } from './logs'
 import { type NodeSubReports, parseNodeSubReports, resolverFailedStateUpdate, resolverTransitionEvent } from './reports'
@@ -261,7 +262,18 @@ export async function handleStatus(node: NodeDoc, body: NodeStatusBody, settings
   const previous = await recordNodeReport(node, body, reports, settings, now)
   const rev = previous.assignmentsRev
   if (previous.state !== 'online') {
-    await recordEvent({ type: 'node.online', level: 'info', nodeId: node._id, message: `node ${node.name} is online again`, data: { instanceId: body.instanceId }, at: now }, log)
+    await recordEvent(
+      {
+        type: 'node.online',
+        level: 'info',
+        ...NODE_EVENT_SPACE,
+        nodeId: node._id,
+        message: `node ${node.name} is online again`,
+        data: { instanceId: body.instanceId },
+        at: now,
+      },
+      log,
+    )
   }
   const resolverEvent = resolverTransitionEvent(previous, previous.info?.resolver, reports.resolver, now)
   if (resolverEvent) await recordEvent(resolverEvent, log)
@@ -301,7 +313,7 @@ async function applyStatusEffects(node: NodeDoc, plan: StatusPlan, now: Date, lo
     events.push({
       type: 'worker.crashed',
       level: 'error',
-      userId: worker.userId,
+      ...subjectOf(worker),
       scanId: worker.scanId,
       workerId: worker._id,
       nodeId: node._id,
@@ -318,31 +330,29 @@ async function applyStatusEffects(node: NodeDoc, plan: StatusPlan, now: Date, lo
         message: `a ${worker.role} worker keeps crashing: ${description}`,
         details: { workerId: worker._id, nodeId: node._id, exitCode: crash.exitCode, oomKilled: crash.oomKilled, restarts: crash.restarts, logTail: crash.logTail },
       },
-      worker.userId,
       now,
     )
   }
 
   const pullFailureScans = new Map<string, { worker: WorkerDoc; message: string }>()
   for (const failure of plan.pullFailures) pullFailureScans.set(failure.worker.scanId, failure)
-  for (const [scanId, { worker, message }] of pullFailureScans) {
+  for (const [scanId, { message }] of pullFailureScans) {
     await raiseScanCondition(
       scanId,
       { type: 'imagePullFailed', severity: 'error', reason: 'imagePullFailed', message: `pulling the task image failed on node ${node.name}: ${message}`, details: { nodeId: node._id, message } },
-      worker.userId,
       now,
     )
   }
-  const pulledScans = new Map(plan.pulled.map((worker) => [worker.scanId, worker.userId]))
-  for (const [scanId, userId] of pulledScans) {
-    if (!pullFailureScans.has(scanId)) await clearScanCondition(scanId, 'imagePullFailed', userId, {}, now)
+  const pulledScans = new Set(plan.pulled.map((worker) => worker.scanId))
+  for (const scanId of pulledScans) {
+    if (!pullFailureScans.has(scanId)) await clearScanCondition(scanId, 'imagePullFailed', {}, now)
   }
 
   for (const worker of plan.stopped) {
     events.push({
       type: 'worker.stopped',
       level: 'info',
-      userId: worker.userId,
+      ...subjectOf(worker),
       scanId: worker.scanId,
       workerId: worker._id,
       nodeId: node._id,

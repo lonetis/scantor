@@ -1,6 +1,8 @@
 // Push notifications (docs/api.md §4.3, docs/data-model.md §4.17): the trigger catalog shared by the server, the UI and
 // the tests. A trigger names a family of events (docs/data-model.md §4.11) a user can subscribe to; the server maps
-// events onto triggers in server/services/notifications/triggers.ts. New triggers are appended here and there.
+// events onto triggers in server/services/notifications/triggers.ts. New triggers are appended here and there. Events
+// of a user's personal space notify that user, events of a group space every current member (each by their own
+// subscriptions), and events without a space (node events) the subscribed admins.
 
 export const NOTIFICATION_TRIGGERS = ['scanFinished', 'scanPaused', 'scanProblem', 'revisionBuilt', 'nodeAvailability', 'scriptRunCompleted', 'scriptRunFailed'] as const
 export type NotificationTrigger = (typeof NOTIFICATION_TRIGGERS)[number]
@@ -15,22 +17,22 @@ export interface NotificationTriggerInfo {
 export const NOTIFICATION_TRIGGER_INFO: Record<NotificationTrigger, NotificationTriggerInfo> = {
   scanFinished: {
     title: 'Scan finished',
-    description: 'A scan completed, failed, or was cancelled by the platform.',
+    description: 'A scan of yours or of one of your groups completed, failed, or was cancelled by the platform.',
     adminOnly: false,
   },
   scanPaused: {
     title: 'Scan paused by the platform',
-    description: 'The platform paused a running scan, for example because too many analyses failed.',
+    description: 'The platform paused a running scan of yours or of one of your groups, for example because too many analyses failed.',
     adminOnly: false,
   },
   scanProblem: {
     title: 'Scan problem',
-    description: 'An error condition was raised on a scan: a crash loop, a failed image pull, a broker alarm.',
+    description: 'An error condition was raised on a scan of yours or of one of your groups: a crash loop, a failed image pull, a broker alarm.',
     adminOnly: false,
   },
   revisionBuilt: {
     title: 'Revision built',
-    description: 'A revision build finished: the revision is ready or failed.',
+    description: 'A revision build of a task of yours or of one of your groups finished: the revision is ready or failed.',
     adminOnly: false,
   },
   nodeAvailability: {
@@ -40,12 +42,12 @@ export const NOTIFICATION_TRIGGER_INFO: Record<NotificationTrigger, Notification
   },
   scriptRunCompleted: {
     title: 'Script run completed',
-    description: 'A script run completed.',
+    description: 'A script run of a script of yours or of one of your groups completed.',
     adminOnly: false,
   },
   scriptRunFailed: {
     title: 'Script run failed',
-    description: 'A script run failed: its build, its script or the platform.',
+    description: 'A script run of a script of yours or of one of your groups failed: its build, its script or the platform.',
     adminOnly: false,
   },
 }

@@ -1,10 +1,13 @@
 import type { ExportFormat, ExportState } from '../utils/enums'
 import type { DownloadLocation, IsoDate } from './common'
+import type { SpaceFields } from './groups'
 
-// Export and download representations (docs/api.md §2, §4.15; docs/data-model.md §4.14).
+// Export and download representations (docs/api.md §2, §4.15; docs/data-model.md §4.14). An export lives in its
+// scan's space (`SpaceFields`, follows a scan move); `userId` is the user who requested it.
 
-export interface Export {
+export interface Export extends SpaceFields {
   id: string
+  /** the creator: the user who requested the export */
   userId: string
   scanId: string
   format: ExportFormat

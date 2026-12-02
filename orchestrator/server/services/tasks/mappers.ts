@@ -1,11 +1,14 @@
+import type { GroupRef } from '#shared/types/groups'
 import type { RevisionPointer, Task, TaskWorkspaceStatus } from '#shared/types/tasks'
 import type { RevisionPointerDoc, TaskDoc } from '../../types/documents'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
+import { loadGroupRefs, spaceFieldsOf } from '../groups/refs'
 import type { WorkspaceSummary } from '../helpers/types'
 
-// Task representations (docs/api.md §2 `Task`): `workspace.dirty` = workspace pack hash differs from
-// `latestRevision.packSha256` (true without revisions); `revisionCount` = `revisionSeq`; `revisionSeq` and
-// `deletingAt` are internal.
+// Task representations (docs/api.md §2 `Task`): the space fields (`groupId`, `group`, `ownerId`; the group names of a
+// response are loaded with one query), `workspace.dirty` = workspace pack hash differs from
+// `latestRevision.packSha256` (true without revisions); `revisionCount` = `revisionSeq`; `spaceId`, `revisionSeq`,
+// `deletingAt` and `moving` are internal.
 
 export function isWorkspaceDirty(task: Pick<TaskDoc, 'workspace' | 'latestRevision'>): boolean {
   if (!task.latestRevision) return true
@@ -22,11 +25,12 @@ function toPointer(pointer: RevisionPointerDoc | null): RevisionPointer | null {
   return { id: pointer.id, number: pointer.number, state: pointer.state, packSha256: pointer.packSha256, createdAt: isoDate(pointer.createdAt) }
 }
 
-export function toApiTask(doc: TaskDoc): Task {
+export function toApiTask(doc: TaskDoc, refs: ReadonlyMap<string, GroupRef>): Task {
   const git = doc.source.git
   return {
     id: doc._id,
     userId: doc.userId,
+    ...spaceFieldsOf(doc, refs),
     name: doc.name,
     language: doc.language,
     description: doc.description ?? null,
@@ -62,6 +66,16 @@ export function toApiTask(doc: TaskDoc): Task {
     createdAt: isoDate(doc.createdAt),
     updatedAt: isoDate(doc.updatedAt),
   }
+}
+
+/** The representations of tasks, with the group names of all of them loaded in one query. */
+export async function apiTasks(docs: readonly TaskDoc[]): Promise<Task[]> {
+  const refs = await loadGroupRefs(docs.map((doc) => doc.groupId))
+  return docs.map((doc) => toApiTask(doc, refs))
+}
+
+export async function apiTask(doc: TaskDoc): Promise<Task> {
+  return (await apiTasks([doc]))[0]!
 }
 
 export function toWorkspaceStatus(task: TaskDoc, summary: WorkspaceSummary, checkedAt: Date): TaskWorkspaceStatus {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { buildNotificationMessage, type NotificationEvent, testNotificationMessage } from '../../../server/services/notifications/messages'
 
-// The text of a notification (docs/api.md §4.3): title, body, priority by level, tags and the dashboard link.
+// The text of a notification (docs/api.md §4.3): title (with the group name of a group subject), body, priority by
+// level, tags and the dashboard link.
 
 const publicUrl = 'https://scantor.example.com'
 const scanId = '5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f'
@@ -102,6 +103,25 @@ describe('buildNotificationMessage', () => {
       { publicUrl, scan: null },
     )
     expect(completed).toMatchObject({ title: 'Script run of "csp" completed', priority: 3, tags: ['white_check_mark', 'scantor'] })
+  })
+
+  it('prefixes the title of a group subject with the group name, within the bound', () => {
+    const message = buildNotificationMessage('scanFinished', event({ data: { to: 'completed' } }), {
+      publicUrl,
+      scan: { name: 'nightly', stats },
+      groupName: 'team-a',
+    })
+    expect(message.title).toBe('team-a: Scan "nightly" completed')
+    expect(buildNotificationMessage('scanFinished', event({ data: { to: 'completed' } }), { publicUrl, scan: null, groupName: null }).title).toBe(
+      'Scan 5e1f0c2d completed',
+    )
+    const long = buildNotificationMessage('scanPaused', event({ data: { to: 'paused' } }), {
+      publicUrl,
+      scan: { name: 'n'.repeat(500), stats },
+      groupName: 'team-a',
+    })
+    expect(long.title.length).toBe(200)
+    expect(long.title.startsWith('team-a: Scan')).toBe(true)
   })
 
   it('bounds long titles', () => {

@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'updateCredential',
     summary: 'Update a git credential',
     description:
-      'Changes the name, host, username or token of a git credential (at least one field). An omitted token keeps the stored one, except that a new host requires the token again (400 validationFailed otherwise), so a stored token is never sent to another host. Tasks imported with the credential keep using it for pulls. 404 when the credential is not yours; 409 alreadyExists for a taken name.',
+      'Changes the name, host, username or token of a git credential (at least one field). An omitted token keeps the stored one, except that a new host requires the token again (400 validationFailed otherwise), so a stored token is never sent to another host. Tasks imported with the credential keep using it for pulls. Every member may change a group’s credential. 404 for a credential of another space; 409 alreadyExists for a name taken in the credential’s space.',
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [{ name: 'credentialId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
@@ -37,13 +37,14 @@ defineRouteMeta({
 
 import { defineEventHandler } from 'h3'
 import { credentialParams, updateCredentialBody } from '#shared/schemas/tasks'
-import { updateCredential } from '../../services/credentials'
-import { requireUser } from '../../utils/authz'
-import { validateBody, validateParams } from '../../utils/zod'
+import { loadCredential, updateCredential } from '../../../services/credentials'
+import { requireUser } from '../../../utils/authz'
+import { validateBody, validateParams } from '../../../utils/zod'
 
 export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { credentialId } = validateParams(event, credentialParams)
+  const credential = await loadCredential(principal, credentialId)
   const body = await validateBody(event, updateCredentialBody)
-  return updateCredential(principal, credentialId, body)
+  return updateCredential(credential, body)
 })

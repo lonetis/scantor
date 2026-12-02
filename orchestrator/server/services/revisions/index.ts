@@ -6,7 +6,8 @@ import type { RevisionDoc, TaskDoc } from '../../types/documents'
 import { useCollections } from '../../utils/mongo'
 import { decodeCursor, encodeCursor, pageLimit } from '../../utils/pagination'
 import { DOWNLOAD_URL_TTL_SECONDS, contentDisposition, presignGet } from '../../utils/s3'
-import { toRevisionSummary } from './mappers'
+import { loadGroupRefs } from '../groups/refs'
+import { groupNameOf, toRevisionSummary } from './mappers'
 
 // Revisions of a task (docs/api.md §4.10): the list sorted by number (newest first) with a number cursor, and the
 // presigned download of a revision's stored snapshot. Publishing lives in ./publish, building in ./build, the build
@@ -35,7 +36,12 @@ export async function listRevisions(task: TaskDoc, query: { state?: RevisionStat
   const hasMore = docs.length > limit
   const page = hasMore ? docs.slice(0, limit) : docs
   const last = page.at(-1)
-  return { items: page.map(toRevisionSummary), nextCursor: hasMore && last ? encodeCursor({ n: last.number } satisfies NumberCursor) : null }
+  // The refs are qualified with the task's group (its revisions live in its space).
+  const groupName = groupNameOf(task, await loadGroupRefs([task.groupId]))
+  return {
+    items: page.map((doc) => toRevisionSummary(doc, groupName)),
+    nextCursor: hasMore && last ? encodeCursor({ n: last.number } satisfies NumberCursor) : null,
+  }
 }
 
 /** Reloads a revision (for `wait`); falls back to the given document when it disappeared meanwhile. */

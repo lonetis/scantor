@@ -23,7 +23,8 @@ function dataField(event: TriggerEvent, key: string): unknown {
 }
 
 const MATCHERS: Record<NotificationTrigger, (event: TriggerEvent) => boolean> = {
-  // A user's own cancel (reason `user`) does not notify the user who just clicked it.
+  // A scan cancelled by a user (reason `user`) notifies nobody: the matcher reads only the event, not who clicked, so
+  // it drops the whole event, for every recipient (in a group space also for the other members).
   scanFinished: (event) =>
     event.type === 'scan.stateChanged' &&
     FINISHED_STATES.includes(dataField(event, 'to') as ScanState) &&

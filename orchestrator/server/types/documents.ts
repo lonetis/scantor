@@ -43,6 +43,22 @@ import type { DaemonOverrideValues, ResolverState } from '#shared/types/nodes'
 
 // ── shared shapes ───────────────────────────────────────────────────────────
 
+/** Where a document lives (docs/data-model.md §2.2): `groupId` ∈ {null, spaceId}. */
+export interface SpaceFieldsDoc {
+  spaceId: string
+  groupId: string | null
+}
+
+/**
+ * The marker of a task or script move in progress (docs/data-model.md §4.1): set together with the new space before
+ * the workspace folder moves, unset after the derived documents followed; the tasks GC finishes or rolls back a stale one.
+ */
+export interface MoveMarkerDoc {
+  from: SpaceFieldsDoc
+  to: SpaceFieldsDoc
+  at: Date
+}
+
 export interface ScantorErrorDoc {
   type: ScantorErrorType
   message: string
@@ -169,7 +185,12 @@ export interface RevisionPointerDoc {
 
 export interface TaskDoc {
   _id: string
+  /** the creator: the user who created the document (immutable) */
   userId: string
+  /** internal: the space (docs/data-model.md §2.2): the user id of a personal space or the group id */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   name: string
   language: string
   description?: string | null
@@ -186,6 +207,7 @@ export interface TaskDoc {
   latestReadyRevision: RevisionPointerDoc | null
   privileged: boolean
   deletingAt?: Date | null
+  moving?: MoveMarkerDoc | null
   createdAt: Date
   updatedAt: Date
 }
@@ -194,7 +216,12 @@ export interface TaskDoc {
 
 export interface RevisionDoc {
   _id: string
+  /** the creator: the user who published the revision (immutable) */
   userId: string
+  /** internal: the task's space (copied at create, follows a task move) */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   taskId: string
   taskName: string
   number: number
@@ -234,7 +261,12 @@ export interface RevisionDoc {
 
 export interface TestRunDoc {
   _id: string
+  /** the creator: the user who started the test run (immutable) */
   userId: string
+  /** internal: the task's space (copied at create, follows a task move) */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   taskId: string
   taskName: string
   state: TestRunState
@@ -248,6 +280,11 @@ export interface TestRunDoc {
   }
   /** internal: encrypted writeOnly input values by config kind and JSON pointer */
   secrets?: Record<string, Record<string, string>>
+  /**
+   * internal: the uploads the effective configs reference (uploads of the task's space), recorded by the test-run job
+   * before the container starts; moveUpload refuses to move an upload an unfinished test run of another space uses
+   */
+  uploadIds?: string[]
   packSha256?: string | null
   draftImage?: { ref: string; digest: string; cached: boolean } | null
   description?: DescriptionDoc | null
@@ -329,7 +366,12 @@ export interface ConditionDoc {
 
 export interface ScanDoc {
   _id: string
+  /** the creator: the user who started the scan, or restarted the original (immutable) */
   userId: string
+  /** internal: the space (docs/data-model.md §2.2): the user id of a personal space or the group id */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   name?: string | null
   task: { id: string; name: string }
   revision: {
@@ -394,7 +436,12 @@ export interface AnalysisDoc {
 
 export interface WorkerDoc {
   _id: string
+  /** the scan's creator (copied from the scan) */
   userId: string
+  /** internal: the scan's space (copied, follows a scan move); placement caps workers per space */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   scanId: string
   role: WorkerRole
   nodeId: string | null
@@ -529,7 +576,12 @@ export interface DaemonOverridesDoc {
 
 export interface CredentialDoc {
   _id: string
+  /** the creator: the user who created the document (immutable) */
   userId: string
+  /** internal: the space (docs/data-model.md §2.2): the user id of a personal space or the group id */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   kind: CredentialKind
   name: string
   host: string
@@ -544,14 +596,19 @@ export interface CredentialDoc {
 
 export interface UploadDoc {
   _id: string
+  /** the creator: the user who created the document (immutable) */
   userId: string
+  /** internal: the space (docs/data-model.md §2.2): the user id of a personal space or the group id */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   kind: UploadKind
   name: string
   contentType: string
   bytes: number
   sha256: string
   lines: number
-  /** internal: `uploads/<userId>/<sha256>` */
+  /** internal: the S3 key (`uploads/<uploadId>` for new uploads; legacy objects keep `uploads/<userId>/<sha256>`) */
   key: string
   lastUsedAt: Date | null
   createdAt: Date
@@ -565,7 +622,12 @@ export interface EventDoc {
   at: Date
   type: string
   level: EventLevel
+  /** the creator of the subject (null for node and system events) */
   userId: string | null
+  /** internal: the subject's space (null for node and system documents without a user) */
+  spaceId: string | null
+  /** spaceId for a group space, else null */
+  groupId: string | null
   scanId?: string
   taskId?: string
   revisionId?: string
@@ -582,7 +644,12 @@ export interface EventDoc {
 export interface JobDoc {
   _id: string
   kind: JobKind
+  /** the creator: the user whose action created the job (null for system jobs) */
   userId: string | null
+  /** internal: the subject's space (null for node and system documents without a user) */
+  spaceId: string | null
+  /** spaceId for a group space, else null */
+  groupId: string | null
   subject: { kind: JobSubjectKind; id: string }
   state: JobState
   /** true while queued or running (partial unique index: one active job per kind and subject) */
@@ -617,14 +684,19 @@ export interface LockDoc {
 
 export interface ExportDoc {
   _id: string
+  /** the creator: the user who requested the export (immutable) */
   userId: string
+  /** internal: the scan's space (copied, follows a scan move) */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   scanId: string
   format: ExportFormat
   filter: Record<string, unknown>
   fields: string[] | null
   afterSeq: number | null
   state: ExportState
-  /** internal: `exports/<userId>/<exportId>.<format>` */
+  /** internal: the S3 key (`exports/<scanId>/<exportId>.<format>` for new exports; legacy ones keep their key) */
   key: string
   bytes: number
   rows: number
@@ -641,7 +713,12 @@ export interface ExportDoc {
 /** One bundle per revision (unique `revisionId`): a gzip Docker image archive of the revision in S3. */
 export interface BundleDoc {
   _id: string
+  /** the creator: the user who requested the bundle (immutable) */
   userId: string
+  /** internal: the task's space (copied, follows a task move) */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   taskId: string
   taskName: string
   revisionId: string
@@ -687,6 +764,30 @@ export interface EditorDoc {
   stoppedAt: Date | null
   updatedAt: Date
   error: string | null
+  /** the groups whose workspaces the running editor mounts (read at its start) */
+  groups?: { id: string; name: string }[]
+}
+
+// ── groups (§4.22) ──────────────────────────────────────────────────────────
+
+/** An admin-managed set of users that share a group space (docs/data-model.md §4.22). */
+export interface GroupDoc {
+  _id: string
+  /** slug (task-name rules), unique and immutable */
+  name: string
+  description: string | null
+  /** at most GROUP_MAX_MEMBERS user ids; a user is in at most USER_MAX_GROUPS groups */
+  memberIds: string[]
+  /** the space's privileged flag (like `user.canRunPrivileged`) */
+  canRunPrivileged: boolean
+  /** the space's worker cap; 0 = unlimited */
+  maxWorkers: number
+  /** set by deleteGroup: the group is then invisible (404) to everyone but admins listing */
+  deletingAt: Date | null
+  /** the admin who created the group */
+  createdBy: string | null
+  createdAt: Date
+  updatedAt: Date
 }
 
 // ── scripts, scriptRuns, scriptRunLogs (docs/scripts.md) ───────────────────
@@ -708,7 +809,12 @@ export interface ScriptRunPointerDoc {
 
 export interface ScriptDoc {
   _id: string
+  /** the creator: the user who created the document (immutable) */
   userId: string
+  /** internal: the space (docs/data-model.md §2.2): the user id of a personal space or the group id */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   name: string
   language: string
   description: string | null
@@ -723,6 +829,7 @@ export interface ScriptDoc {
   describe: ScriptDescribeDoc | null
   latestRun: ScriptRunPointerDoc | null
   deletingAt?: Date | null
+  moving?: MoveMarkerDoc | null
   createdAt: Date
   updatedAt: Date
 }
@@ -777,11 +884,15 @@ export interface ScriptRunLogStateDoc {
 
 export interface ScriptRunDoc {
   _id: string
-  /** always the script's owner */
+  /** the creator: the user who started (or restarted) the run (immutable) */
   userId: string
+  /** internal: the script's space (copied, follows a script move); the run reads only scans of this space */
+  spaceId: string
+  /** spaceId for a group space, else null */
+  groupId: string | null
   scriptId: string
   scriptName: string
-  /** 1–20 scans of the owner, in request order */
+  /** 1–20 scans of the script's space, in request order */
   scanIds: string[]
   state: ScriptRunState
   input: { config: Record<string, unknown>; settings: ScriptRunSettingsDoc }

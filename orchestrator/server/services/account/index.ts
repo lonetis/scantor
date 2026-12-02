@@ -2,6 +2,7 @@ import type { Account, ApiKey, OAuthApp } from '#shared/types/account'
 import { apiError } from '../../utils/errors'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
 import { type ApiKeyRecord, credentialSummary, findAuthUser, type OAuthAppRecord } from '../../utils/users'
+import { groupRefsOfUser } from '../groups'
 
 // Account, API key and OAuth app representations (docs/api.md §2, §4.3).
 
@@ -16,6 +17,7 @@ export async function getApiAccount(userId: string): Promise<Account> {
     canRunPrivileged: user.canRunPrivileged,
     maxWorkers: user.maxWorkers,
     credentials: await credentialSummary(user.id),
+    groups: await groupRefsOfUser(user.id),
     createdAt: isoDate(user.createdAt),
   }
 }

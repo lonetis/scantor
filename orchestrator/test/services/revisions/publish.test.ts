@@ -36,6 +36,8 @@ describe('revision representation', () => {
   const doc: RevisionDoc = {
     _id: 'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f',
     userId: 'u',
+    spaceId: 'u',
+    groupId: null,
     taskId: 't',
     taskName: 'echo',
     number: 3,
@@ -52,9 +54,11 @@ describe('revision representation', () => {
   }
 
   it('omits internal keys and adds ref', () => {
-    const api = toApiRevision(doc)
+    const api = toApiRevision(doc, new Map())
     expect(revisionRef(doc)).toBe('echo@3')
     expect(api.ref).toBe('echo@3')
+    expect(api).toMatchObject({ userId: 'u', groupId: null, group: null, ownerId: 'u' })
+    expect(api).not.toHaveProperty('spaceId')
     expect(api).not.toHaveProperty('snapshotKey')
     expect(api).not.toHaveProperty('buildLogKey')
     expect(api).not.toHaveProperty('jobId')
@@ -70,6 +74,14 @@ describe('revision representation', () => {
       createdAt: '2026-10-21T09:01:00.000Z',
       finishedAt: null,
     })
+  })
+
+  it('qualifies the ref of a group task with the group name', () => {
+    const group = { ...doc, spaceId: 'g', groupId: 'g' }
+    const api = toApiRevision(group, new Map([['g', { id: 'g', name: 'team-a' }]]))
+    expect(api).toMatchObject({ ref: 'team-a/echo@3', taskName: 'echo', groupId: 'g', group: { id: 'g', name: 'team-a' }, ownerId: null })
+    expect(revisionRef(group, 'team-a')).toBe('team-a/echo@3')
+    expect(toRevisionSummary(group, 'team-a').ref).toBe('team-a/echo@3')
   })
 
   it('copies the BuildResult fields of a pushed image', () => {

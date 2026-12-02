@@ -39,7 +39,7 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { scanId } = validateParams(event, scanIdParams)
   const scan = await loadOwnedScan(principal, scanId)
-  const result = await deleteScan(scan)
+  const result = await deleteScan(scan, principal.user.id)
   setResponseStatus(event, 202)
-  return { scan: await scanRepresentation(result.scan), job: toJobRef(result.job) }
+  return { scan: await scanRepresentation(result.scan, principal), job: toJobRef(result.job) }
 })

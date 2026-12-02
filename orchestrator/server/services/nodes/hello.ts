@@ -5,7 +5,7 @@ import { apiError } from '../../utils/errors'
 import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import type { NodePrincipal } from '../../utils/principal'
-import { type EventInput, recordEvent, recordEvents } from './events'
+import { type EventInput, NODE_EVENT_SPACE, recordEvent, recordEvents } from './events'
 import { checkLeaseHolder, evaluateHelloLease, type NodeInstance } from './lease'
 import { overrideKeys } from './overrides'
 import { endpointHosts, endpointUrls } from './profile'
@@ -93,6 +93,7 @@ export async function handleHello(principal: NodePrincipal, body: NodeHelloBody,
       await recordEvent({
         type: 'node.instanceConflict',
         level: 'warning',
+        ...NODE_EVENT_SPACE,
         nodeId: node._id,
         message: `a second daemon instance of node ${node.name} was refused: another engine holds the lease`,
         data: { instanceId: body.instanceId },
@@ -142,6 +143,7 @@ export async function handleHello(principal: NodePrincipal, body: NodeHelloBody,
       events.push({
         type: 'node.online',
         level: 'info',
+        ...NODE_EVENT_SPACE,
         nodeId: node._id,
         message: decision.takeover ? `node ${node.name} restarted on the same engine and took over its lease` : `node ${node.name} is online`,
         data: { instanceId: body.instanceId },
@@ -152,6 +154,7 @@ export async function handleHello(principal: NodePrincipal, body: NodeHelloBody,
       events.push({
         type: 'node.daemonOverridesCleared',
         level: 'info',
+        ...NODE_EVENT_SPACE,
         nodeId: node._id,
         message: `the daemon overrides of node ${node.name} (${clearedKeys.join(', ')}) ended with their daemon instance`,
         data: { instanceId: body.instanceId, keys: clearedKeys },

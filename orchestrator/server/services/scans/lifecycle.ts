@@ -10,7 +10,8 @@ import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { assertPrivilegedAllowed, loadScanRevision } from './access'
 import { setCondition } from './conditions'
-import { stateChangedEvent, writeEvent } from './events'
+import { stateChangedEvent, subjectOf, writeEvent } from './events'
+import { followScanSpace } from './follow'
 import { decideTransition } from './state-machine'
 
 /*
@@ -77,7 +78,7 @@ export async function pauseScan(scan: ScanDoc): Promise<ScanDoc> {
 export async function resumeScan(scan: ScanDoc): Promise<ScanDoc> {
   if (scan.state === 'paused') {
     await loadScanRevision(scan)
-    await assertPrivilegedAllowed(scan.revision.privileged, scan.userId)
+    await assertPrivilegedAllowed(scan.revision.privileged, scan)
   }
   const hadBreaker = scan.conditions.some((condition) => condition.type === 'breakerTripped')
   const result = await transition(scan, 'resume', (_current, now) => ({
@@ -92,7 +93,7 @@ export async function resumeScan(scan: ScanDoc): Promise<ScanDoc> {
     await writeEvent({
       type: 'scan.conditionCleared',
       level: 'info',
-      userId: scan.userId,
+      ...subjectOf(result.scan),
       scanId: scan._id,
       message: 'condition breakerTripped cleared',
       data: { type: 'breakerTripped', reason: 'resumed' },
@@ -126,7 +127,7 @@ export async function scaleScan(scan: ScanDoc, body: ScaleScanBody, config: Conf
   await writeEvent({
     type: 'scan.scaled',
     level: 'info',
-    userId: scan.userId,
+    ...subjectOf(result.scan),
     scanId: scan._id,
     message: `scaled to ${workers} workers × ${processes} processes`,
     data: { workers, processes },
@@ -164,10 +165,11 @@ export async function retryableCount(scanId: string, round: number, limit = 1): 
   )
 }
 
-export async function retryFailedAnalyses(scan: ScanDoc): Promise<{ scan: ScanDoc; job: JobDoc }> {
+/** `actorId`: the requesting user, the creator of the job. */
+export async function retryFailedAnalyses(scan: ScanDoc, actorId: string): Promise<{ scan: ScanDoc; job: JobDoc }> {
   decideTransition('retryFailed', scan)
   await loadScanRevision(scan)
-  await assertPrivilegedAllowed(scan.revision.privileged, scan.userId)
+  await assertPrivilegedAllowed(scan.revision.privileged, scan)
   if ((await retryableCount(scan._id, scan.round)) === 0) {
     throw apiError('nothingToRetry', 'no failed or lost analysis with a stored config to retry; restart the scan to re-run cancelled or never-run analyses')
   }
@@ -179,7 +181,9 @@ export async function retryFailedAnalyses(scan: ScanDoc): Promise<{ scan: ScanDo
   // The cancel time lets the job wait for the cancelled round to settle (retry-failed.ts settleEarlierRounds).
   const { job, created } = await createJob({
     kind: 'scanRetryFailed',
-    userId: scan.userId,
+    userId: actorId,
+    spaceId: scan.spaceId,
+    groupId: scan.groupId,
     subject: { kind: 'scan', id: scan._id },
     params: { round, materialize: cancelled, ...(cancelled ? { cancelledAt: scan.completedAt ?? new Date() } : {}) },
     notBefore: new Date(Date.now() + 2000),
@@ -208,18 +212,27 @@ export async function retryFailedAnalyses(scan: ScanDoc): Promise<{ scan: ScanDo
     decideTransition('retryFailed', fresh)
     throw apiError('invalidState', 'the scan changed concurrently; try again', { state: fresh.state })
   }
+  // The job copied the space of the scan the route read; a move that cascaded since then left it behind.
+  await followScanSpace(scan._id, scan, { jobIds: [job._id] })
   await stateChanged(scan, updated)
   return { scan: updated, job }
 }
 
 // ── delete ──────────────────────────────────────────────────────────────────
 
-export async function deleteScan(scan: ScanDoc): Promise<{ scan: ScanDoc; job: JobDoc }> {
+/** `actorId`: the requesting user, the creator of the job. */
+export async function deleteScan(scan: ScanDoc, actorId: string): Promise<{ scan: ScanDoc; job: JobDoc }> {
   const result = await transition(scan, 'delete', (_current, now) => ({
     filter: { state: { $in: [...TERMINAL_SCAN_STATES] } },
     update: { $set: { state: 'deleting', updatedAt: now, stateReason: reason('user', 'deleted by the user', now) } },
   }))
-  const { job } = await createJob({ kind: 'scanDelete', userId: scan.userId, subject: { kind: 'scan', id: scan._id } })
+  const { job } = await createJob({
+    kind: 'scanDelete',
+    userId: actorId,
+    spaceId: result.scan.spaceId,
+    groupId: result.scan.groupId,
+    subject: { kind: 'scan', id: scan._id },
+  })
   if (result.changed) await stateChanged(scan, result.scan)
   return { scan: result.scan, job }
 }
@@ -260,10 +273,13 @@ export async function pauseScanBySystem(scanId: string, pauseReason: 'failureRat
   }
 }
 
-/** Cancels every non-terminal scan of a user (ban with cancelScans, user purge step 10). */
+/**
+ * Cancels every non-terminal scan of a user's personal space (ban with cancelScans, user purge step 10). Scans of
+ * group spaces keep running, also those the user started: they belong to the group (docs/auth.md §6.3).
+ */
 export async function cancelScansOfUser(userId: string): Promise<void> {
   const { scans } = useCollections()
-  const active = await scans.find({ userId, state: { $in: [...ACTIVE_SCAN_STATES] } }).toArray()
+  const active = await scans.find({ spaceId: userId, groupId: null, state: { $in: [...ACTIVE_SCAN_STATES] } }).toArray()
   for (const scan of active) {
     try {
       await cancelScan(scan, { code: 'user', message: 'cancelled because the owner lost access' })

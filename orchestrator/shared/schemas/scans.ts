@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { SCAN_STATES, WORKER_STATES } from '../utils/enums'
-import { NODE_LABEL_KEY_PATTERN, NODE_LABEL_VALUE_MAX_LENGTH, SLUG_PATTERN } from '../utils/slug'
-import { cursorQuery, MAX_PAGE_LIMIT, qInt, qList, text, userIdFilterShape, waitQueryShape } from './common'
+import { NODE_LABEL_KEY_PATTERN, NODE_LABEL_VALUE_MAX_LENGTH, parseQualifiedName, QUALIFIED_NAME_SEPARATOR, SLUG_PATTERN } from '../utils/slug'
+import { cursorQuery, MAX_PAGE_LIMIT, qInt, qList, text, waitQueryShape } from './common'
+import { createGroupField, spaceListQueryShape, withSpaceSelector } from './groups'
 
 // Request schemas of the `scans` tag (docs/api.md §4.13, §5.1). Static bounds of ScanSettings live here
 // (docs/data-model.md §4.5.1); the instance limits SCANTOR_MAX_WORKERS_PER_SCAN and SCANTOR_MAX_PROCESSES_PER_WORKER
@@ -63,9 +64,13 @@ export const scanSettingsInput = z.strictObject({
 })
 export type ScanSettingsInput = z.infer<typeof scanSettingsInput>
 
-/** `StartScan` (docs/api.md §4.13). */
+/**
+ * `StartScan` (docs/api.md §4.13). `group` is three-state: omitted = the space of the revision's task, null = the
+ * caller's personal space, a group id or name = that group (a member's group; admins: any group).
+ */
 export const startScanBody = z.strictObject({
   revision: z.string().trim().min(1).max(200),
+  ...createGroupField,
   name: text(SCAN_NAME_MAX_LENGTH).optional(),
   taskConfig: configObject().optional(),
   scanConfig: configObject().optional(),
@@ -85,20 +90,37 @@ export const restartScanBody = z.strictObject({
 })
 export type RestartScanBody = z.infer<typeof restartScanBody>
 
-/** `?task`: a task id or the name of one of the caller's tasks. */
-const taskFilter = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9-]+$/, 'must be a task id or name')
+/** The longest `?task` of listScans: a qualified name `<group>/<name>`. */
+export const TASK_FILTER_MAX_LENGTH = 64 + QUALIFIED_NAME_SEPARATOR.length + 64
+
+/**
+ * `?task`: a task id, a bare task name (scans of every task of that name in the listed spaces, deleted tasks included)
+ * or a qualified name `<group>/<name>` (resolved to that group task's id).
+ */
+const taskFilter = z
+  .string()
+  .trim()
+  .min(1)
+  .max(TASK_FILTER_MAX_LENGTH)
+  .refine(
+    (value) => /^[A-Za-z0-9-]{1,64}$/.test(value) || (value.includes(QUALIFIED_NAME_SEPARATOR) && parseQualifiedName(value) !== null),
+    'must be a task id, a task name or <group>/<name>',
+  )
 
 /** `?q` of listScans: a case-insensitive substring of the scan name (the scan picker of the script run form). */
 export const SCAN_NAME_QUERY_MAX_LENGTH = 64
 
-export const listScansQuery = z.strictObject({
-  state: qList(z.enum(SCAN_STATES), SCAN_STATES.length).optional(),
-  task: taskFilter.optional(),
-  q: text(SCAN_NAME_QUERY_MAX_LENGTH).optional(),
-  limit: qInt(1, MAX_PAGE_LIMIT).optional(),
-  cursor: cursorQuery.optional(),
-  ...userIdFilterShape,
-})
+/** listScans: the space selectors (`group`, `userId`, `mine`; at most one) and the filters. */
+export const listScansQuery = withSpaceSelector(
+  z.strictObject({
+    state: qList(z.enum(SCAN_STATES), SCAN_STATES.length).optional(),
+    task: taskFilter.optional(),
+    q: text(SCAN_NAME_QUERY_MAX_LENGTH).optional(),
+    limit: qInt(1, MAX_PAGE_LIMIT).optional(),
+    cursor: cursorQuery.optional(),
+    ...spaceListQueryShape,
+  }),
+)
 export type ListScansQuery = z.infer<typeof listScansQuery>
 
 export const getScanQuery = z.strictObject(waitQueryShape)

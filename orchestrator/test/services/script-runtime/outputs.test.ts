@@ -2,11 +2,12 @@ import { S3ServiceException } from '@aws-sdk/client-s3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScriptRunDoc, ScriptRunOutputDoc } from '../../../server/types/documents'
 import { parseConfig, setConfigForTesting } from '../../../server/utils/config'
-import { OWNER, RUN, SCAN, SCRIPT } from './helpers'
+import { GROUP, OTHER_USER, OWNER, RUN, SCAN, SCRIPT } from './helpers'
 
 // The output state machine of script runs (docs/scripts.md): create (idempotent on the name), presigned parts within
-// the quota and the per-run cap, complete (HEAD size, idempotent), URLs of stored outputs of the run and of the run a
-// resumed run continues, and the abort of outputs a run left pending.
+// the quota of the run's space and the per-run cap, complete (HEAD size, idempotent), URLs of stored outputs of the run
+// and of the run of the same script a resumed run continues (whoever started it), and the abort of outputs a run left
+// pending.
 
 const s3 = vi.hoisted(() => ({
   createMultipartUpload: vi.fn(async () => 'upload-1'),
@@ -38,23 +39,26 @@ type OutputStore = import('../../../server/services/script-runtime/outputs').Out
 const { apiError } = await import('../../../server/utils/errors')
 
 const ORIGINAL = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
-const principal = { kind: 'scriptRun' as const, scriptRun: { id: RUN, userId: OWNER, scriptId: SCRIPT, scanIds: [SCAN], limit: null } }
+const principal = {
+  kind: 'scriptRun' as const,
+  scriptRun: { id: RUN, userId: OWNER, spaceId: OWNER, groupId: null, scriptId: SCRIPT, scanIds: [SCAN], limit: null },
+}
 const NOW = new Date('2026-01-01T00:00:00Z')
 const SHA = 'c'.repeat(64)
 
 /** An in-memory OutputStore with the semantics of the conditional updates of mongoOutputStore. */
 class MemoryStore implements OutputStore {
-  runs = new Map<string, Pick<ScriptRunDoc, '_id' | 'userId' | 'state' | 'outputs' | 'restartedFrom'>>()
+  runs = new Map<string, Pick<ScriptRunDoc, '_id' | 'userId' | 'scriptId' | 'spaceId' | 'groupId' | 'state' | 'outputs' | 'restartedFrom'>>()
   /** the next push fails as if a concurrent request had won (after adding this output) */
   racePush: ScriptRunOutputDoc | null = null
 
-  async loadRunning(id: string, userId: string) {
+  async loadRunning(id: string, scriptId: string) {
     const run = this.runs.get(id)
-    return run && run.userId === userId && run.state === 'running' ? structuredClone(run) : null
+    return run && run.scriptId === scriptId && run.state === 'running' ? structuredClone(run) : null
   }
-  async loadOriginal(id: string, userId: string) {
+  async loadOriginal(id: string, scriptId: string) {
     const run = this.runs.get(id)
-    return run && run.userId === userId ? structuredClone(run) : null
+    return run && run.scriptId === scriptId ? structuredClone(run) : null
   }
   async push(id: string, output: ScriptRunOutputDoc, maxOutputs: number) {
     const run = this.runs.get(id)!
@@ -111,7 +115,17 @@ let store: MemoryStore
 const config = { scriptRunMaxOutputs: 3, scriptRunMaxOutputBytes: 1000, userStorageQuotaBytes: 0, uploadTimeoutMs: 900_000 }
 
 function seed(outputs: ScriptRunOutputDoc[] = [], overrides: Partial<ScriptRunDoc> = {}) {
-  store.runs.set(RUN, { _id: RUN, userId: OWNER, state: 'running', outputs, restartedFrom: null, ...overrides })
+  store.runs.set(RUN, {
+    _id: RUN,
+    userId: OWNER,
+    scriptId: SCRIPT,
+    spaceId: OWNER,
+    groupId: null,
+    state: 'running',
+    outputs,
+    restartedFrom: null,
+    ...overrides,
+  })
 }
 
 beforeEach(() => {
@@ -192,8 +206,14 @@ describe('presignOutputPart', () => {
       expiresInSeconds: 900,
       profile: 'internal',
     })
-    expect(quota.reserveStorage).toHaveBeenCalledWith(OWNER, 400, 0)
+    expect(quota.reserveStorage).toHaveBeenCalledWith({ spaceId: OWNER, groupId: null }, 400, 0)
     expect(store.runs.get(RUN)!.outputs[0]!.reservedBytes).toBe(400)
+  })
+
+  it('charges the parts of a group run to the group’s quota, not to its starter', async () => {
+    seed([output()], { spaceId: GROUP, groupId: GROUP })
+    await presignOutputPart(principal, output().id, { partNumber: 1, size: 50 }, config, store, NOW)
+    expect(quota.reserveStorage).toHaveBeenLastCalledWith({ spaceId: GROUP, groupId: GROUP }, 50, 0)
   })
 
   it('refuses parts beyond the per-run total of stored sizes and pending reservations (413)', async () => {
@@ -294,10 +314,24 @@ describe('outputUrl', () => {
 
   it('reaches the outputs of the continued run only when the run resumes it', async () => {
     const old = output({ id: '66666666-6666-4666-8666-666666666666', state: 'stored', size: 3, sha256: SHA, uploadId: null })
-    store.runs.set(ORIGINAL, { _id: ORIGINAL, userId: OWNER, state: 'completed', outputs: [old], restartedFrom: null })
+    // the original was started by another member of the group
+    store.runs.set(ORIGINAL, {
+      _id: ORIGINAL,
+      userId: OTHER_USER,
+      scriptId: SCRIPT,
+      spaceId: OWNER,
+      groupId: null,
+      state: 'completed',
+      outputs: [old],
+      restartedFrom: null,
+    })
     seed([], { restartedFrom: { id: ORIGINAL, resume: true } })
     expect((await outputUrl(principal, old.id, store)).size).toBe(3)
     seed([], { restartedFrom: { id: ORIGINAL, resume: false } })
+    await expect(outputUrl(principal, old.id, store)).rejects.toMatchObject({ code: 'notFound' })
+    // never a run of another script
+    store.runs.set(ORIGINAL, { ...store.runs.get(ORIGINAL)!, scriptId: 'another-script' })
+    seed([], { restartedFrom: { id: ORIGINAL, resume: true } })
     await expect(outputUrl(principal, old.id, store)).rejects.toMatchObject({ code: 'notFound' })
   })
 

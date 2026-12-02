@@ -19,7 +19,7 @@ const store = {
   scans: new FakeCollection('scans'),
   jobs: new FakeCollection<JobDoc>('jobs'),
 }
-const events: { type: string; data?: Record<string, unknown> }[] = []
+const events: { type: string; data?: Record<string, unknown>; userId?: string; spaceId?: string | null; groupId?: string | null }[] = []
 const settled: string[] = []
 let buildResult: Record<string, unknown> | null = null
 /** How long a fake `docker stop` takes (the SIGTERM grace in which the script winds down). */
@@ -171,7 +171,7 @@ vi.mock('../../../server/services/script-runtime/outputs', () => ({
   abortPendingOutputs: async (run: { _id: string }) => settled.push(run._id),
 }))
 vi.mock('../../../server/services/scans/events', () => ({
-  writeEvent: async (event: { type: string; data?: Record<string, unknown> }) => events.push(event),
+  writeEvent: async (event: (typeof events)[number]) => events.push(event),
 }))
 vi.mock('../../../server/utils/keys', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../server/utils/keys')>()
@@ -205,6 +205,8 @@ function seedRun(extra: Partial<ScriptRunDoc> = {}): void {
   store.scriptRuns.docs.push({
     _id: RUN_ID,
     userId: USER,
+    spaceId: USER,
+    groupId: null,
     scriptId: SCRIPT_ID,
     scriptName: 'csp',
     scanIds: [],
@@ -299,7 +301,15 @@ describe('scriptRun job', () => {
     expect(current()).toMatchObject({ state: 'completed', exitCode: 0, error: null })
     expect(current().expiresAt).toBeInstanceOf(Date)
     expect(container.removed).toBe(true)
-    expect(events).toEqual([expect.objectContaining({ type: 'scriptRun.completed', data: expect.objectContaining({ scriptName: 'csp' }) })])
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'scriptRun.completed',
+        userId: USER,
+        spaceId: USER,
+        groupId: null,
+        data: expect.objectContaining({ scriptName: 'csp' }),
+      }),
+    ])
     expect(store.scripts.docs[0]!.latestRun).toMatchObject({ state: 'completed' })
     expect(settled).toEqual([RUN_ID])
     const lines = logLines()

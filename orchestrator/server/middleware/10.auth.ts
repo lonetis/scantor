@@ -5,6 +5,7 @@ import { useConfig } from '../utils/config'
 import { applyOpenCors, handleOpenCorsPreflight, isOpenCorsPath } from '../utils/cors'
 import { lookupSession } from '../utils/credential-lookup'
 import { apiError } from '../utils/errors'
+import { groupIdsOf } from '../utils/groups'
 import { capabilityRequestOf, consumeInternalCapability, INTERNAL_AUTH_HEADER, stripIpv4Mapped } from '../utils/internal-auth'
 import { SCRIPT_RUN_TOKEN_PREFIX } from '../utils/keys'
 import { useLogger } from '../utils/logger'
@@ -16,6 +17,7 @@ import {
   classifyUserCredential,
   effectiveAdmin,
   looksLikeApiKey,
+  type CredentialPrincipal,
   type Principal,
   toUserRole,
   type UserPrincipal,
@@ -31,11 +33,12 @@ import { checkClientVersion, scantorVersion } from '../utils/version'
 import { resolveWorkerToken } from '../utils/worker-tokens'
 
 // The global auth middleware (docs/auth.md §5.5, docs/api.md §1.2) for `/api/*` on the dashboard listener:
-// route prefix (the script runtime API also checks the socket peer) → credential → operation registry (deny by
-// default) → scope, session-only and MCP level → ban → CSRF. It stores `event.context.principal` and
-// `event.context.operation`. `/mcp` authenticates itself. API keys are rejected wherever better-auth would answer,
-// judged on the raw path and on the path better-auth routes. Credential lookups and the CSRF check use the better-auth
-// instance and the trusted origins of the request's origin (public URL or tunnel URL, server/utils/tunnel.ts).
+// route prefix (the script runtime API also checks the socket peer) → credential → memberships (user principals, read
+// fresh) → operation registry (deny by default) → scope, session-only and MCP level → ban → CSRF. It stores
+// `event.context.principal` and `event.context.operation`. `/mcp` authenticates itself. API keys are rejected wherever
+// better-auth would answer, judged on the raw path and on the path better-auth routes. Credential lookups and the CSRF
+// check use the better-auth instance and the trusted origins of the request's origin (public URL or tunnel URL,
+// server/utils/tunnel.ts).
 
 const log = useLogger('auth')
 
@@ -101,8 +104,30 @@ function userRefOf(user: Record<string, unknown>) {
   return { id: String(user.id), email: String(user.email ?? ''), name: String(user.name ?? ''), role: toUserRole(user.role) }
 }
 
-/** Resolves the user principal of a user route (docs/auth.md §5.2), or throws 401. */
+/**
+ * Adds the user's live group memberships, read fresh for this request (never from the user cache or an MCP snapshot,
+ * so a removal applies to the next request). A lookup that fails is 503 `unavailable`, never 401, like the credential
+ * lookups: a MongoDB election must not sign anyone out.
+ */
+async function withMemberships(principal: CredentialPrincipal): Promise<UserPrincipal> {
+  let groupIds: string[]
+  try {
+    groupIds = await groupIdsOf(principal.user.id)
+  } catch (error) {
+    log.error('the group membership lookup failed', { err: error })
+    throw apiError('unavailable', 'group memberships cannot be checked right now; retry shortly')
+  }
+  return { ...principal, groupIds }
+}
+
+/** Resolves the user principal of a user route (docs/auth.md §5.2) with its memberships, or throws 401. */
 async function resolveUserPrincipal(event: H3Event, pathname: string): Promise<{ principal: UserPrincipal; banned: boolean }> {
+  const { principal, banned } = await resolveUserCredential(event, pathname)
+  return { principal: await withMemberships(principal), banned }
+}
+
+/** The user of a user route's credential (docs/auth.md §5.2), without memberships, or throws 401. */
+async function resolveUserCredential(event: H3Event, pathname: string): Promise<{ principal: CredentialPrincipal; banned: boolean }> {
   const credential = classifyUserCredential({
     internalAuth: getRequestHeader(event, INTERNAL_AUTH_HEADER),
     apiKey: getRequestHeader(event, 'x-api-key'),
@@ -115,9 +140,10 @@ async function resolveUserPrincipal(event: H3Event, pathname: string): Promise<{
       if (!capability) throw apiError('unauthorized', 'invalid or expired internal capability')
       const user = await getCachedUser(capability.principal.user.id)
       if (!user) throw apiError('unauthorized', 'user no longer exists')
+      // the snapshot carries no memberships: withMemberships reads them for this request
       const snapshot = capability.principal
       const level = snapshot.mcp?.level ?? 'read'
-      const principal: UserPrincipal = {
+      const principal: CredentialPrincipal = {
         kind: 'user',
         via: 'mcp',
         user: { id: user.id, email: user.email, name: user.name, role: user.role },

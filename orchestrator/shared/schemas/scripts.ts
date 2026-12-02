@@ -1,12 +1,15 @@
 import { z } from 'zod'
 import { fileContentQuery } from './analyses'
-import { pageQueryShape, qBoolean, qInt, text, userIdFilterShape, waitQueryShape } from './common'
+import { SLUG_MAX_LENGTH } from '../utils/slug'
+import { pageQueryShape, qBoolean, qInt, text, waitQueryShape } from './common'
+import { createGroupField, groupRefSchema, spaceListQueryShape, withSpaceSelector } from './groups'
 import { configObject, deleteTaskFileQuery, taskName, taskPath, writeTaskFilesBody } from './tasks'
 
 // Request schemas of the script domain (docs/api.md, tags `scripts`, `script-files` and `script-runs`; docs/scripts.md).
 // Every schema is strict. Instance limits (SCANTOR_SCRIPT_RUN_*, SCANTOR_MAX_SCAN_CONFIG_BYTES) are checked by the
 // server after parsing; the bounds here only keep requests small. Script names follow the task name rules and the
-// file routes mirror the task file routes, so their schemas are shared.
+// file routes mirror the task file routes, so their schemas are shared. A script lives in a space (docs/data-model.md
+// §2.2): creates and uploads take the target `group`, lists the space selectors, and `{script}` may be qualified.
 
 export const SCRIPT_DESCRIPTION_MAX = 1024
 export const SCRIPT_RUN_MAX_SCANS = 20
@@ -28,8 +31,14 @@ export const SCRIPT_RUN_LOGS_LIMIT_MAX = 1000
 /** A script name: the task name rules (a slug that is neither reserved nor shaped like a uuid). */
 export const scriptName = taskName
 
-/** `{script}`: a script id or a script name (resolved among the caller's scripts by the server). */
-export const scriptRef = () => z.string().min(1).max(64)
+/** The longest `{script}`: a qualified name `<group>/<name>`. */
+export const SCRIPT_REF_MAX_LENGTH = 2 * SLUG_MAX_LENGTH + 1
+
+/**
+ * `{script}`: a script id, `<group>/<name>` (a script of a group the caller is a member of) or a bare name (the caller's
+ * personal space); the server resolves it (utils/authz.ts resolveScript).
+ */
+export const scriptRef = () => z.string().min(1).max(SCRIPT_REF_MAX_LENGTH)
 
 const secretValue = () =>
   z
@@ -69,20 +78,26 @@ export type RestartScriptRunSettingsInput = z.infer<typeof restartScriptRunSetti
 
 export const scriptParams = z.strictObject({ script: scriptRef() })
 
-export const listScriptsQuery = z.strictObject({
-  ...pageQueryShape,
-  ...userIdFilterShape,
-  q: text(64).optional(),
-})
+/** `group`, `userId` and `mine` select the space (at most one of them); `q` is a substring of name or description. */
+export const listScriptsQuery = withSpaceSelector(
+  z.strictObject({
+    ...pageQueryShape,
+    ...spaceListQueryShape,
+    q: text(64).optional(),
+  }),
+)
 export type ListScriptsQuery = z.infer<typeof listScriptsQuery>
 
+/** `group`: the target space (a group id or name; omitted or null = the caller's personal space). */
 export const createScriptBody = z.strictObject({
   name: scriptName(),
   description: z.string().trim().max(SCRIPT_DESCRIPTION_MAX).optional(),
+  ...createGroupField,
 })
 export type CreateScriptBody = z.infer<typeof createScriptBody>
 
-export const uploadScriptQuery = z.strictObject({ force: qBoolean().default(false) })
+/** `?group`: the target space of the uploaded folder (a group id or name; omitted = the caller's personal space). */
+export const uploadScriptQuery = z.strictObject({ force: qBoolean().default(false), group: groupRefSchema.optional() })
 export type UploadScriptQuery = z.infer<typeof uploadScriptQuery>
 
 // ── script files (tag `script-files`) ───────────────────────────────────────
@@ -118,9 +133,14 @@ export const scriptRunParams = z.strictObject({ scriptRunId: z.uuid() })
 
 export const getScriptRunQuery = z.strictObject({ ...waitQueryShape })
 
+/**
+ * `secrets` replace the original run's secrets. Without them a restart by the original run's starter re-seals the
+ * original's secrets; anyone else must pass every secret name of the original again (the server checks that).
+ */
 export const restartScriptRunBody = z.strictObject({
   resume: z.boolean().default(false),
   config: configObject().optional(),
+  secrets: scriptRunSecrets().optional(),
   settings: restartScriptRunSettingsInput.optional(),
   confirm: z.boolean().optional(),
 })

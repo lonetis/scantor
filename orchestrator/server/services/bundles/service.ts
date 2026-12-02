@@ -8,12 +8,15 @@ import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { deleteObject, isS3NotFound } from '../../utils/s3'
 import { scantorVersion } from '../../utils/version'
+import { followTaskSpace } from '../tasks/follow'
 import { bundleFileName, bundleImageName, bundleRef } from './info'
 
 // Bundles of revisions (docs/api.md, tag `revisions`; docs/data-model.md §4.21, §6.12): one `bundles` document per
 // revision (unique `revisionId`) and a `bundle` job that writes the archive to `bundles/<taskId>/<bundleId>.tar.gz`.
-// A bundle belongs to the owner of its revision and expires after SCANTOR_BUNDLE_RETENTION_DAYS (TTL index plus the
-// `bundles/` lifecycle rule). Bundles do not count toward SCANTOR_USER_STORAGE_QUOTA_BYTES, like exports.
+// A bundle lives in its task's space (it follows the task when it moves), is created by the requesting user (its
+// `userId` and its job's) and expires after SCANTOR_BUNDLE_RETENTION_DAYS (TTL index plus the `bundles/` lifecycle
+// rule). One bundle job runs per space at a time. Bundles do not count toward SCANTOR_USER_STORAGE_QUOTA_BYTES, like
+// exports.
 //
 // createRevisionBundle applies these rules in order:
 //   1. a task being deleted is 404;
@@ -88,15 +91,16 @@ export interface CreateBundleResult {
   created: boolean
 }
 
-/** createRevisionBundle: the rules of the header comment. */
+/** createRevisionBundle: the rules of the header comment; `actorId` is the requesting user. */
 export async function createBundle(
   revision: RevisionDoc,
+  actorId: string,
   options: { rebuild?: boolean },
   config: Pick<Config, 'bundleRetentionDays'>,
 ): Promise<CreateBundleResult> {
   const { bundles, jobs, tasks } = useCollections()
   const ref = bundleRef(revision.taskName, revision.number)
-  const task = await tasks.findOne({ _id: revision.taskId, deletingAt: null }, { projection: { _id: 1 } })
+  const task = await tasks.findOne({ _id: revision.taskId, deletingAt: null }, { projection: { _id: 1, spaceId: 1, groupId: 1 } })
   if (!task) throw apiError('notFound', 'task not found')
   if (revision.state !== 'ready' || !revision.image) {
     throw apiError('revisionNotReady', `revision ${ref} is ${revision.state}`, { state: revision.state, allowed: ['ready'] })
@@ -120,7 +124,9 @@ export async function createBundle(
   const platform = { os: revision.image.platform.os, arch: revision.image.platform.arch }
   const doc: BundleDoc = {
     _id: id,
-    userId: revision.userId,
+    userId: actorId,
+    spaceId: task.spaceId,
+    groupId: task.groupId,
     taskId: revision.taskId,
     taskName: revision.taskName,
     revisionId: revision._id,
@@ -152,7 +158,14 @@ export async function createBundle(
   }
   let job: JobDoc
   try {
-    ;({ job } = await createJob({ kind: 'bundle', userId: revision.userId, subject: { kind: 'bundle', id }, params: { bundleId: id } }))
+    ;({ job } = await createJob({
+      kind: 'bundle',
+      userId: actorId,
+      spaceId: doc.spaceId,
+      groupId: doc.groupId,
+      subject: { kind: 'bundle', id },
+      params: { bundleId: id },
+    }))
   } catch (error) {
     // Without its job the bundle would stay queued.
     await bundles.deleteOne({ _id: id }).catch(() => undefined)
@@ -160,6 +173,8 @@ export async function createBundle(
   }
   await bundles.updateOne({ _id: id }, { $set: { jobId: job._id } })
   doc.jobId = job._id
+  // A move that cascaded before this insert would leave the bundle and its job in the old space.
+  Object.assign(doc, await followTaskSpace(doc.taskId, doc, { collection: 'bundles', id, jobId: job._id }))
   return { bundle: doc, created: true }
 }
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Readable, Writable } from 'node:stream'
 import { gzipSync } from 'node:zlib'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { HelperTarget } from '../../../server/services/helpers/space'
 import type { SnapshotSummary } from '../../../server/services/helpers/types'
 
 // snapshotToTmp (docs/tasks.md §10): the helper's pack streams into a temporary S3 object while its uncompressed bytes
@@ -10,10 +11,14 @@ import type { SnapshotSummary } from '../../../server/services/helpers/types'
 
 const uploads: { key: string; bytes: number; settled: 'done' | 'failed' | null }[] = []
 const deleted: string[] = []
+const targets: HelperTarget[] = []
 let helper: (sink: Writable, signal?: AbortSignal) => Promise<SnapshotSummary>
 
 vi.mock('../../../server/services/helpers/ops', () => ({
-  snapshotStream: (_userId: string, _task: string, sink: Writable, signal?: AbortSignal) => helper(sink, signal),
+  snapshotStream: (target: HelperTarget, _task: string, sink: Writable, signal?: AbortSignal) => {
+    targets.push(target)
+    return helper(sink, signal)
+  },
 }))
 vi.mock('../../../server/utils/s3', () => ({
   // Reads the body like lib-storage's Upload: it settles only when the body ends or fails.
@@ -38,6 +43,8 @@ vi.mock('../../../server/utils/s3', () => ({
 const { snapshotToTmp } = await import('../../../server/services/pipeline/snapshot')
 const { apiError } = await import('../../../server/utils/errors')
 
+/** The workspace of a group space, read for a member. */
+const TARGET: HelperTarget = { space: { kind: 'group', id: 'g1' }, actorId: 'u1' }
 const PACK = Buffer.from('a deterministic tar stream')
 const PACK_SHA256 = createHash('sha256').update(PACK).digest('hex')
 const GZIPPED = gzipSync(PACK)
@@ -54,6 +61,7 @@ function within<T>(promise: Promise<T>, ms = 2000): Promise<T> {
 beforeEach(() => {
   uploads.length = 0
   deleted.length = 0
+  targets.length = 0
 })
 
 describe('snapshotToTmp', () => {
@@ -62,11 +70,12 @@ describe('snapshotToTmp', () => {
       sink.end(GZIPPED)
       return summary()
     }
-    const stored = await within(snapshotToTmp('u1', 'echo'))
+    const stored = await within(snapshotToTmp(TARGET, 'echo'))
     expect(stored).toMatchObject({ packSha256: PACK_SHA256, packBytes: GZIPPED.length, fileCount: 2, bytes: PACK.length })
     expect(stored.tmpKey).toMatch(/^tmp\/snapshots\/[0-9a-f-]{36}\.tar\.gz$/)
     expect(uploads).toEqual([{ key: stored.tmpKey, bytes: GZIPPED.length, settled: 'done' }])
     expect(deleted).toEqual([])
+    expect(targets).toEqual([TARGET])
   })
 
   it('rejects and deletes the temporary object when the helper fails without ending its output', async () => {
@@ -75,7 +84,7 @@ describe('snapshotToTmp', () => {
       sink.write(GZIPPED.subarray(0, 8))
       throw failure
     }
-    await expect(within(snapshotToTmp('u1', 'echo'))).rejects.toBe(failure)
+    await expect(within(snapshotToTmp(TARGET, 'echo'))).rejects.toBe(failure)
     expect(uploads).toHaveLength(1)
     expect(uploads[0]!.settled).toBe('failed')
     expect(deleted).toEqual([uploads[0]!.key])
@@ -85,7 +94,7 @@ describe('snapshotToTmp', () => {
     helper = async () => {
       throw new Error('the Docker daemon is not reachable')
     }
-    await expect(within(snapshotToTmp('u1', 'echo'))).rejects.toThrow('the Docker daemon is not reachable')
+    await expect(within(snapshotToTmp(TARGET, 'echo'))).rejects.toThrow('the Docker daemon is not reachable')
     expect(uploads[0]!.settled).toBe('failed')
     expect(deleted).toEqual([uploads[0]!.key])
   })
@@ -98,7 +107,7 @@ describe('snapshotToTmp', () => {
       sink.write(GZIPPED.subarray(0, 4))
       return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }))
     }
-    const pending = snapshotToTmp('u1', 'echo', abort.signal)
+    const pending = snapshotToTmp(TARGET, 'echo', abort.signal)
     abort.abort(new Error('cancelled'))
     await expect(within(pending)).rejects.toThrow('cancelled')
     expect(seen).toBe(abort.signal)
@@ -110,7 +119,7 @@ describe('snapshotToTmp', () => {
       sink.end(GZIPPED)
       return summary('0'.repeat(64))
     }
-    await expect(within(snapshotToTmp('u1', 'echo'))).rejects.toMatchObject({ code: 'internal' })
+    await expect(within(snapshotToTmp(TARGET, 'echo'))).rejects.toMatchObject({ code: 'internal' })
     expect(deleted).toEqual([uploads[0]!.key])
   })
 })

@@ -1,8 +1,9 @@
 import type { Collection, Document } from 'mongodb'
 
 // A small in-memory stand-in for a MongoDB collection, covering the query and update subset the foundation code
-// uses (equality and comparison operators, $and/$or, $in/$nin, $exists, $type; $set/$setOnInsert/$inc/$unset and
-// pipeline $set with $add/$ifNull; partial unique indexes). Unit tests use it instead of a database.
+// uses (equality and comparison operators, $and/$or, $in/$nin, $exists, $type, array-contains equality;
+// $set/$setOnInsert/$inc/$unset/$addToSet/$pull and pipeline $set with $add/$ifNull; partial unique indexes). Unit tests
+// use it instead of a database.
 
 type Doc = Record<string, unknown>
 
@@ -144,7 +145,15 @@ function applyUpdate(doc: Doc, update: Doc | Doc[], inserting: boolean): Doc {
         if (inserting) setPath(next, path, structuredClone(value))
       } else if (operator === '$inc') setPath(next, path, Number(getPath(next, path) ?? 0) + Number(value))
       else if (operator === '$unset') unsetPath(next, path)
-      else throw new Error(`fake collection: unsupported update operator ${operator}`)
+      else if (operator === '$addToSet') {
+        const current = (getPath(next, path) as unknown[] | undefined) ?? []
+        if (!current.some((item) => equals(item, value))) setPath(next, path, [...current, structuredClone(value)])
+        else setPath(next, path, current)
+      } else if (operator === '$pull') {
+        const current = getPath(next, path)
+        const kept = Array.isArray(current) ? current.filter((item) => !matchesValue(item, value)) : current
+        if (kept !== undefined) setPath(next, path, kept)
+      } else throw new Error(`fake collection: unsupported update operator ${operator}`)
     }
   }
   return next
@@ -327,7 +336,7 @@ export class FakeCollection<T extends Document = Document> {
     return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 }
   }
 
-  async updateMany(filter: Doc, update: Doc) {
+  async updateMany(filter: Doc, update: Doc | Doc[]) {
     const targets = this.select(filter)
     for (const target of targets) {
       replaceContents(target, applyUpdate(target, update, false))

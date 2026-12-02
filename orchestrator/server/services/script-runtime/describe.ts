@@ -13,7 +13,8 @@ import type { ScriptDescribeBody } from './schemas'
 export async function describeScript(principal: ScriptRunPrincipal, body: ScriptDescribeBody, now = new Date()): Promise<{ packSha256: string; at: string }> {
   const run = await loadRunningRun(principal, { _id: 1, scriptId: 1, 'source.packSha256': 1 })
   const describe: ScriptDescribeDoc = { packSha256: run.source.packSha256, configSchema: body.configSchema, resultSchema: body.resultSchema, at: now }
-  const written = await useCollections().scripts.updateOne({ _id: run.scriptId, userId: principal.scriptRun.userId }, { $set: { describe } })
+  // The script of the run, still in the run's space (a script with an active run job cannot be moved).
+  const written = await useCollections().scripts.updateOne({ _id: run.scriptId, spaceId: principal.scriptRun.spaceId }, { $set: { describe } })
   if (written.matchedCount === 0) throw apiError('notFound', 'the script of this run no longer exists')
   return { packSha256: describe.packSha256, at: isoDate(now) }
 }

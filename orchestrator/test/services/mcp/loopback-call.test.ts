@@ -14,16 +14,20 @@ import { INTERNAL_AUTH_HEADER, mintInternalCapability } from '../../../server/ut
 import { useLogger } from '../../../server/utils/logger'
 import { closeLoopbackListener, setLoopbackHandler, useLoopbackOrigin } from '../../../server/utils/loopback'
 import { setOpenApiDocumentLoader } from '../../../server/utils/operations'
-import type { UserPrincipal } from '../../../server/utils/principal'
+import type { CredentialPrincipal, UserPrincipal } from '../../../server/utils/principal'
 
 // MCP tool calls through the real auth middleware (docs/mcp.md §4.3, docs/auth.md §5.2). Regression: under
 // `nuxt dev` the app runs in a worker behind a unix socket, where requests have no peer address, so every
 // `tools/call` that went through the public listener failed with 401 'invalid or expired internal capability'.
 // Tool calls now use the private loopback listener, the only place a capability is accepted.
 
-const { USER } = vi.hoisted(() => ({
+const { USER, GROUP } = vi.hoisted(() => ({
   USER: { id: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11', email: 'u@example.org', name: 'u', role: 'user' as const },
+  GROUP: '7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a',
 }))
+
+// Memberships are read fresh for the tool call's REST request, never taken from the capability.
+vi.mock('../../../server/utils/groups', () => ({ groupIdsOf: async (id: string) => (id === USER.id ? [GROUP] : []) }))
 
 vi.mock('../../../server/utils/user-cache', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../server/utils/user-cache')>()
@@ -71,7 +75,7 @@ const spec = {
   },
 }
 
-const principal: UserPrincipal = {
+const principal: CredentialPrincipal = {
   kind: 'user',
   via: 'mcp',
   user: USER,
@@ -92,7 +96,7 @@ function createTestApp() {
   const router = createRouter()
   const seen = (event: H3Event) => {
     const user = event.context.principal as UserPrincipal
-    return { via: user.via, userId: user.user.id, operationId: user.mcp?.operationId, path: event.path }
+    return { via: user.via, userId: user.user.id, groupIds: user.groupIds, operationId: user.mcp?.operationId, path: event.path }
   }
   router.get('/api/scans/:scanId', defineEventHandler((event) => ({ ...seen(event), query: getQuery(event) })))
   router.post('/api/scans/:scanId/analyses/query', defineEventHandler(async (event) => ({ ...seen(event), body: await readBody(event) })))
@@ -148,6 +152,7 @@ describe('MCP tool calls over the loopback listener', () => {
     expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual({
       via: 'mcp',
       userId: USER.id,
+      groupIds: [GROUP],
       operationId: 'getScan',
       path: `/api/scans/${SCAN_ID}`,
       query: {},

@@ -19,12 +19,13 @@ import { restartScan } from '../../../server/services/scans/start'
 import { getWorkerLogs } from '../../../server/services/scans/worker-logs'
 import { restoreConfigSecrets, validateConfigs } from '../../../server/services/configs/validate'
 import { analysesCompleted } from '../../../server/services/metrics/catalogue'
-import type { JobDoc, ScanDoc } from '../../../server/types/documents'
+import type { JobDoc, ScanDoc, TaskDoc } from '../../../server/types/documents'
 import { closeAmqp, ensureGlobalTopology, scanAmqpUser, scanQueueName, useAmqp } from '../../../server/utils/amqp'
 import { type Config, parseConfig, setConfigForTesting } from '../../../server/utils/config'
 import { type JobContext, JobDeferredError } from '../../../server/utils/jobs'
 import { useKeys } from '../../../server/utils/keys'
 import { useLogger } from '../../../server/utils/logger'
+import type { UserPrincipal } from '../../../server/utils/principal'
 import { closeMongo, connectMongo, ensureIndexes, useCollections, useMongo } from '../../../server/utils/mongo'
 import { RABBITMQ_VHOST, useRabbitmqManagement } from '../../../server/utils/rabbitmq-management'
 import { deletePrefix, ensureBucket, objectExists, putObject, useS3 } from '../../../server/utils/s3'
@@ -62,6 +63,9 @@ function topology(): TopologyReconciler {
     log,
   })
 }
+
+/** The creator of the fixture scans, acting in their personal space. */
+const userA = { kind: 'user', via: 'session', user: { id: 'user-a' }, groupIds: [], isAdmin: false } as unknown as UserPrincipal
 
 async function insertScan(overrides: Parameters<typeof scanDoc>[0] = {}): Promise<ScanDoc> {
   const scan = scanDoc(overrides)
@@ -363,7 +367,9 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
       expect((await scaleScan(paused, { processes: 2 }, config)).settings.processes).toBe(2)
       const resumed = await resumeScan(await reload(scan._id))
       expect(resumed.state).toBe('running')
-      await expect(deleteScan(resumed)).rejects.toMatchObject({ data: { code: 'invalidState', details: { state: 'running', allowed: ['completed', 'failed', 'cancelled'] } } })
+      await expect(deleteScan(resumed, 'user-a')).rejects.toMatchObject({
+        data: { code: 'invalidState', details: { state: 'running', allowed: ['completed', 'failed', 'cancelled'] } },
+      })
       const types = (await useCollections().events.find({ scanId: scan._id }).sort({ at: 1 }).toArray()).map((event) => event.type)
       expect(types).toEqual(['scan.stateChanged', 'scan.scaled', 'scan.stateChanged'])
     })
@@ -378,6 +384,14 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
 
   it('restart clones revision, configs and re-encrypted secrets into a new scan', async () => {
     await useCollections().revisions.insertOne(revisionDoc({ _id: `rs-${suffix}`, taskId: `t-rs-${suffix}` }))
+    await useCollections().tasks.insertOne({
+      _id: `t-rs-${suffix}`,
+      userId: 'user-a',
+      spaceId: 'user-a',
+      groupId: null,
+      name: `rs-${suffix}`,
+      deletingAt: null,
+    } as TaskDoc)
     const originalId = randomUUID()
     const description = {
       protocolVersion: 1,
@@ -405,8 +419,11 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
       secretPaths: description.secretPaths,
       settings: { workers: 2, processes: 3 },
     })
-    const clone = await restartScan(original, { settings: { workers: 5 } }, config)
+    const clone = await restartScan(userA, original, { settings: { workers: 5 } }, config)
     expect(clone).toMatchObject({
+      userId: 'user-a',
+      spaceId: 'user-a',
+      groupId: null,
       state: 'creating',
       clonedFrom: original._id,
       name: 'nightly',
@@ -419,8 +436,10 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
     const plaintext = restoreConfigSecrets({ taskConfig: clone.taskConfig, scanConfig: clone.scanConfig }, clone.secrets, { collection: 'scans', id: clone._id })
     expect(plaintext.taskConfig).toEqual({ apiKey: 'k-1', greeting: 'Hi' })
     expect(await useCollections().events.countDocuments({ scanId: original._id, type: 'scan.restarted', 'data.newScanId': clone._id })).toBe(1)
-    await expect(restartScan({ ...original, state: 'deleting' }, {}, config)).rejects.toMatchObject({ data: { code: 'invalidState' } })
-    await expect(restartScan({ ...original, revision: { ...original.revision, id: randomUUID() } }, {}, config)).rejects.toMatchObject({ data: { code: 'revisionUnavailable' } })
+    await expect(restartScan(userA, { ...original, state: 'deleting' }, {}, config)).rejects.toMatchObject({ data: { code: 'invalidState' } })
+    await expect(restartScan(userA, { ...original, revision: { ...original.revision, id: randomUUID() } }, {}, config)).rejects.toMatchObject({
+      data: { code: 'revisionUnavailable' },
+    })
   })
 
   it('scheduler supervision raises schedulerRestarting and fails scheduling above the restart limit', async () => {
@@ -508,6 +527,16 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
   // ── placement ───────────────────────────────────────────────────────────────
 
   describe('placement', () => {
+    beforeAll(async () => {
+      // placement caps per space and places nothing for a space that does not exist: the fixture scans' user exists
+      const now = new Date()
+      await useCollections().authUsers.updateOne(
+        { _id: 'user-a' },
+        { $setOnInsert: { name: 'User A', email: 'user-a@scantor.localhost', emailVerified: true, maxWorkers: 0, createdAt: now, updatedAt: now } },
+        { upsert: true },
+      )
+    })
+
     it('creates, fences and assigns workers, wakes the node, then drains them on pause', async () => {
       const node = nodeDoc({ name: `builtin-${suffix}` })
       await useCollections().nodes.insertOne(node)
@@ -573,10 +602,10 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
     ])
     await analyses.updateOne({ _id: `${scan._id}-3` }, { $unset: { config: '' } })
 
-    const { scan: retrying, job } = await retryFailedAnalyses(scan)
+    const { scan: retrying, job } = await retryFailedAnalyses(scan, 'user-a')
     expect(retrying).toMatchObject({ state: 'running', round: 2, scheduling: { state: 'retrying' }, completedAt: null })
     expect(job).toMatchObject({ kind: 'scanRetryFailed', params: { round: 2, materialize: true, cancelledAt } })
-    await expect(retryFailedAnalyses(retrying)).rejects.toMatchObject({ data: { code: 'invalidState' } })
+    await expect(retryFailedAnalyses(retrying, 'user-a')).rejects.toMatchObject({ data: { code: 'invalidState' } })
     await topology().reconcile()
 
     // Fill the queue beyond x-max-length 3 first (quorum queues accept a burst and nack only once they are over the
@@ -631,7 +660,7 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
     await useCollections().revisions.insertOne(revisionDoc({ _id: `rn-${suffix}`, taskId: `t-rn-${suffix}` }))
     const scan = await insertScan({ state: 'completed', revision: { ...scanDoc().revision, id: `rn-${suffix}` }, scheduling: { confirmed: 1 } })
     await useCollections().analyses.insertOne(analysisDoc(scan._id, 0, 'cancelled'))
-    await expect(retryFailedAnalyses(scan)).rejects.toMatchObject({ data: { code: 'nothingToRetry' } })
+    await expect(retryFailedAnalyses(scan, 'user-a')).rejects.toMatchObject({ data: { code: 'nothingToRetry' } })
   })
 
   // ── stall detection ─────────────────────────────────────────────────────────
@@ -676,19 +705,71 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
     const { analyses, workers, events, exports, jobs } = useCollections()
     await analyses.insertMany([0, 1, 2].map((seq) => analysisDoc(scan._id, seq, 'succeeded')))
     await workers.insertOne(workerDoc(scan._id, { state: 'stopped' }))
-    await events.insertOne({ _id: randomUUID(), at: new Date(), type: 'scan.created', level: 'info', userId: 'user-a', scanId: scan._id, message: 'x' })
-    const exportKey = `exports/user-a/${randomUUID()}.jsonl`
+    await events.insertOne({
+      _id: randomUUID(),
+      at: new Date(),
+      type: 'scan.created',
+      level: 'info',
+      userId: 'user-a',
+      spaceId: 'user-a',
+      groupId: null,
+      scanId: scan._id,
+      message: 'x',
+    })
+    // an export of an older version keyed by its creator, and a current one keyed by scan: both go by their stored key
+    const legacyKey = `exports/user-a/${randomUUID()}.jsonl`
+    await putObject(legacyKey, 'x', 'application/x-ndjson')
+    const exportId = randomUUID()
+    const exportKey = `exports/${scan._id}/${exportId}.jsonl`
     await putObject(exportKey, 'x', 'application/x-ndjson')
     await exports.insertOne({
-      _id: randomUUID(), userId: 'user-a', scanId: scan._id, format: 'jsonl', filter: {}, fields: null, afterSeq: null, state: 'ready', key: exportKey,
-      bytes: 1, rows: 1, error: null, jobId: randomUUID(), createdAt: new Date(), finishedAt: new Date(), updatedAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000),
+      _id: randomUUID(),
+      userId: 'user-a',
+      spaceId: 'user-a',
+      groupId: null,
+      scanId: scan._id,
+      format: 'jsonl',
+      filter: {},
+      fields: null,
+      afterSeq: null,
+      state: 'ready',
+      key: legacyKey,
+      bytes: 1,
+      rows: 1,
+      error: null,
+      jobId: randomUUID(),
+      createdAt: new Date(),
+      finishedAt: new Date(),
+      updatedAt: new Date(),
+      expiresAt: new Date(Date.now() + 86_400_000),
+    })
+    await exports.insertOne({
+      _id: exportId,
+      userId: 'user-b',
+      spaceId: 'user-a',
+      groupId: null,
+      scanId: scan._id,
+      format: 'jsonl',
+      filter: {},
+      fields: null,
+      afterSeq: null,
+      state: 'ready',
+      key: exportKey,
+      bytes: 1,
+      rows: 1,
+      error: null,
+      jobId: randomUUID(),
+      createdAt: new Date(),
+      finishedAt: new Date(),
+      updatedAt: new Date(),
+      expiresAt: new Date(Date.now() + 86_400_000),
     })
     const fileKey = `files/${scan._id}/0/${randomUUID()}/${randomUUID()}/a.txt`
     await putObject(fileKey, 'file', 'text/plain')
 
-    const { scan: deleting, job } = await deleteScan(scan)
+    const { scan: deleting, job } = await deleteScan(scan, 'user-a')
     expect(deleting.state).toBe('deleting')
-    expect((await deleteScan(deleting)).job._id).toBe(job._id)
+    expect((await deleteScan(deleting, 'user-a')).job._id).toBe(job._id)
     const stored = await jobs.findOne({ _id: job._id })
     const saved: SavedJobState = { cursor: {}, progress: { done: 0, total: null } }
     // The settle phase defers the job (it holds no slot while it waits) with its cursor saved at `settle`.
@@ -711,6 +792,7 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
     expect(await events.countDocuments({ scanId: scan._id })).toBe(0)
     expect(await exports.countDocuments({ scanId: scan._id })).toBe(0)
     expect(await objectExists(exportKey)).toBe(false)
+    expect(await objectExists(legacyKey)).toBe(false)
     expect(await objectExists(fileKey)).toBe(false)
     const tombstone = await reload(scan._id)
     expect(tombstone).toMatchObject({ state: 'deleted', secrets: { taskConfig: {}, scanConfig: {} }, taskConfig: {}, scanConfig: {} })
@@ -740,16 +822,22 @@ describe.skipIf(!enabled)('scans against MongoDB, RabbitMQ and RustFS', () => {
     expect(await useCollections().locks.countDocuments({ _id: 'reconciler' })).toBe(0)
   }, 60_000)
 
-  it('user purge cancels and deletes every scan of the user without tombstones', async () => {
+  it('user purge cancels and deletes every scan of the user’s personal space without tombstones', async () => {
     const userId = `purged-${suffix}`
     const running = await insertScan({ userId })
     const completed = await insertScan({ userId, state: 'completed' })
-    createdScans.push(running._id, completed._id)
+    // a group scan the user started belongs to the group and stays
+    const shared = await insertScan({ userId, spaceId: `group-${suffix}`, groupId: `group-${suffix}`, state: 'completed' })
+    createdScans.push(running._id, completed._id, shared._id)
     await topology().reconcile()
     await useCollections().analyses.insertMany([analysisDoc(running._id, 0, 'succeeded', { userId }), analysisDoc(completed._id, 0, 'failed', { userId })])
     const controller = new AbortController()
     await purgeUserScans({ userId, config, log, signal: controller.signal, job: {} as JobDoc })
-    expect(await useCollections().scans.countDocuments({ userId })).toBe(0)
+    expect(
+      await useCollections()
+        .scans.find({ userId }, { projection: { _id: 1 } })
+        .toArray(),
+    ).toEqual([{ _id: shared._id }])
     expect(await useCollections().analyses.countDocuments({ scanId: { $in: [running._id, completed._id] } })).toBe(0)
     expect(await useRabbitmqManagement().getQueue(RABBITMQ_VHOST, scanQueueName(running._id))).toBeNull()
   }, 40_000)

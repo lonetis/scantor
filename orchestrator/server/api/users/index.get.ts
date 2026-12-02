@@ -48,6 +48,7 @@ defineRouteMeta({
               updatedAt: { type: 'string', format: 'date-time' },
               usage: {
                 type: 'object',
+                description: 'of the personal space only (what maxWorkers caps); resources in groups count for their group',
                 properties: { activeWorkers: { type: 'integer' }, tasks: { type: 'integer' }, scans: { type: 'integer' } },
               },
             },

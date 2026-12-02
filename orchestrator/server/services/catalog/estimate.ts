@@ -1,16 +1,19 @@
-import type { TemplateEstimate } from '#shared/types/catalog'
+import type { Template, TemplateEstimate } from '#shared/types/catalog'
 import type { ValidationIssue } from '#shared/types/common'
+import { spacesOf } from '../../utils/authz'
 import { useConfig } from '../../utils/config'
 import { apiError } from '../../utils/errors'
+import { groupIdsOf } from '../../utils/groups'
 import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
+import type { UserPrincipal } from '../../utils/principal'
 import { expandPointer, parsePointer } from '../../utils/secrets'
 import { validateConfig } from '../configs/validate'
 import { pipelineEnv } from '../pipeline/binary'
 import { runScantorCommand } from '../pipeline/command'
 import { findTemplate } from './templates'
 
-// Template estimates (docs/api.md §4.12, §5.1 step 9; docs/templates.md §2, §5): the scan config is validated with
+// Template estimates (docs/api.md §4.12, §5.1 step 10; docs/templates.md §2, §5): the scan config is validated with
 // defaults against the template's canonical schema, then `scantor templates estimate <name> --config -
 // [--upload <id>=<lines>]…` runs as a subprocess without network. Exit 0 prints {expectedTotal, exact}; exit 2 prints
 // {issues} for semantic rules JSON Schema cannot express, which become 422 configInvalid (JSON pointers into the
@@ -20,10 +23,36 @@ const ESTIMATE_TIMEOUT_MS = 30_000
 
 export interface EstimateOptions {
   /**
-   * Restricts referenced uploads to this owner (the estimate route). Callers that already checked upload ownership
-   * (scan start, docs/api.md §5.1 step 8) omit it.
+   * Restricts referenced uploads to these spaces (the estimate route for users: the caller's spaces, `spacesOf`).
+   * Callers that already checked the uploads (scan start, docs/api.md §5.1 step 9) and the estimate route for admins
+   * (estimateOptionsFor) omit it and `userId`.
    */
+  spaceIds?: readonly string[]
+  /** Restricts referenced uploads to the personal space and the current groups of this user (when `spaceIds` is absent). */
   userId?: string
+}
+
+/**
+ * The upload restriction of the estimate route: users read the uploads of the spaces they can access; admins are not
+ * restricted, since they may start a scan in any group (an admin preparing a scan in a group they are not a member of
+ * estimates with that group's uploads).
+ */
+export function estimateOptionsFor(principal: UserPrincipal): EstimateOptions {
+  return principal.isAdmin ? {} : { spaceIds: spacesOf(principal) }
+}
+
+/** The template `name`, or 404 notFound. */
+export async function requireTemplate(name: string): Promise<Template> {
+  const definition = await findTemplate(name)
+  if (!definition) throw apiError('notFound', `template ${name} not found`)
+  return definition
+}
+
+/** The spaces referenced uploads must lie in, or null for no restriction. */
+async function uploadSpaces(options: EstimateOptions): Promise<string[] | null> {
+  if (options.spaceIds) return [...options.spaceIds]
+  if (options.userId) return [options.userId, ...(await groupIdsOf(options.userId))]
+  return null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -68,8 +97,7 @@ function prefixIssues(issues: unknown): ValidationIssue[] {
  * and 422 configInvalid for a config the template rejects.
  */
 export async function estimateTemplate(template: string, scanConfig: unknown, options: EstimateOptions = {}): Promise<TemplateEstimate> {
-  const definition = await findTemplate(template)
-  if (!definition) throw apiError('notFound', `template ${template} not found`)
+  const definition = await requireTemplate(template)
   const validated = validateConfig('scanConfig', definition.scanConfigSchema, scanConfig ?? {})
   if (validated.issues.length > 0) {
     throw apiError('configInvalid', `scan config rejected by template ${template}: ${validated.issues[0]!.path} ${validated.issues[0]!.message}`, {
@@ -81,7 +109,8 @@ export async function estimateTemplate(template: string, scanConfig: unknown, op
   const uploadIds = referencedUploadIds(effective, uploadPointers(definition.scanConfigSchema))
   const uploadArgs: string[] = []
   if (uploadIds.length > 0) {
-    const filter = options.userId ? { _id: { $in: uploadIds }, userId: options.userId } : { _id: { $in: uploadIds } }
+    const spaces = await uploadSpaces(options)
+    const filter = spaces ? { _id: { $in: uploadIds }, spaceId: { $in: spaces } } : { _id: { $in: uploadIds } }
     const uploads = await useCollections().uploads.find(filter, { projection: { _id: 1, lines: 1 } }).toArray()
     for (const id of uploadIds) {
       const upload = uploads.find((candidate) => candidate._id === id)

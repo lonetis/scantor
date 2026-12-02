@@ -8,7 +8,13 @@ defineRouteMeta({
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [
-      { name: 'task', in: 'path', required: true, description: 'Task id or one of your task names.', schema: { type: 'string', maxLength: 64 } },
+      {
+        name: 'task',
+        in: 'path',
+        required: true,
+        description: 'Task id, one of your task names, or <group>/<name> for a task of one of your groups (send the / as %2F).',
+        schema: { type: 'string', maxLength: 129 },
+      },
       { name: 'revision', in: 'path', required: true, description: 'Revision number, latest or revision id.', schema: { type: 'string', maxLength: 36 } },
       {
         name: 'wait',

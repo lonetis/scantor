@@ -8,6 +8,7 @@ import { RABBITMQ_VHOST, useRabbitmqManagement } from '../../utils/rabbitmq-mana
 import { deleteObject, deletePrefix, isS3NotFound } from '../../utils/s3'
 import { notifyAssignmentsChanged } from '../nodes/assignments'
 import { cancelActiveScriptRuns } from '../script-runs/cleanup'
+import { deleteOrphanedUploads } from '../uploads/orphans'
 
 /*
  * Scan deletion (docs/architecture.md §11.3 "delete", docs/queue.md §6.3, §8): the `scanDelete` job (reconciler
@@ -26,7 +27,8 @@ import { cancelActiveScriptRuns } from '../script-runs/cleanup'
  *   settle    wait 2 × SCANTOR_INGEST_FLUSH_INTERVAL + 10 s after the broker phase; the job defers itself
  *             (JobDeferredError) instead of sleeping, so the wait holds no job slot
  *   sweep     a final analyses.deleteMany({scanId}) for results ingested before the cache saw `deleting`
- *   finish    state `deleted`, purgeAfter = now + SCANTOR_TOMBSTONE_DAYS (a minimal tombstone)
+ *   finish    delete the uploads a user purge kept for the scan once no live scan references them, then state
+ *             `deleted`, purgeAfter = now + SCANTOR_TOMBSTONE_DAYS (a minimal tombstone)
  *
  * The helpers are shared with the userPurge step that deletes all scans of a user (./purge.ts).
  */
@@ -199,6 +201,9 @@ async function runPhase(phase: DeletePhase, scan: ScanDoc, cursor: DeleteCursor,
       await analyses.deleteMany({ scanId: scan._id })
       return
     case 'finish':
+      // Before the tombstone drops the references (a restarted job repeats both): uploads a user purge kept for this
+      // scan (services/uploads/orphans.ts) go once no other live scan references them.
+      await deleteOrphanedUploads(scan.uploadIds, ctx.log)
       await scans.updateOne({ _id: scan._id, state: 'deleting' }, tombstoneUpdate(new Date(), ctx.config.tombstoneDays))
       return
   }

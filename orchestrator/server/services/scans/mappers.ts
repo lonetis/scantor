@@ -1,14 +1,20 @@
 import type { ScantorError } from '#shared/types/common'
+import type { GroupRef } from '#shared/types/groups'
 import type { Condition, Resolution, Scan, ScanProgress, ScanStats, ScanSummary, Scheduling, ScanWorkersSummary } from '#shared/types/scans'
 import type { WorkerState } from '#shared/utils/enums'
 import { ACTIVE_WORKER_STATES } from '#shared/utils/enums'
+import { formatQualifiedName } from '#shared/utils/slug'
 import type { ConditionDoc, ResolutionDoc, ScanDoc, ScanStatsDoc, ScantorErrorDoc, SchedulingDoc } from '../../types/documents'
 import { maskSecrets } from '../../utils/secrets'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
+import { spaceFieldsOf } from '../groups/refs'
 import { sortConditions } from './conditions'
 
 // Scan representations (docs/api.md §2 `Scan`, `ScanSummary`): `_id` → `id`, ISO timestamps, `secrets` omitted,
-// plus the derived `revision.ref`, `progress` and (for `Scan`) the `workers` summary.
+// plus the space fields (`groupId`, `group`, `ownerId`), the derived `revision.ref`, `progress` and (for `Scan`) the
+// `workers` summary. `userId` is the creator. The ref names the task's current space (`team-a/echo@3` for a task of
+// group team-a, `echo@3` for a personal task): a task can be in another space than the scan (startScan with
+// `group: null`, a moved task or a moved scan), so the context carries both the scans' groups and the tasks' groups.
 
 const FINISHED_SCHEDULING = new Set(['done', 'failed', 'retrying'])
 
@@ -124,17 +130,34 @@ export function workersSummary(scan: Pick<ScanDoc, 'state' | 'settings' | 'sched
   return { desired: desired.scheduler + desired.runners, active, pending: counts.pending ?? 0, byState }
 }
 
-export function revisionRef(scan: Pick<ScanDoc, 'task' | 'revision'>): string {
-  return `${scan.task.name}@${scan.revision.number}`
+/** What the representations of a set of scans need besides the documents, loaded once per response (queries.ts). */
+export interface ScanContext {
+  /** `{id, name}` of the groups of the scans' spaces and of their tasks' spaces */
+  groups: ReadonlyMap<string, GroupRef>
+  /** the current `groupId` of each task (null: a personal task; missing: the task no longer exists) */
+  taskGroups: ReadonlyMap<string, string | null>
 }
 
-export function toApiScan(scan: ScanDoc, workerCounts: WorkerStateCounts): Scan {
+export const EMPTY_SCAN_CONTEXT: ScanContext = { groups: new Map(), taskGroups: new Map() }
+
+/**
+ * `<task>@<number>`, with the task qualified by its group (`team-a/echo@3`) while the task is a group task. A task
+ * that no longer exists (or a group that vanished) keeps the bare name.
+ */
+export function revisionRef(scan: Pick<ScanDoc, 'task' | 'revision'>, context: ScanContext = EMPTY_SCAN_CONTEXT): string {
+  const groupId = context.taskGroups.get(scan.task.id) ?? null
+  const groupName = groupId === null ? null : (context.groups.get(groupId)?.name ?? null)
+  return `${formatQualifiedName(groupName, scan.task.name)}@${scan.revision.number}`
+}
+
+export function toApiScan(scan: ScanDoc, workerCounts: WorkerStateCounts, context: ScanContext = EMPTY_SCAN_CONTEXT): Scan {
   return {
     id: scan._id,
     userId: scan.userId,
+    ...spaceFieldsOf(scan, context.groups),
     name: scan.name ?? null,
     task: { id: scan.task.id, name: scan.task.name },
-    revision: { ...scan.revision, ref: revisionRef(scan) },
+    revision: { ...scan.revision, ref: revisionRef(scan, context) },
     state: scan.state,
     stateReason: stateReason(scan),
     taskConfig: scan.taskConfig,
@@ -161,13 +184,14 @@ export function toApiScan(scan: ScanDoc, workerCounts: WorkerStateCounts): Scan 
   }
 }
 
-export function toScanSummary(scan: ScanDoc): ScanSummary {
+export function toScanSummary(scan: ScanDoc, context: ScanContext = EMPTY_SCAN_CONTEXT): ScanSummary {
   return {
     id: scan._id,
     userId: scan.userId,
+    ...spaceFieldsOf(scan, context.groups),
     name: scan.name ?? null,
     task: { id: scan.task.id, name: scan.task.name },
-    revision: { id: scan.revision.id, number: scan.revision.number, ref: revisionRef(scan) },
+    revision: { id: scan.revision.id, number: scan.revision.number, ref: revisionRef(scan, context) },
     state: scan.state,
     stateReason: stateReason(scan),
     settings: { workers: scan.settings.workers, processes: scan.settings.processes },

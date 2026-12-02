@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { RestartScanBody, StartScanBody } from '#shared/schemas/scans'
 import type { ValidationIssue } from '#shared/types/common'
-import { isUuid } from '#shared/utils/slug'
+import { formatQualifiedName, isUuid } from '#shared/utils/slug'
 import type { DescriptionDoc, RevisionDoc, ScanDoc, ScanSettingsDoc } from '../../types/documents'
+import { resolveTargetSpace, type Space, spacesOf, type TargetSpace } from '../../utils/authz'
 import type { Config } from '../../utils/config'
 import { ApiError, apiError, validationError } from '../../utils/errors'
+import { isLiveGroup } from '../../utils/groups'
 import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import type { UserPrincipal } from '../../utils/principal'
@@ -12,11 +14,13 @@ import { expandPointer, parsePointer } from '../../utils/secrets'
 import { estimateTemplate } from '../catalog/estimate'
 import { mergeSettings, settingsIssues } from '../configs/settings'
 import { type ConfigObject, rebindConfigSecrets, restoreConfigSecrets, type SecretBinding, validateConfigs } from '../configs/validate'
+import { loadGroupRefs } from '../groups/refs'
 import { resolveRevisionRef } from '../revisions/resolve'
 import { assertPrivilegedAllowed, loadScanRevision } from './access'
 import { assertNoBrokerAlarm } from './broker'
-import { writeEvent } from './events'
+import { subjectOf, writeEvent } from './events'
 import { revisionRef } from './mappers'
+import { loadScanContext } from './queries'
 import { decideTransition } from './state-machine'
 
 /*
@@ -24,11 +28,20 @@ import { decideTransition } from './state-machine'
  * validation order of startScan is normative:
  *
  *   1 body schema (400, the route)  2 revision reference (404)  3 revision ready (409 revisionNotReady)
- *   4 privileged (403)  5 broker alarm (503)  6 configs (422 configInvalid)  7 settings bounds (400)
- *   8 upload references (404)  9 estimate for template schedules (422)  10 insert `creating`, event scan.created
+ *   4 target space (404 for a group the caller cannot use)  5 privileged (403)  6 broker alarm (503)
+ *   7 configs (422 configInvalid)  8 settings bounds (400)  9 upload references in the scan's space (404)
+ *   10 estimate for template schedules (422)  11 insert `creating` (rolled back with 404 when the target group is
+ *   being deleted meanwhile), event scan.created
+ *
+ * The scan's space (docs/data-model.md §2.2) is chosen by the three-state body field `group`: omitted = the space of
+ * the revision's task (resolveRevisionRef accepts only revisions of the caller's personal space and of groups the
+ * caller may create in, so creates never land in another user's personal space), null = the caller's personal space,
+ * a group = that group (a member's group; admins: any live group). `userId` is the caller (the creator). Privileged
+ * revisions need the scan space's flag; uploads must lie in the scan's space.
  *
  * A restart clones the original scan (same revision, effective configs and secrets, settings with workers/processes/
- * name overrides) into a new scan that runs the normal start flow; templates resolve again.
+ * name overrides) into a new scan of the original's space that runs the normal start flow; templates resolve again.
+ * The restarting user becomes the clone's creator and must still be able to access the revision's task.
  */
 
 export const MAX_UPLOAD_IDS = 32
@@ -64,18 +77,21 @@ export function referencedUploadIds(description: Pick<DescriptionDoc, 'uploadPat
   return [...ids]
 }
 
-/** Step 8: every referenced upload exists and belongs to the scan owner (404 otherwise). */
-async function assertUploadsOwned(ids: string[], ownerId: string): Promise<void> {
+/**
+ * Step 9: every referenced upload exists in the scan's space (404 otherwise; the same-space rule of spaceRef, never
+ * "any upload the caller can see" and never by admin power).
+ */
+async function assertUploadsInSpace(ids: string[], spaceId: string): Promise<void> {
   if (ids.length === 0) return
   if (ids.length > MAX_UPLOAD_IDS) throw validationError([{ path: 'scanConfig', message: `at most ${MAX_UPLOAD_IDS} uploads may be referenced` }])
   const malformed = ids.find((id) => !isUuid(id))
   if (malformed) throw apiError('notFound', `upload ${malformed} not found`)
   const { uploads } = useCollections()
-  const found = await uploads.find({ _id: { $in: ids }, userId: ownerId }, { projection: { _id: 1 } }).toArray()
+  const found = await uploads.find({ _id: { $in: ids }, spaceId }, { projection: { _id: 1 } }).toArray()
   const known = new Set(found.map((upload) => upload._id))
   const missing = ids.find((id) => !known.has(id))
   if (missing) throw apiError('notFound', `upload ${missing} not found`)
-  await uploads.updateMany({ _id: { $in: ids }, userId: ownerId }, { $set: { lastUsedAt: new Date(), updatedAt: new Date() } })
+  await uploads.updateMany({ _id: { $in: ids }, spaceId }, { $set: { lastUsedAt: new Date(), updatedAt: new Date() } })
 }
 
 /** Moves estimate issues below `/scanConfig` (the request body), whatever the estimator reported. */
@@ -123,7 +139,10 @@ async function estimate(
 
 interface ScanDocInput {
   id: string
+  /** the creator */
   userId: string
+  /** the scan's space */
+  space: Space
   name: string | null
   task: ScanDoc['task']
   revision: ScanDoc['revision']
@@ -142,6 +161,8 @@ export function buildScanDoc(input: ScanDocInput): ScanDoc {
   return {
     _id: input.id,
     userId: input.userId,
+    spaceId: input.space.spaceId,
+    groupId: input.space.groupId,
     name: input.name,
     task: input.task,
     revision: input.revision,
@@ -199,20 +220,59 @@ function assertSettings(settings: ScanSettingsDoc, config: Config): void {
   if (issues.length > 0) throw validationError(issues, 'scan settings out of bounds')
 }
 
-async function insertScan(scan: ScanDoc): Promise<ScanDoc> {
-  await useCollections().scans.insertOne(scan)
-  useLogger('scans').info('scan created', { scanId: scan._id, userId: scan.userId, revision: revisionRef(scan), clonedFrom: scan.clonedFrom ?? undefined })
+/**
+ * Inserts a new scan. A scan inserted into a group space re-checks the group afterwards and is removed again (404)
+ * when the group is being deleted meanwhile: deleteGroup marks the group before it counts the space's documents, so
+ * either the count sees the scan or the scan sees the mark. `ref` is the qualified revision reference for the log
+ * and the event.
+ */
+async function insertScan(scan: ScanDoc, ref: string): Promise<ScanDoc> {
+  const { scans } = useCollections()
+  await scans.insertOne(scan)
+  if (scan.groupId !== null && !(await isLiveGroup(scan.groupId))) {
+    await scans.deleteOne({ _id: scan._id })
+    throw apiError('notFound', 'group not found')
+  }
+  useLogger('scans').info('scan created', {
+    scanId: scan._id,
+    userId: scan.userId,
+    groupId: scan.groupId ?? undefined,
+    revision: ref,
+    clonedFrom: scan.clonedFrom ?? undefined,
+  })
   await writeEvent({
     type: 'scan.created',
     level: 'info',
-    userId: scan.userId,
+    ...subjectOf(scan),
     scanId: scan._id,
     taskId: scan.task.id,
     revisionId: scan.revision.id,
-    message: `scan of ${revisionRef(scan)} created${scan.clonedFrom ? ` (restart of ${scan.clonedFrom})` : ''}`,
-    data: { revision: revisionRef(scan), settings: scan.settings },
+    message: `scan of ${ref} created${scan.clonedFrom ? ` (restart of ${scan.clonedFrom})` : ''}`,
+    data: { revision: ref, settings: scan.settings },
   })
   return scan
+}
+
+/**
+ * Step 4: the space of a new scan (`group` three-state, see the header). Omitted = the revision's task's space: its
+ * group (re-checked: live, and a group of the caller or any group for admins), else the caller's personal space.
+ */
+async function scanTargetSpace(principal: UserPrincipal, group: string | null | undefined, revision: RevisionDoc): Promise<TargetSpace> {
+  if (group !== undefined) return resolveTargetSpace(principal, group)
+  return resolveTargetSpace(principal, revision.groupId)
+}
+
+/**
+ * The reference of a revision for the scan's events (`team-a/echo@3` for a group task). The `scan.created` event is read
+ * by the members of the scan's space, so a task group other than the scan's own stays unnamed (the bare `echo@3`), as in
+ * the scan representation for viewers outside the task's group (docs/api.md §2).
+ */
+async function qualifiedRevisionRef(revision: RevisionDoc, target: TargetSpace): Promise<string> {
+  let groupName: string | null = null
+  if (revision.groupId !== null && revision.groupId === target.groupId) {
+    groupName = target.group?.name ?? (await loadGroupRefs([revision.groupId])).get(revision.groupId)?.name ?? null
+  }
+  return `${formatQualifiedName(groupName, revision.taskName)}@${revision.number}`
 }
 
 /** POST /api/scans after the body passed its schema (step 1). Returns the inserted `creating` scan. */
@@ -224,22 +284,23 @@ export async function startScan(principal: UserPrincipal, body: StartScanBody, c
   if (revision.state !== 'ready' || !revision.image || !revision.description) {
     throw apiError('revisionNotReady', `revision ${revision.taskName}@${revision.number} is ${revision.state}`, { state: revision.state })
   }
-  const ownerId = principal.user.id
-  await assertPrivilegedAllowed(revision.privileged, ownerId) // 4
-  await assertNoBrokerAlarm() // 5
+  const target = await scanTargetSpace(principal, body.group, revision) // 4
+  await assertPrivilegedAllowed(revision.privileged, target) // 5
+  await assertNoBrokerAlarm() // 6
 
   const scanId = randomUUID()
-  const configs = await validateConfigs(revision.description, { taskConfig: body.taskConfig, scanConfig: body.scanConfig }, scanBinding(scanId)) // 6
+  const configs = await validateConfigs(revision.description, { taskConfig: body.taskConfig, scanConfig: body.scanConfig }, scanBinding(scanId)) // 7
   const settings = mergeSettings(revision.settingsDefaults, body.settings, revision.privileged)
-  assertSettings(settings, config) // 7
+  assertSettings(settings, config) // 8
   const uploadIds = referencedUploadIds(revision.description, configs.effective)
-  await assertUploadsOwned(uploadIds, ownerId) // 8
-  const { expectedTotal } = await estimate(revision.description.schedule, configs.effective.scanConfig, config, body.confirm === true) // 9
+  await assertUploadsInSpace(uploadIds, target.spaceId) // 9
+  const { expectedTotal } = await estimate(revision.description.schedule, configs.effective.scanConfig, config, body.confirm === true) // 10
 
   return insertScan(
     buildScanDoc({
       id: scanId,
-      userId: ownerId,
+      userId: principal.user.id,
+      space: { spaceId: target.spaceId, groupId: target.groupId },
       name: body.name ?? null,
       task: { id: revision.taskId, name: revision.taskName },
       revision: scanRevisionOf(revision),
@@ -253,14 +314,28 @@ export async function startScan(principal: UserPrincipal, body: StartScanBody, c
       clonedFrom: null,
       now: new Date(),
     }),
-  ) // 10
+    await qualifiedRevisionRef(revision, target),
+  ) // 11
 }
 
-/** POST /api/scans/{scanId}/restart: a new scan cloned from `original` (owned by the original's owner). */
-export async function restartScan(original: ScanDoc, body: RestartScanBody, config: Config): Promise<ScanDoc> {
+/**
+ * A restart needs the acting user to access the revision's task now (its current space; admins any), not only the
+ * scan: a task moved to a space the actor cannot access, or deleted, is 404 'revision not found'.
+ */
+async function assertRevisionAccessible(principal: UserPrincipal, revision: RevisionDoc): Promise<void> {
+  const task = await useCollections().tasks.findOne({ _id: revision.taskId }, { projection: { _id: 1, spaceId: 1 } })
+  if (!task || !(principal.isAdmin || spacesOf(principal).includes(task.spaceId))) throw apiError('notFound', 'revision not found')
+}
+
+/**
+ * POST /api/scans/{scanId}/restart: a new scan cloned from `original` into the original's space; the acting user is
+ * the clone's creator.
+ */
+export async function restartScan(principal: UserPrincipal, original: ScanDoc, body: RestartScanBody, config: Config): Promise<ScanDoc> {
   decideTransition('restart', original)
-  await loadScanRevision(original)
-  await assertPrivilegedAllowed(original.revision.privileged, original.userId)
+  const revision = await loadScanRevision(original)
+  await assertRevisionAccessible(principal, revision)
+  await assertPrivilegedAllowed(original.revision.privileged, original)
   await assertNoBrokerAlarm()
 
   const settings: ScanSettingsDoc = {
@@ -269,7 +344,7 @@ export async function restartScan(original: ScanDoc, body: RestartScanBody, conf
     processes: body.settings?.processes ?? original.settings.processes,
   }
   assertSettings(settings, config)
-  await assertUploadsOwned(original.uploadIds, original.userId)
+  await assertUploadsInSpace(original.uploadIds, original.spaceId)
 
   const scanId = randomUUID()
   const plaintext = restoreConfigSecrets({ taskConfig: original.taskConfig, scanConfig: original.scanConfig }, original.secrets, scanBinding(original._id))
@@ -279,7 +354,8 @@ export async function restartScan(original: ScanDoc, body: RestartScanBody, conf
   const clone = await insertScan(
     buildScanDoc({
       id: scanId,
-      userId: original.userId,
+      userId: principal.user.id,
+      space: { spaceId: original.spaceId, groupId: original.groupId },
       name: body.name ?? original.name ?? null,
       task: { ...original.task },
       revision: { ...original.revision },
@@ -293,14 +369,15 @@ export async function restartScan(original: ScanDoc, body: RestartScanBody, conf
       clonedFrom: original._id,
       now: new Date(),
     }),
+    revisionRef(original, await loadScanContext([original])),
   )
   await writeEvent({
     type: 'scan.restarted',
     level: 'info',
-    userId: original.userId,
+    ...subjectOf(original),
     scanId: original._id,
     message: `restarted as scan ${clone._id}`,
-    data: { newScanId: clone._id },
+    data: { newScanId: clone._id, by: principal.user.id },
   })
   return clone
 }

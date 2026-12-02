@@ -56,17 +56,17 @@ export function outputMetadata(outputId: string, name: string): Record<string, s
 }
 
 /** The outputs-related part of a run document. */
-export type OutputsView = Pick<ScriptRunDoc, '_id' | 'userId' | 'outputs' | 'restartedFrom'>
+export type OutputsView = Pick<ScriptRunDoc, '_id' | 'scriptId' | 'spaceId' | 'groupId' | 'outputs' | 'restartedFrom'>
 
 /**
  * The run-document writes of the output state machine. Every write is one conditional update, so concurrent requests
  * of the same run cannot push two outputs of one name, exceed the count limit or store an output twice.
  */
 export interface OutputStore {
-  /** the run while it is `running`, else null */
-  loadRunning(scriptRunId: string, userId: string): Promise<OutputsView | null>
-  /** the run a resumed run continues (any state), else null */
-  loadOriginal(scriptRunId: string, userId: string): Promise<Pick<ScriptRunDoc, 'outputs'> | null>
+  /** the run of the script while it is `running`, else null */
+  loadRunning(scriptRunId: string, scriptId: string): Promise<OutputsView | null>
+  /** the run of the script a resumed run continues (any state; another user may have started it), else null */
+  loadOriginal(scriptRunId: string, scriptId: string): Promise<Pick<ScriptRunDoc, 'outputs'> | null>
   /** appends `output` unless the run has one of that name or `maxOutputs` already, or is not running */
   push(scriptRunId: string, output: ScriptRunOutputDoc, maxOutputs: number, now: Date): Promise<boolean>
   /**
@@ -83,14 +83,14 @@ export interface OutputStore {
 }
 
 export const mongoOutputStore: OutputStore = {
-  async loadRunning(scriptRunId, userId) {
+  async loadRunning(scriptRunId, scriptId) {
     return useCollections().scriptRuns.findOne(
-      { _id: scriptRunId, userId, state: 'running' },
-      { projection: { _id: 1, userId: 1, outputs: 1, restartedFrom: 1 } },
+      { _id: scriptRunId, scriptId, state: 'running' },
+      { projection: { _id: 1, scriptId: 1, spaceId: 1, groupId: 1, outputs: 1, restartedFrom: 1 } },
     )
   },
-  async loadOriginal(scriptRunId, userId) {
-    return useCollections().scriptRuns.findOne({ _id: scriptRunId, userId }, { projection: { outputs: 1 } })
+  async loadOriginal(scriptRunId, scriptId) {
+    return useCollections().scriptRuns.findOne({ _id: scriptRunId, scriptId }, { projection: { outputs: 1 } })
   },
   async push(scriptRunId, output, maxOutputs, now) {
     const written = await useCollections().scriptRuns.updateOne(
@@ -181,7 +181,7 @@ export function toRuntimeOutput(output: ScriptRunOutputDoc): RuntimeOutput {
 }
 
 async function runningOutputs(principal: ScriptRunPrincipal, store: OutputStore): Promise<OutputsView> {
-  const run = await store.loadRunning(principal.scriptRun.id, principal.scriptRun.userId)
+  const run = await store.loadRunning(principal.scriptRun.id, principal.scriptRun.scriptId)
   if (!run) throw apiError('unauthorized', 'the script run is no longer running')
   return run
 }
@@ -190,6 +190,14 @@ function findOutput(run: Pick<ScriptRunDoc, 'outputs'>, outputId: string): Scrip
   const output = (run.outputs ?? []).find((candidate) => candidate.id === outputId)
   if (!output) throw apiError('notFound', 'output not found')
   return output
+}
+
+/**
+ * `{outputId}` of the run's output routes: an output of the calling run while it is running (401 once it is not, 404
+ * for an unknown output). The routes resolve it before they read the body.
+ */
+export async function loadRunOutput(principal: ScriptRunPrincipal, outputId: string, store: OutputStore = mongoOutputStore): Promise<ScriptRunOutputDoc> {
+  return findOutput(await runningOutputs(principal, store), outputId)
 }
 
 function tooManyOutputs(maxOutputs: number) {
@@ -292,7 +300,8 @@ export async function presignOutputPart(
     throw outputBytesExceeded(limit, runOutputBytes(fresh.outputs))
   }
   try {
-    await reserveStorage(run.userId, body.size, config.userStorageQuotaBytes)
+    // The storage quota of the run's space (the script's: a group's runs count against the group's quota).
+    await reserveStorage({ spaceId: run.spaceId, groupId: run.groupId ?? null }, body.size, config.userStorageQuotaBytes)
   } catch (error) {
     await store
       .unreserve(runId, outputId, body.size, now)
@@ -381,7 +390,7 @@ export async function outputUrl(principal: ScriptRunPrincipal, outputId: string,
   const run = await runningOutputs(principal, store)
   let output = run.outputs.find((candidate) => candidate.id === outputId)
   if (!output && run.restartedFrom?.resume) {
-    output = (await store.loadOriginal(run.restartedFrom.id, run.userId))?.outputs?.find((candidate) => candidate.id === outputId)
+    output = (await store.loadOriginal(run.restartedFrom.id, run.scriptId))?.outputs?.find((candidate) => candidate.id === outputId)
   }
   if (output?.state !== 'stored') throw apiError('notFound', 'output not found')
   const { url, expiresAt } = presignInternalGet(output.key, FILE_URL_TTL_SECONDS, now)

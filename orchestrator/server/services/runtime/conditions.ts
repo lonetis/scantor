@@ -1,14 +1,16 @@
 import type { Document } from 'mongodb'
 import type { ConditionType, Severity } from '#shared/utils/enums'
-import type { ConditionDoc } from '../../types/documents'
+import type { ConditionDoc, ScanDoc } from '../../types/documents'
 import { useCollections } from '../../utils/mongo'
 import { recordEvent } from '../nodes/events'
+import { subjectOf } from '../scans/events'
 
 // Scan conditions raised from node and runtime reports (docs/data-model.md §4.5.4): `crashLoop` and
 // `imagePullFailed` (node status), `workerErrors` and `schedulingFailed` (runtime reports); the reconciler clears
 // crashLoop and workerErrors by their own rules. At most one entry per type and at most 16 entries per scan.
 // Raising keeps `since` of an existing entry and updates the rest in one atomic pipeline update;
-// `scan.conditionRaised` is recorded only when the type was not active before.
+// `scan.conditionRaised` is recorded only when the type was not active before. The events take the creator and the
+// space from the scan document the update returns, so they follow the scan's current space (also after a move).
 
 export const MAX_CONDITIONS = 16
 
@@ -58,12 +60,15 @@ export function raiseConditionPipeline(input: ConditionInput, now: Date): Docume
   ]
 }
 
+/** The fields of the scan the events need (subjectOf). */
+const SUBJECT_PROJECTION = { userId: 1, spaceId: 1, groupId: 1 } as const satisfies Partial<Record<keyof ScanDoc, 1>>
+
 /** Raises (or refreshes) a condition on a scan. Returns true when it was newly raised. */
-export async function raiseScanCondition(scanId: string, input: ConditionInput, userId: string | null, now = new Date()): Promise<boolean> {
+export async function raiseScanCondition(scanId: string, input: ConditionInput, now = new Date()): Promise<boolean> {
   const { scans } = useCollections()
   const before = await scans.findOneAndUpdate({ _id: scanId }, raiseConditionPipeline(input, now), {
     returnDocument: 'before',
-    projection: { conditions: 1 },
+    projection: { conditions: 1, ...SUBJECT_PROJECTION },
   })
   if (!before) return false
   const wasActive = (before.conditions ?? []).some((condition: ConditionDoc) => condition.type === input.type)
@@ -71,7 +76,7 @@ export async function raiseScanCondition(scanId: string, input: ConditionInput, 
     await recordEvent({
       type: 'scan.conditionRaised',
       level: input.severity === 'info' ? 'info' : input.severity === 'warning' ? 'warning' : 'error',
-      userId,
+      ...subjectOf(before),
       scanId,
       message: `condition ${input.type}: ${input.message}`,
       data: { type: input.type, reason: input.reason },
@@ -89,7 +94,6 @@ export async function raiseScanCondition(scanId: string, input: ConditionInput, 
 export async function clearScanCondition(
   scanId: string,
   type: ConditionType,
-  userId: string | null,
   match: Record<string, unknown> = {},
   now = new Date(),
   updatedBefore?: Date,
@@ -98,11 +102,20 @@ export async function clearScanCondition(
   const elementMatch: Record<string, unknown> = { type }
   for (const [key, value] of Object.entries(match)) elementMatch[`details.${key}`] = value
   if (updatedBefore) elementMatch.updatedAt = { $lte: updatedBefore }
-  const result = await scans.updateOne(
+  const cleared = await scans.findOneAndUpdate(
     { _id: scanId, conditions: { $elemMatch: elementMatch } },
     { $pull: { conditions: elementMatch as never }, $set: { updatedAt: now } },
+    { projection: SUBJECT_PROJECTION },
   )
-  if (result.modifiedCount === 0) return false
-  await recordEvent({ type: 'scan.conditionCleared', level: 'info', userId, scanId, message: `condition ${type} cleared`, data: { type, reason: 'cleared' }, at: now })
+  if (!cleared) return false
+  await recordEvent({
+    type: 'scan.conditionCleared',
+    level: 'info',
+    ...subjectOf(cleared),
+    scanId,
+    message: `condition ${type} cleared`,
+    data: { type, reason: 'cleared' },
+    at: now,
+  })
   return true
 }

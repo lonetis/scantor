@@ -1,14 +1,20 @@
 import type Docker from 'dockerode'
+import type { GroupRef } from '#shared/types/groups'
+import { isValidGroupName } from '#shared/utils/slug'
 import type { Config } from '../../utils/config'
 import { type ContainerHealthcheck, EDITOR_HOME_VOLUME, NS_PER_SECOND, SANDBOX_NETWORK, WORKSPACES_VOLUME } from '../../utils/docker'
 import { isManagedContainer, managedLabels } from '../../utils/labels'
-import { WORKSPACE_ROOT } from './sessions'
+import { groupSpace, spaceSubpath } from '../helpers/space'
+import { EDITOR_WORKSPACE_FILE, GROUPS_ROOT, WORKSPACE_ROOT } from './sessions'
 
 /*
  * The per-user editor container (docs/editor.md §4, security.md ED-3, ED-5, ED-6) and the Docker operations of the
  * editor manager. The container runs the scantor-editor image as 1000:1000 with a read-only rootfs, no capabilities,
- * no Docker socket and only the user's subpaths of the home, workspace and socket volumes; code-server listens on a
- * unix socket only. Its environment holds exactly the four variables of docs/editor.md §5.
+ * no Docker socket and only these mounts: the user's subpaths of the home, workspace and socket volumes, and below a
+ * root-owned tmpfs at /home/coder/groups one mount of `groups/<groupId>` (scantor-workspaces) per group the user was a
+ * member of when the editor started, at /home/coder/groups/<groupName>. Mounts are fixed at create: a membership change
+ * needs a restart (a removal stops the editor, docs/editor.md §6.3). code-server listens on a unix socket only. Its
+ * environment holds exactly the five variables of docs/editor.md §5.
  */
 
 export const EDITOR_NAME_PREFIX = 'scantor-editor-'
@@ -17,6 +23,11 @@ export const EDITOR_SOCKETS_VOLUME = 'scantor-editor-sockets'
 export const EDITOR_SOCKET_MOUNT = '/run/scantor-editor'
 export const EDITOR_HOME = '/home/coder'
 export const EDITOR_STOP_TIMEOUT_S = 10
+/**
+ * The tmpfs under the group mounts: root-owned and 0755, so code-server (uid 1000, no capabilities) can create nothing
+ * there, the group mountpoints never land in the user's home volume, and a user cannot turn one into a symlink.
+ */
+export const GROUPS_TMPFS = 'rw,nosuid,nodev,noexec,size=1048576,mode=755'
 
 export type EditorContainerConfig = Pick<
   Config,
@@ -45,8 +56,11 @@ export const EDITOR_HEALTHCHECK: ContainerHealthcheck = {
   StartInterval: 2 * NS_PER_SECOND,
 }
 
-/** code-server's arguments (docs/editor.md §2.4). Workspace trust stays on: --disable-workspace-trust is never set. */
-export function codeServerArgs(email: string): string[] {
+/**
+ * code-server's arguments (docs/editor.md §2.4). Workspace trust stays on: --disable-workspace-trust is never set. The
+ * positional default is the multi-root workspace file when group workspaces are mounted, else the personal workspace.
+ */
+export function codeServerArgs(email: string, options: { groups?: boolean } = {}): string[] {
   return [
     '--socket', `${EDITOR_SOCKET_MOUNT}/code.sock`,
     '--socket-mode', '600',
@@ -58,7 +72,7 @@ export function codeServerArgs(email: string): string[] {
     '--user-data-dir', `${EDITOR_HOME}/.local/share/code-server`,
     '--extensions-dir', '/opt/code-server/extensions',
     '--app-name', `scantor (${email})`,
-    WORKSPACE_ROOT,
+    options.groups ? EDITOR_WORKSPACE_FILE : WORKSPACE_ROOT,
   ]
 }
 
@@ -104,6 +118,15 @@ export interface EditorContainerInput {
   image: string
   /** the user's current `editor` API key */
   apiKey: string
+  /** the groups whose workspaces the editor mounts (the user's memberships, read after the `starting` transition) */
+  groups: GroupRef[]
+}
+
+/** The mount of a group workspace: subpath `groups/<groupId>` at /home/coder/groups/<groupName>. */
+function groupMount(group: GroupRef): VolumeMount {
+  // Names are slugs (task-name rules), so the target never contains '/' or '..'; checked again before it is a path.
+  if (!isValidGroupName(group.name)) throw new Error(`invalid group name ${JSON.stringify(group.name)}`)
+  return { Type: 'volume', Source: WORKSPACES_VOLUME, Target: `${GROUPS_ROOT}/${group.name}`, VolumeOptions: { Subpath: spaceSubpath(groupSpace(group.id)) } }
 }
 
 export function editorContainerSpec(input: EditorContainerInput, config: EditorContainerConfig): EditorContainerSpec {
@@ -113,16 +136,18 @@ export function editorContainerSpec(input: EditorContainerInput, config: EditorC
     Target: target,
     VolumeOptions: { Subpath: input.userId },
   })
+  const groups = [...input.groups].sort((a, b) => a.name.localeCompare(b.name))
   return {
     name: editorContainerName(input.userId),
     Image: input.image,
     User: '1000:1000',
-    Cmd: codeServerArgs(input.email),
+    Cmd: codeServerArgs(input.email, { groups: groups.length > 0 }),
     Env: [
       `SCANTOR_URL=${config.internalUrl}`,
       `SCANTOR_TOKEN=${input.apiKey}`,
       'SCANTOR_DEV_MODE=remote',
       `SCANTOR_WORKSPACE=${WORKSPACE_ROOT}`,
+      `SCANTOR_GROUP_WORKSPACES=${GROUPS_ROOT}`,
     ],
     Hostname: 'editor',
     Labels: managedLabels('editor', { 'scantor.user': input.userId }),
@@ -139,12 +164,14 @@ export function editorContainerSpec(input: EditorContainerInput, config: EditorC
       Memory: config.editorMemoryLimitBytes,
       MemorySwap: config.editorMemoryLimitBytes,
       NanoCpus: Math.round(config.editorCpus * 1e9),
-      Tmpfs: { '/tmp': `rw,nosuid,nodev,size=${config.editorTmpfsSizeBytes}` },
+      // Docker sorts every mount by the depth of its target, so the tmpfs lies below the group mounts.
+      Tmpfs: { '/tmp': `rw,nosuid,nodev,size=${config.editorTmpfsSizeBytes}`, [GROUPS_ROOT]: GROUPS_TMPFS },
       LogConfig: { Type: 'local', Config: { 'max-size': '10m', 'max-file': '2' } },
       Mounts: [
         subpathMount(EDITOR_HOME_VOLUME, EDITOR_HOME),
         subpathMount(WORKSPACES_VOLUME, WORKSPACE_ROOT),
         subpathMount(EDITOR_SOCKETS_VOLUME, EDITOR_SOCKET_MOUNT),
+        ...groups.map(groupMount),
       ],
     },
     NetworkingConfig: { EndpointsConfig: { [SANDBOX_NETWORK]: {} } },

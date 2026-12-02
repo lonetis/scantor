@@ -8,7 +8,13 @@ defineRouteMeta({
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [
-      { name: 'task', in: 'path', required: true, description: 'Task id or one of your task names.', schema: { type: 'string', maxLength: 64 } },
+      {
+        name: 'task',
+        in: 'path',
+        required: true,
+        description: 'Task id, one of your task names, or <group>/<name> for a task of one of your groups (send the / as %2F).',
+        schema: { type: 'string', maxLength: 129 },
+      },
       { name: 'revision', in: 'path', required: true, description: 'Revision number, latest or revision id.', schema: { type: 'string', maxLength: 36 } },
       {
         name: 'wait',
@@ -39,6 +45,9 @@ defineRouteMeta({
             description: 'The bundle of a revision: a gzip Docker image archive that runs with only Docker (docs/data-model.md §4.21).',
             required: [
               'id',
+              'groupId',
+              'group',
+              'ownerId',
               'revision',
               'state',
               'image',
@@ -56,17 +65,20 @@ defineRouteMeta({
             ],
             properties: {
               id: { type: 'string', format: 'uuid' },
+              groupId: { type: ['string', 'null'], format: 'uuid', description: 'the group of a group task; null for a personal task' },
+              group: { anyOf: [{ $ref: '#/components/schemas/GroupRef' }, { type: 'null' }], description: 'the group of a group task' },
+              ownerId: { type: ['string', 'null'], description: 'the user whose personal space holds the task; null for a group task' },
               revision: {
                 type: 'object',
                 required: ['id', 'number', 'ref'],
                 properties: {
                   id: { type: 'string', format: 'uuid' },
                   number: { type: 'integer', minimum: 1 },
-                  ref: { type: 'string', description: '<task>@<number>' },
+                  ref: { type: 'string', description: '<task>@<number>, or <group>/<task>@<number> for a group task' },
                 },
               },
               state: { type: 'string', enum: ['queued', 'running', 'ready', 'failed'] },
-              image: { type: 'string', description: 'The image name inside the archive: localhost/scantor/<task>:<number>.' },
+              image: { type: 'string', description: 'The image name inside the archive: localhost/scantor/<task>:<number> (never with the group).' },
               platform: {
                 type: 'object',
                 description: 'The single platform of the archive (the revision image).',
@@ -128,7 +140,7 @@ export default defineEventHandler(async (event) => {
   const reservation = reserveWaitFor(principal.user.id, wait)
   try {
     const revision = await resolveTaskRevision(await resolveTask(principal, params.task), params.revision)
-    const { bundle, created } = await createBundle(revision, { rebuild }, useConfig())
+    const { bundle, created } = await createBundle(revision, principal.user.id, { rebuild }, useConfig())
     const current =
       (wait ?? 0) > 0
         ? await loadWithWait(event, {

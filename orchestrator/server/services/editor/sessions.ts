@@ -1,3 +1,4 @@
+import type { GroupRef } from '#shared/types/groups'
 import type { EditorState } from '#shared/utils/enums'
 import type { CachedUser } from '../../utils/user-cache'
 import { cookieValues, EDITOR_COOKIE_NAME, EDITOR_COOKIE_TTL_MS, type EditorCookieSigner, verifyEditorCookie } from './cookie'
@@ -15,11 +16,26 @@ import type { EditorCodeStore } from './codes'
  */
 
 export const EDITOR_STATE_CACHE_TTL_MS = 5_000
+/** The personal workspace inside the editor (scantor-workspaces subpath `<userId>`). */
 export const WORKSPACE_ROOT = '/home/coder/workspace'
+/**
+ * The group workspaces inside the editor: a tmpfs (root-owned, so nothing else can be created there) with one mount
+ * `<GROUPS_ROOT>/<groupName>` of the subpath `groups/<groupId>` per group the user was a member of at the start.
+ */
+export const GROUPS_ROOT = '/home/coder/groups'
+/**
+ * The multi-root code-server workspace the entrypoint writes on every start when group workspaces are mounted (the
+ * personal workspace plus one folder per group); editor/entrypoint.sh writes the same path. Workspace trust is kept
+ * per folder path: trusting this multi-root window trusts all of its folders at once, while a folder opened on its own
+ * (`?folder=`, a task or script folder) is asked about separately, unless it lies below a folder trusted already.
+ */
+export const EDITOR_WORKSPACE_FILE = '/home/coder/.local/share/scantor/scantor.code-workspace'
 
 export interface EditorStateSnapshot {
   state: EditorState
   startedAt: Date | null
+  /** the groups the editor mounts (`editors.groups`; absent while a start has not recorded them yet) */
+  groups?: GroupRef[]
 }
 
 export type EditorAccess =
@@ -37,7 +53,7 @@ export interface EditorSessionDeps {
   /** the user cache (docs/auth.md §5.7) */
   getUser: (userId: string) => Promise<CachedUser | null>
   isBanned: (user: CachedUser) => boolean
-  /** the user's `editors` document (state and startedAt only), or null */
+  /** the user's `editors` document (state, startedAt and the mounted groups only), or null */
   loadEditor: (userId: string) => Promise<EditorStateSnapshot | null>
   codes: EditorCodeStore
   stateTtlMs?: number
@@ -49,11 +65,13 @@ interface CachedState {
 }
 
 /**
- * The folder code-server opens after the handoff: a workspace-relative task or script folder (services/editor/open.ts
- * builds it), or the workspace root.
+ * Where code-server lands after the handoff: the absolute folder of a task or script (services/editor/open.ts builds it
+ * from a name, never from input), else the multi-root workspace when the editor mounts group workspaces, else the
+ * personal workspace.
  */
-export function editorLandingPath(open: string | null): string {
-  return `/?folder=${WORKSPACE_ROOT}${open ? `/${open}` : ''}`
+export function editorLandingPath(open: string | null, options: { groups?: boolean } = {}): string {
+  if (open) return `/?folder=${open}`
+  return options.groups ? `/?workspace=${EDITOR_WORKSPACE_FILE}` : `/?folder=${WORKSPACE_ROOT}`
 }
 
 export class EditorSessions {
@@ -112,6 +130,6 @@ export class EditorSessions {
       return { kind: 'ended', userId: entry.userId }
     }
     const cookieValue = this.deps.sign(entry.userId, editor.startedAt.getTime(), now + EDITOR_COOKIE_TTL_MS)
-    return { kind: 'ok', userId: entry.userId, cookieValue, location: editorLandingPath(entry.open) }
+    return { kind: 'ok', userId: entry.userId, cookieValue, location: editorLandingPath(entry.open, { groups: (editor.groups?.length ?? 0) > 0 }) }
   }
 }

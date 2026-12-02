@@ -235,18 +235,26 @@ describe('resolverTransitionEvent', () => {
     expect(resolverTransitionEvent(failedNode('failed'), resolverDoc('ready'), resolverDoc('ready'), at(60))).toBeNull()
   })
 
-  it('names the state, the error code and the detail', () => {
+  it('names the state, the error code and the detail; node events have no space', () => {
     const failed = resolverTransitionEvent(node, resolverDoc('ready'), resolverDoc('failed', { error: 'bindInUse', detail: '10.10.0.1:53' }), at(60))
     expect(failed).toEqual({
       type: 'node.resolverFailed',
       level: 'warning',
+      spaceId: null,
+      groupId: null,
       nodeId: NODE_ID,
       message: "the node resolver of node scan-eu-1 is failed (bindInUse); new workers use Docker's DNS",
       data: { state: 'failed', previousState: 'ready', mode: 'recursive', error: 'bindInUse', detail: '10.10.0.1:53' },
       at: at(60),
     })
     const ready = resolverTransitionEvent(node, resolverDoc('unreachable'), resolverDoc('ready'), at(60))
-    expect(ready).toMatchObject({ type: 'node.resolverReady', level: 'info', data: { state: 'ready', previousState: 'unreachable', mode: 'recursive' } })
+    expect(ready).toMatchObject({
+      type: 'node.resolverReady',
+      level: 'info',
+      spaceId: null,
+      groupId: null,
+      data: { state: 'ready', previousState: 'unreachable', mode: 'recursive' },
+    })
   })
 })
 

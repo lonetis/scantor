@@ -2,6 +2,7 @@ import { defineNitroPlugin } from 'nitropack/runtime'
 import { useEditorRuntime } from '../services/editor'
 import { REAPER_INTERVAL_MS } from '../services/editor/reaper'
 import { registerBootStep, registerComponentTask, retryUntil } from '../utils/boot'
+import { registerGroupMembershipHook } from '../utils/groups'
 import { LeaseLock } from '../utils/locks'
 import { useCollections } from '../utils/mongo'
 import { registerUserPurgeStep } from '../utils/user-purge'
@@ -13,6 +14,8 @@ import { registerUserLockoutHook } from '../utils/users'
 //   - reconciler task `editor-reaper`: the sweep every 60 s under the `reconciler` lease
 //   - userPurge step 20: stop the editor, delete its keys and its document
 //   - lockout hook: a ban or deletion stops the editor (deleting its key) at once
+//   - group membership hook: a removal from a group or the group's deletion stops the user's editor at once when it
+//     mounts that group's workspace (reason groupsChanged; the reaper's groups rule is the backstop)
 
 export default defineNitroPlugin(() => {
   registerBootStep({
@@ -65,6 +68,16 @@ export default defineNitroPlugin(() => {
     order: 20,
     async run({ userId }) {
       await useEditorRuntime().manager.purge(userId)
+    },
+  })
+
+  registerGroupMembershipHook({
+    name: 'editor',
+    order: 50,
+    async run(userId, groupId) {
+      // Mounts outlive memberships: a bind mount keeps working until the container is gone. Stopping also revokes the
+      // pending one-time codes, the editor key and every editor session of this start.
+      await useEditorRuntime().manager.stopIfMounting(userId, groupId)
     },
   })
 

@@ -9,6 +9,7 @@ import { bundleTimeoutMs } from '../bundles/job'
 import { platformError } from '../pipeline/events'
 import { failRevision } from '../revisions/build'
 import { ACTIVE_TEST_RUN_STATES } from '../test-runs'
+import { recoverTaskMove, staleMoveMs } from './move'
 
 // Garbage collection of the task domain (docs/architecture.md §4.1 reconciler, docs/tasks.md §11.1,
 // docs/deployment.md §14.2), run by the reconciler under the `gc` lease: once at start (the boot sweep) and then
@@ -22,7 +23,9 @@ import { ACTIVE_TEST_RUN_STATES } from '../test-runs'
 //   - the temporary tags of bundle steps (`scantor-bundle/<uuid>:src|build`, docs/tasks.md §9.11) that a stopped step
 //     left behind: older than the bundle step's wall-clock limit plus the margin, while no bundle has been running for
 //     less than that (a `src` tag names the revision image, whose creation time says nothing about the tag);
-//   - test runs and revisions left unfinished without an active job (their job was cancelled or deleted) fail.
+//   - test runs and revisions left unfinished without an active job (their job was cancelled or deleted) fail;
+//   - task moves whose marker outlived its request (a crash between the document update and the end of the move) are
+//     finished or rolled back (services/tasks/move.ts recoverTaskMove), every 10 minutes and at the boot sweep.
 
 export const GC_TICK_MS = 60_000
 export const DRAFT_GC_EVERY_TICKS = 10
@@ -124,8 +127,24 @@ export class TasksGc {
     await this.failStaleRevisions(now)
     await this.removeOrphanContainers(now)
     if (withDrafts) {
+      await this.recoverStaleMoves(now)
       await this.removeOldDraftImages(now)
       await this.removeLeftoverBundleTags(now)
+    }
+  }
+
+  /** Finishes or rolls back task moves whose marker is older than any request could still be running. */
+  async recoverStaleMoves(now: number): Promise<void> {
+    const stale = await useCollections()
+      .tasks.find({ 'moving.at': { $lt: new Date(now - staleMoveMs(this.config)) } })
+      .toArray()
+    for (const task of stale) {
+      try {
+        const outcome = await recoverTaskMove(task, this.log)
+        this.log.warn('recovered an interrupted task move', { taskId: task._id, name: task.name, outcome })
+      } catch (error) {
+        this.log.error('recovering an interrupted task move failed', { taskId: task._id, err: error })
+      }
     }
   }
 

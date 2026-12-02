@@ -5,40 +5,45 @@ import type { DeleteScriptFileResult, ScriptFileContent, ScriptFileList, WriteSc
 import type { ScriptDoc } from '../../types/documents'
 import { useLogger } from '../../utils/logger'
 import { deleteFiles, type FileContentInput, listFiles, readFile, snapshotStream, writeFiles } from '../helpers/ops'
+import { helperTarget } from '../helpers/space'
 import type { WorkspaceFolder } from '../helpers/types'
 import { assertTaskPath } from '../tasks/files'
-import { applyScriptWorkspaceSummary } from './store'
+import { applyScriptWorkspaceSummary, assertScriptNotMoving } from './store'
 
 // Script files (docs/api.md tag `script-files`, docs/scripts.md): the task file operations on the script folder
-// (`--script <name>`): browsing through `list`/`read` helpers, writes through `write-files`/`delete-files`, which
-// refresh the workspace cache but never `lastSyncSha256`. The path pre-check is the task one (the helper is
-// authoritative). Scripts have no revisions, so nothing reads a snapshot and no result carries `dirty`.
+// (`--script <name>`) in the workspace of the script's space, on behalf of the acting user `actorId` (helper slots are
+// per actor): browsing through `list`/`read` helpers, writes through `write-files`/`delete-files`, which refresh the
+// workspace cache but never `lastSyncSha256`; writes are refused (409 invalidState) while the script is being moved.
+// The path pre-check is the task one (the helper is authoritative). Scripts have no revisions, so nothing reads a
+// snapshot and no result carries `dirty`.
 
 export function scriptFolder(script: Pick<ScriptDoc, 'name'>): WorkspaceFolder {
   return { script: script.name }
 }
 
-export async function listScriptFiles(script: ScriptDoc, options: { path: string; recursive: boolean }): Promise<ScriptFileList> {
+export async function listScriptFiles(script: ScriptDoc, actorId: string, options: { path: string; recursive: boolean }): Promise<ScriptFileList> {
   assertTaskPath(options.path, true)
-  return listFiles(script.userId, scriptFolder(script), { path: options.path, recursive: options.recursive })
+  return listFiles(helperTarget(script, actorId), scriptFolder(script), { path: options.path, recursive: options.recursive })
 }
 
-export async function readScriptFile(script: ScriptDoc, options: { path: string }): Promise<ScriptFileContent> {
+export async function readScriptFile(script: ScriptDoc, actorId: string, options: { path: string }): Promise<ScriptFileContent> {
   assertTaskPath(options.path)
-  return readFile(script.userId, scriptFolder(script), options.path)
+  return readFile(helperTarget(script, actorId), scriptFolder(script), options.path)
 }
 
-export async function writeScriptFiles(script: ScriptDoc, files: Record<string, FileContentInput>): Promise<WriteScriptFilesResult> {
+export async function writeScriptFiles(script: ScriptDoc, actorId: string, files: Record<string, FileContentInput>): Promise<WriteScriptFilesResult> {
   for (const path of Object.keys(files)) assertTaskPath(path)
-  const output = await writeFiles(script.userId, scriptFolder(script), files)
+  assertScriptNotMoving(script)
+  const output = await writeFiles(helperTarget(script, actorId), scriptFolder(script), files)
   await applyScriptWorkspaceSummary(script._id, output.workspace)
   return { written: output.written, workspace: { packSha256: output.workspace.packSha256 } }
 }
 
-export async function deleteScriptFile(script: ScriptDoc, options: { path: string; recursive: boolean }): Promise<DeleteScriptFileResult> {
+export async function deleteScriptFile(script: ScriptDoc, actorId: string, options: { path: string; recursive: boolean }): Promise<DeleteScriptFileResult> {
   // Deleting the script root is script deletion (deleteScript), never a file operation.
   assertTaskPath(options.path)
-  const output = await deleteFiles(script.userId, scriptFolder(script), options.path, options.recursive)
+  assertScriptNotMoving(script)
+  const output = await deleteFiles(helperTarget(script, actorId), scriptFolder(script), options.path, options.recursive)
   await applyScriptWorkspaceSummary(script._id, output.workspace)
   return { deleted: output.deleted, workspace: { packSha256: output.workspace?.packSha256 ?? '' } }
 }
@@ -48,9 +53,9 @@ export async function deleteScriptFile(script: ScriptDoc, options: { path: strin
  * client, like the task workspace download. The response starts only once the helper produced output, so failures
  * before that (a missing folder, no free slot) are ordinary API errors; a failure after that aborts the response.
  */
-export async function sendScriptWorkspaceArchive(event: H3Event, script: ScriptDoc): Promise<void> {
+export async function sendScriptWorkspaceArchive(event: H3Event, script: ScriptDoc, actorId: string): Promise<void> {
   const body = new PassThrough()
-  const snapshot = snapshotStream(script.userId, scriptFolder(script), body)
+  const snapshot = snapshotStream(helperTarget(script, actorId), scriptFolder(script), body)
   snapshot.catch(() => undefined)
   const readable = new Promise<void>((resolve) => body.once('readable', () => resolve()))
   await Promise.race([readable, snapshot])

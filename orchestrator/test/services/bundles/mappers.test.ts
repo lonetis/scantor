@@ -12,11 +12,17 @@ const example = (JSON.parse(readRepoFile('internal/api/testdata/examples.json'))
 
 const TASK_ID = '7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c'
 const BUNDLE_ID = '5d0c7a4e-2b1f-4c3d-9e8a-7f6b5c4d3e2f'
+const OWNER_ID = '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
+/** a member who requested a bundle of another space's task: the creator, never shown */
+const CREATOR_ID = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
+const GROUP_ID = '2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a'
 
 function readyDoc(overrides: Partial<BundleDoc> = {}): BundleDoc {
   return {
     _id: BUNDLE_ID,
     userId: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11',
+    spaceId: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11',
+    groupId: null,
     taskId: TASK_ID,
     taskName: 'echo',
     revisionId: 'c2a9e4b1-7d3f-4e5a-9b8c-1d2e3f4a5b6c',
@@ -67,6 +73,7 @@ describe('toApiBundle', () => {
     for (const state of ['queued', 'running', 'failed'] as const) {
       const bundle = await toApiBundle(
         readyDoc({
+          userId: CREATOR_ID,
           state,
           bytes: null,
           sha256: null,
@@ -77,14 +84,24 @@ describe('toApiBundle', () => {
       )
       expect(bundle.download, state).toBeNull()
       expect(bundle.commands, state).toEqual(example.commands)
+      // The space is shown (ownerId), its creator is not.
+      expect(bundle.ownerId, state).toBe(OWNER_ID)
       const text = JSON.stringify(bundle)
-      for (const value of [TASK_ID, 'bundles/', '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11', '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'])
-        expect(text, `${state}: ${value}`).not.toContain(value)
+      for (const value of [TASK_ID, 'bundles/', CREATOR_ID, '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d']) expect(text, `${state}: ${value}`).not.toContain(value)
     }
     expect((await toApiBundle(readyDoc({ state: 'failed', error: { code: 'bundleFailed', message: 'boom' } }))).error).toEqual({
       code: 'bundleFailed',
       message: 'boom',
     })
+  })
+
+  it('names the group of a group task and qualifies the ref, but never the image or file names (BDL-1)', async () => {
+    const refs = new Map([[GROUP_ID, { id: GROUP_ID, name: 'team-a' }]])
+    const bundle = await toApiBundle(readyDoc({ state: 'running', spaceId: GROUP_ID, groupId: GROUP_ID }), refs)
+    expect(bundle).toMatchObject({ groupId: GROUP_ID, group: { id: GROUP_ID, name: 'team-a' }, ownerId: null })
+    expect(bundle.revision.ref).toBe('team-a/echo@3')
+    expect(bundle.image).toBe('localhost/scantor/echo:3')
+    expect(bundle.commands.load).toBe('docker load -i echo-3-linux-amd64.bundle.tar.gz')
   })
 
   it('shows the variant of the platform when the archive reported one', async () => {

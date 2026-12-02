@@ -2,6 +2,7 @@ import { ACTIVE_WORKER_STATES } from '#shared/utils/enums'
 import type { WorkerDoc } from '../../types/documents'
 import { useCollections } from '../../utils/mongo'
 import { forgetWorker } from '../inflight'
+import { subjectOf } from '../scans/events'
 import { type EventInput, recordEvents } from './events'
 
 // Worker state changes owned by the node area (docs/data-model.md §6.6): `lost` when a node goes offline, is
@@ -48,7 +49,7 @@ export async function markNodeWorkersLost(nodeId: string, reason: LostReason, no
   const events: EventInput[] = lost.map((worker) => ({
     type: 'worker.lost',
     level: 'warning',
-    userId: worker.userId,
+    ...subjectOf(worker),
     scanId: worker.scanId,
     workerId: worker._id,
     nodeId,

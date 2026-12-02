@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import type { RevisionDoc, TaskDoc } from '../../types/documents'
+import { resolveTargetSpace, type TargetSpace } from '../../utils/authz'
 import { ByteCap } from '../../utils/byte-cap'
 import { type ApiError, apiError } from '../../utils/errors'
 import { useLogger } from '../../utils/logger'
@@ -8,21 +9,27 @@ import { useCollections } from '../../utils/mongo'
 import type { UserPrincipal } from '../../utils/principal'
 import { isKnownLanguage } from '../catalog/languages'
 import { commit, discard, extract, snapshotHash } from '../helpers/ops'
+import { type HelperTarget, helperTarget } from '../helpers/space'
 import type { ExtractOutput, WorkspaceSummary } from '../helpers/types'
 import { publishRevision } from '../revisions/publish'
-import { applyWorkspaceSummary, findTaskByName, insertTask, newTaskDoc } from './store'
+import { applyWorkspaceSummary, assertLiveTargetSpace, findTaskByName, insertTask, isMovingOut, loadTask, newTaskDoc } from './store'
 
 // Task upload (`uploadTask`, `scantor push`; docs/api.md §4.6, §5.3; docs/tasks.md §13; docs/editor.md §9.6, §9.9):
-// the tar.gz streams into helper `extract`, the manifest name selects or creates the task, the orchestrator decides on
-// conflicts from the current workspace hash, helper `commit --expect <hash>` replaces the folder atomically (a
-// concurrent edit still fails), `lastSyncSha256` becomes the uploaded hash, and a revision is published unless
-// `publish=false`. The `extract` helper holds a helper slot while it reads the body, so a body that sends nothing for
+// the target space (`?group`, default: the caller's personal space) is resolved first, because the staging directory
+// lives in that space's workspace and `commit` renames within it; the tar.gz streams into helper `extract`, the
+// manifest name selects or creates the task of that space, the orchestrator decides on conflicts from the current
+// workspace hash, helper `commit --expect <hash>` replaces the folder atomically (a concurrent edit still fails),
+// `lastSyncSha256` becomes the uploaded hash, and a revision is published unless `publish=false`. A new task of a
+// group space commits with `--expect absent`: a folder without a task document there is most likely another member's
+// work in progress, so it is 409 workspaceDirty unless `force`. The `extract` helper holds a helper slot while it reads the body, so a body that sends nothing for
 // UPLOAD_IDLE_MS fails the upload (400 badRequest) instead of holding the slot until the helper timeout.
 
 /** How long a task upload's body may send nothing while none of it is buffered, before the upload fails. */
 export const UPLOAD_IDLE_MS = 30_000
 
 export interface UploadInput {
+  /** the target space: a group id or name; omitted = the caller's personal space */
+  group?: string
   body: Readable
   /** cap of the compressed stream (SCANTOR_TASK_MAX_PACK_BYTES) */
   maxBytes: number
@@ -110,43 +117,74 @@ export function uploadConflicts(current: WorkspaceSummary | null, uploadedSha256
   return true
 }
 
-async function discardQuietly(userId: string, stagingId: string): Promise<void> {
-  await discard(userId, stagingId).catch((error: unknown) => useLogger('tasks').warn('discarding a staging directory failed', { stagingId, err: error }))
+async function discardQuietly(target: HelperTarget, stagingId: string): Promise<void> {
+  await discard(target, stagingId).catch((error: unknown) => useLogger('tasks').warn('discarding a staging directory failed', { stagingId, err: error }))
 }
 
-/** Finds the caller's task by manifest name or creates it (`source.kind = upload`). */
-async function taskForManifest(principal: UserPrincipal, manifest: ExtractOutput['manifest']): Promise<{ task: TaskDoc; created: boolean }> {
-  const existing = await findTaskByName(principal.user.id, manifest.name)
-  if (existing) {
-    if (existing.deletingAt) throw apiError('alreadyExists', `task ${manifest.name} is being deleted; retry when the deletion finished`)
-    return { task: existing, created: false }
-  }
+function usableExisting(existing: TaskDoc, name: string): TaskDoc {
+  if (existing.deletingAt) throw apiError('alreadyExists', `task ${name} is being deleted; retry when the deletion finished`)
+  if (existing.moving) throw apiError('invalidState', `task ${name} is being moved; retry when the move finished`)
+  return existing
+}
+
+/** Finds the task of the target space by manifest name or creates it there (`source.kind = upload`). */
+async function taskForManifest(
+  principal: UserPrincipal,
+  target: TargetSpace,
+  manifest: ExtractOutput['manifest'],
+): Promise<{ task: TaskDoc; created: boolean }> {
+  const existing = await findTaskByName(target.spaceId, manifest.name)
+  if (existing) return { task: usableExisting(existing, manifest.name), created: false }
   if (!isKnownLanguage(manifest.language)) {
     throw apiError('manifestInvalid', `unknown language ${manifest.language}`, {
       errors: [{ phase: 'static', file: 'scantor.yaml', message: `unknown language "${manifest.language}"` }],
     })
   }
+  let task: TaskDoc
   try {
-    const task = await insertTask(
+    task = await insertTask(
       newTaskDoc({
         userId: principal.user.id,
+        spaceId: target.spaceId,
+        groupId: target.groupId,
         name: manifest.name,
         language: manifest.language,
         description: typeof manifest.description === 'string' ? manifest.description : null,
         source: { kind: 'upload' },
       }),
+      target.group?.name,
     )
-    return { task, created: true }
   } catch (error) {
     // A concurrent upload created it first: continue with that task.
-    const raced = (error as { code?: unknown }).code === 'alreadyExists' ? await findTaskByName(principal.user.id, manifest.name) : null
-    if (raced && !raced.deletingAt) return { task: raced, created: false }
+    const raced = (error as { code?: unknown }).code === 'alreadyExists' ? await findTaskByName(target.spaceId, manifest.name) : null
+    if (raced && !raced.deletingAt && !raced.moving) return { task: raced, created: false }
     throw error
   }
+  try {
+    await assertLiveTargetSpace(task)
+  } catch (error) {
+    await useCollections().tasks.deleteOne({ _id: task._id, revisionSeq: 0 })
+    throw error
+  }
+  return { task, created: true }
+}
+
+/**
+ * The `--expect` of the commit that creates the folder of a new task: a personal space replaces a folder without a
+ * task document (debris of a crashed request), a group space never does without `force`, and a space a task of that
+ * name is being moved out of never does, not even with `force` (its folder is about to move: replacing it would lose
+ * the moved task's code and move the upload into the other space). `movingOut` is checked after the insert: the name
+ * became free in this space only once a task holding it left the space, so the marker of an unfinished move is visible.
+ */
+async function newFolderExpectation(task: TaskDoc, force: boolean): Promise<{ expect: string; movingOut: boolean }> {
+  if (await isMovingOut(task.spaceId, task.name)) return { expect: 'absent', movingOut: true }
+  if (force) return { expect: 'any', movingOut: false }
+  return { expect: task.groupId !== null ? 'absent' : 'any', movingOut: false }
 }
 
 export async function uploadTask(principal: UserPrincipal, input: UploadInput): Promise<UploadOutcome> {
-  const userId = principal.user.id
+  const space = await resolveTargetSpace(principal, input.group)
+  const helper = helperTarget(space, principal.user.id)
   const stagingId = randomUUID()
   const idleMs = input.idleMs ?? UPLOAD_IDLE_MS
   const cap: ByteCap = new ByteCap(input.maxBytes, () => guard.touch())
@@ -154,26 +192,28 @@ export async function uploadTask(principal: UserPrincipal, input: UploadInput): 
   input.body.on('error', (error) => cap.destroy(error))
   let extracted: ExtractOutput
   try {
-    extracted = await extract(userId, stagingId, input.body.pipe(cap))
+    extracted = await extract(helper, stagingId, input.body.pipe(cap))
   } catch (error) {
-    await discardQuietly(userId, stagingId)
+    await discardQuietly(helper, stagingId)
     throw cap.exceeded ? tooLarge(cap) : guard.stalled ? stalledError(idleMs) : error
   } finally {
     guard.stop()
   }
   if (cap.exceeded || guard.stalled) {
-    await discardQuietly(userId, stagingId)
+    await discardQuietly(helper, stagingId)
     throw cap.exceeded ? tooLarge(cap) : stalledError(idleMs)
   }
   let committed = false
   try {
-    const { task, created } = await taskForManifest(principal, extracted.manifest)
+    const { task, created } = await taskForManifest(principal, space, extracted.manifest)
     let expect: string
+    let movingOut = false
     if (created) {
-      // A folder without a task document (a crashed request) carries nothing worth keeping.
-      expect = 'any'
+      const folder = await newFolderExpectation(task, input.force)
+      expect = folder.expect
+      movingOut = folder.movingOut
     } else {
-      const current = await snapshotHash(userId, task.name)
+      const current = await snapshotHash(helper, task.name)
       if (!input.force && uploadConflicts(current, extracted.summary.packSha256, task)) {
         throw apiError('workspaceDirty', `the workspace of task ${task.name} has unpublished changes; retry with force=true to replace them`, {
           current: current?.packSha256 ?? null,
@@ -184,16 +224,19 @@ export async function uploadTask(principal: UserPrincipal, input: UploadInput): 
     }
     let result: Awaited<ReturnType<typeof commit>>
     try {
-      result = await commit(userId, { stagingId, task: task.name, expect })
+      result = await commit(helper, { stagingId, task: task.name, expect })
     } catch (error) {
       if (created) await useCollections().tasks.deleteOne({ _id: task._id, revisionSeq: 0 })
+      if (movingOut && (error as { code?: unknown }).code === 'workspaceDirty') {
+        throw apiError('invalidState', `a task named ${task.name} is being moved out of this space; retry when the move finished`)
+      }
       throw error
     }
     committed = true
     const updated = (await applyWorkspaceSummary(task._id, result.workspace, { lastSyncSha256: result.workspace.packSha256 })) ?? task
-    const revision = input.publish ? (await publishRevision(updated, { message: input.message, viaUpload: true })).revision : null
-    return { task: revision ? ((await findTaskByName(userId, updated.name)) ?? updated) : updated, revision, created }
+    const revision = input.publish ? (await publishRevision(updated, { actorId: principal.user.id, message: input.message, viaUpload: true })).revision : null
+    return { task: revision ? ((await loadTask(updated._id)) ?? updated) : updated, revision, created }
   } finally {
-    if (!committed) await discardQuietly(userId, stagingId)
+    if (!committed) await discardQuietly(helper, stagingId)
   }
 }

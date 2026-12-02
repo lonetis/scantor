@@ -6,6 +6,7 @@ import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { deleteObject, deletePrefix } from '../../utils/s3'
 import { deleteTaskFolder } from '../helpers/ops'
+import { helperTarget } from '../helpers/space'
 import { platformError } from '../pipeline/events'
 import { failRevision } from '../revisions/build'
 import { deleteTaskManifests, removeLocalTaskImages } from '../revisions/images'
@@ -15,11 +16,13 @@ import { requestCancellation } from '../test-runs/live'
 // Task deletion (docs/api.md §4.6 deleteTask, docs/data-model.md §4.12 `taskDelete`): the API hides the task at once
 // (`deletingAt`); this job (reconciler component, cursor `{phase}`) then stops the task's builds, bundles and test
 // runs, deletes its test runs, its registry manifests and local images, its snapshots, build logs and bundle archives,
-// its revisions and bundles, the workspace folder (helper `delete-files --path "" --recursive`) and finally the task
-// document. Every phase is
-// idempotent, so a job restarted after a lease expiry resumes at its phase. A scan that started while the deletion
-// was being requested keeps the revisions and images it runs on: the job defers itself before removing them until no
-// non-terminal scan uses the task. The same building blocks serve the userPurge steps 50–80 (./purge.ts).
+// its revisions and bundles, the workspace folder in the workspace of the task's space (helper
+// `delete-files --path "" --recursive`) and finally the task document. Every phase is idempotent, so a job restarted
+// after a lease expiry resumes at its phase. A scan that started while the deletion was being requested keeps the
+// revisions and images it runs on: the job defers itself before removing them until no non-terminal scan uses the
+// task. The same building blocks serve the userPurge steps 50–80 (./purge.ts). Derived documents are always selected
+// by task id, never by their creator (`userId`): revisions, test runs and bundles of a group task are created by
+// different members.
 
 export const TASK_DELETE_PHASES = ['stop', 'testRuns', 'images', 'storage', 'revisions', 'workspace', 'task'] as const
 export type TaskDeletePhase = (typeof TASK_DELETE_PHASES)[number]
@@ -35,9 +38,15 @@ export const SCAN_IN_USE_RECHECK_MS = 60_000
 /** Phases that remove what a running scan needs (its revision documents and images). */
 const SCAN_GUARDED_PHASES: ReadonlySet<TaskDeletePhase> = new Set(['images', 'revisions'])
 
-/** A non-terminal (or deleting) scan of the task, which blocks its deletion (409 taskInUse at request time). */
-export async function scanUsingTask(taskId: string): Promise<Pick<ScanDoc, '_id' | 'state'> | null> {
-  return useCollections().scans.findOne({ 'task.id': taskId, state: { $in: [...ACTIVE_SCAN_STATES, 'deleting'] } }, { projection: { _id: 1, state: 1 } })
+/**
+ * A non-terminal (or deleting) scan of the task, which blocks its deletion (409 taskInUse at request time). The scan
+ * may live in another space than the task (scans stay where they are when their task moves).
+ */
+export async function scanUsingTask(taskId: string): Promise<Pick<ScanDoc, '_id' | 'state' | 'spaceId'> | null> {
+  return useCollections().scans.findOne(
+    { 'task.id': taskId, state: { $in: [...ACTIVE_SCAN_STATES, 'deleting'] } },
+    { projection: { _id: 1, state: 1, spaceId: 1 } },
+  )
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -60,11 +69,14 @@ export interface StoppedWork {
   running: boolean
 }
 
+/** Selects the derived documents of one task or of several tasks. */
+export type TaskIdsFilter = { taskId: string } | { taskId: { $in: string[] } }
+
 /**
  * Stops the work of the matching revisions, bundles and test runs: unfinished revisions and bundles fail ("the task
  * was deleted"), active test runs are cancelled, and their jobs are cancelled.
  */
-export async function stopTaskWork(filter: { taskId: string } | { userId: string }, log: Logger): Promise<StoppedWork> {
+export async function stopTaskWork(filter: TaskIdsFilter, log: Logger): Promise<StoppedWork> {
   const { revisions, bundles, testRuns, jobs } = useCollections()
   let running = false
   const unfinished = await revisions.find({ ...filter, state: { $in: ['queued', 'building'] } }, { projection: { _id: 1 } }).toArray()
@@ -98,9 +110,9 @@ export async function stopTaskWork(filter: { taskId: string } | { userId: string
 }
 
 /** Deletes the matching test runs with their analyses and S3 objects (logs and files). */
-export async function deleteTestRuns(filter: { taskId: string } | { userId: string }, signal: AbortSignal): Promise<number> {
+export async function deleteTestRuns(filter: TaskIdsFilter, signal: AbortSignal): Promise<number> {
   const { testRuns, testRunAnalyses } = useCollections()
-  const ids = (await testRuns.find(filter, { projection: { _id: 1 } }).toArray()).map((doc) => doc._id)
+  const ids = (await testRuns.find(filter as Filter<TestRunDoc>, { projection: { _id: 1 } }).toArray()).map((doc) => doc._id)
   for (const id of ids) {
     signal.throwIfAborted()
     await deletePrefix(`test-runs/${id}/`)
@@ -147,7 +159,7 @@ async function loadTask(job: JobDoc): Promise<TaskDoc | null> {
   return useCollections().tasks.findOne({ _id: job.subject.id })
 }
 
-async function runPhase(phase: TaskDeletePhase, task: TaskDoc, ctx: JobContext): Promise<void> {
+async function runPhase(phase: TaskDeletePhase, task: TaskDoc, job: JobDoc, ctx: JobContext): Promise<void> {
   const { revisions, bundles, tasks } = useCollections()
   if (SCAN_GUARDED_PHASES.has(phase)) {
     const scan = await scanUsingTask(task._id)
@@ -173,7 +185,8 @@ async function runPhase(phase: TaskDeletePhase, task: TaskDoc, ctx: JobContext):
       await revisions.deleteMany({ taskId: task._id })
       return
     case 'workspace':
-      await deleteTaskFolder(task.userId, task.name)
+      // The task is read fresh by the handler; a task being deleted can no longer move (moveTask refuses it).
+      await deleteTaskFolder(helperTarget(task, job.userId ?? undefined), task.name)
       return
     case 'task':
       await tasks.deleteOne({ _id: task._id, deletingAt: { $ne: null } })
@@ -196,9 +209,9 @@ export const taskDeleteJobKind: JobKindDefinition = {
       const phase = TASK_DELETE_PHASES[index]!
       ctx.signal.throwIfAborted()
       await ctx.saveCursor({ phase }, { done: index, total: TASK_DELETE_PHASES.length })
-      await runPhase(phase, task, ctx)
+      await runPhase(phase, task, job, ctx)
     }
     await ctx.setProgress(TASK_DELETE_PHASES.length, TASK_DELETE_PHASES.length)
-    ctx.log.info('task deleted', { taskId: task._id, name: task.name, userId: task.userId })
+    ctx.log.info('task deleted', { taskId: task._id, name: task.name, userId: task.userId, groupId: task.groupId, by: job.userId })
   },
 }

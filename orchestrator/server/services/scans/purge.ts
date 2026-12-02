@@ -2,13 +2,16 @@ import { cancelActiveJobs } from '../../utils/jobs'
 import { useCollections } from '../../utils/mongo'
 import { deletePrefix } from '../../utils/s3'
 import type { UserPurgeContext, UserPurgeStep } from '../../utils/user-purge'
+import { deleteOrphanedUploads } from '../uploads/orphans'
 import { deleteScanAnalyses, deleteScanBrokerObjects, deleteScanExports, deleteScanWorkers, settleDelayMs } from './delete'
 import { cancelScansOfUser } from './lifecycle'
 
 // The scans steps of the userPurge job (docs/data-model.md §5; server/utils/user-purge.ts): step 10 cancels the
-// user's scans, step 40 deletes them with the scan-delete logic (broker objects first, one settle delay for all
-// scans, a final analyses sweep) and then removes the scan documents themselves: the user is gone, so no tombstone
-// is kept (the ingestor drops results of unknown scans just like those of deleted ones). Both steps are idempotent.
+// scans of the user's personal space, step 40 deletes them with the scan-delete logic (broker objects first, one
+// settle delay for all scans, a final analyses sweep, the uploads of deleted users that only these scans still
+// referenced) and then removes the scan documents themselves: the space is gone, so no tombstone is kept (the ingestor
+// drops results of unknown scans just like those of deleted ones). Scans of group spaces stay, also those the user
+// started (their `userId` keeps naming the creator). Both steps are idempotent.
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -23,10 +26,14 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 export async function purgeUserScans({ userId, config, signal, log }: UserPurgeContext): Promise<void> {
   const { scans, analyses, events } = useCollections()
-  const ids = (await scans.find({ userId }, { projection: { _id: 1 } }).toArray()).map((scan) => scan._id)
+  const personal = { spaceId: userId, groupId: null }
+  // Mark first, then read: moveScan refuses a scan that is deleting or deleted, so every scan read here stays in the
+  // personal space, and a scan moved away before the mark is neither read nor touched. From here on the ingestor drops
+  // results of these scans (docs/queue.md §6.2 check 4).
+  await scans.updateMany({ ...personal, state: { $nin: ['deleting', 'deleted'] } }, { $set: { state: 'deleting', updatedAt: new Date() } })
+  const marked = await scans.find({ ...personal, state: { $in: ['deleting', 'deleted'] } }, { projection: { _id: 1, uploadIds: 1 } }).toArray()
+  const ids = marked.map((scan) => scan._id)
   if (ids.length === 0) return
-  // From here on the ingestor drops results of these scans (docs/queue.md §6.2 check 4).
-  await scans.updateMany({ userId, state: { $ne: 'deleted' } }, { $set: { state: 'deleting', updatedAt: new Date() } })
   for (const scanId of ids) {
     signal.throwIfAborted()
     await cancelActiveJobs('scanRetryFailed', scanId)
@@ -45,7 +52,10 @@ export async function purgeUserScans({ userId, config, signal, log }: UserPurgeC
   const remaining = settleUntil - Date.now()
   if (remaining > 0) await sleep(remaining, signal)
   await analyses.deleteMany({ scanId: { $in: ids } })
-  await scans.deleteMany({ _id: { $in: ids }, userId })
+  // While the scans still name them (a restarted step repeats this): the uploads of deleted users that only these
+  // scans still referenced (services/uploads/orphans.ts).
+  await deleteOrphanedUploads(marked.flatMap((scan) => scan.uploadIds ?? []), log)
+  await scans.deleteMany({ _id: { $in: ids }, ...personal })
   log.info('deleted the scans of a purged user', { userId, scans: ids.length })
 }
 

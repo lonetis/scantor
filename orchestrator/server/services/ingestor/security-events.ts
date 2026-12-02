@@ -4,8 +4,9 @@ import type { EventDoc } from '../../types/documents'
 import { headBytes } from './build-document'
 
 // `security.ingestRejected` events (docs/queue.md §7, docs/data-model.md §4.11, security.md ING-1): written by the
-// dead-letter consumer for result messages the result consumer rejected, admin-only (`userId: null`), at most one
-// per (routing key, reason) per minute. Values come from an untrusted publisher and are size-bounded.
+// dead-letter consumer for result messages the result consumer rejected, admin-only (`userId`, `spaceId` and `groupId`
+// null), at most one per (routing key, reason) per minute. Values come from an untrusted publisher and are
+// size-bounded.
 
 export const REJECTION_EVENT_INTERVAL_MS = 60_000
 const VALUE_MAX_BYTES = 256
@@ -32,6 +33,8 @@ export class RejectionEvents {
       type: 'security.ingestRejected',
       level: 'warning',
       userId: null,
+      spaceId: null,
+      groupId: null,
       message: headBytes(`a result message was rejected (${reason}); routing key "${safeRoutingKey}"`, 1024),
       data: {
         reason,

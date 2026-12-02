@@ -1,18 +1,23 @@
 import type { RevisionDoc, ScanDoc } from '../../types/documents'
 import { apiError } from '../../utils/errors'
 import { useCollections } from '../../utils/mongo'
-import { findAuthUser } from '../../utils/users'
+import { spacePolicy } from '../../utils/spaces'
 
 // Checks shared by startScan, restartScan, resumeScan and retryFailedAnalyses (security.md PRIV-4, docs/auth.md §6.2;
-// docs/api.md §4.13): privileged revisions need the owner's `canRunPrivileged`, and the scan's revision must still
-// exist. Workers run with the owner's identity, so the owner's flag decides, also when an admin acts for them.
+// docs/api.md §4.13): privileged revisions need the `canRunPrivileged` of the scan's space (the user's flag for a
+// personal space, the group's flag for a group space), and the scan's revision must still exist. The space decides,
+// never the acting user: an admin or another group member acting on a scan uses the space's flag.
 
-export async function assertPrivilegedAllowed(privileged: boolean, ownerId: string): Promise<void> {
+export async function assertPrivilegedAllowed(privileged: boolean, space: Pick<ScanDoc, 'spaceId' | 'groupId'>): Promise<void> {
   if (!privileged) return
-  const owner = await findAuthUser(ownerId)
-  if (!owner?.canRunPrivileged) {
-    throw apiError('privilegedNotAllowed', 'this revision is privileged (Docker-in-Docker); the scan owner needs the canRunPrivileged permission, which an admin grants')
-  }
+  const policy = await spacePolicy({ spaceId: space.spaceId, groupId: space.groupId })
+  if (policy.exists && policy.canRunPrivileged) return
+  throw apiError(
+    'privilegedNotAllowed',
+    space.groupId === null
+      ? 'this revision is privileged (Docker-in-Docker); the scan owner needs the canRunPrivileged permission, which an admin grants'
+      : 'this revision is privileged (Docker-in-Docker); the group of the scan needs the canRunPrivileged permission, which an admin grants',
+  )
 }
 
 /** The scan's revision; 409 revisionUnavailable when it was deleted (or is no longer ready). */

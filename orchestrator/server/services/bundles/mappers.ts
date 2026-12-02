@@ -1,13 +1,16 @@
 import type { Bundle } from '#shared/types/bundles'
+import type { GroupRef } from '#shared/types/groups'
 import type { BundleDoc } from '../../types/documents'
 import { contentDisposition, DOWNLOAD_URL_TTL_SECONDS, presignGet } from '../../utils/s3'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
-import { bundleRef } from './info'
+import { loadGroupRefs, spaceFieldsOf } from '../groups/refs'
+import { groupNameOf, revisionRef } from '../revisions/mappers'
 
 // The Bundle representation (docs/api.md §2, components.schemas.Bundle): the document without its internal fields
-// (key, owner, task and job ids), the copy-paste commands of the recipient and, when ready, a presigned download
-// created anew for every representation (10 minutes, the public S3 endpoint, an application/gzip attachment named
-// fileName; security.md BDL-3, DL-1).
+// (key, creator, task and job ids, spaceId), with the space fields of the task's space, the revision's ref (qualified
+// for a group task), the copy-paste commands of the recipient and, when ready, a presigned download created anew for
+// every representation (10 minutes, the public S3 endpoint, an application/gzip attachment named fileName;
+// security.md BDL-3, DL-1). The image and file names inside the archive never carry the group (BDL-1).
 
 export const BUNDLE_CONTENT_TYPE = 'application/gzip'
 
@@ -25,7 +28,8 @@ export function isBundleSettled(doc: Pick<BundleDoc, 'state'>): boolean {
   return doc.state === 'ready' || doc.state === 'failed'
 }
 
-export async function toApiBundle(doc: BundleDoc): Promise<Bundle> {
+export async function toApiBundle(doc: BundleDoc, refs?: ReadonlyMap<string, GroupRef>): Promise<Bundle> {
+  const groups = refs ?? (await loadGroupRefs([doc.groupId]))
   let download: Bundle['download'] = null
   if (doc.state === 'ready') {
     const signed = await presignGet({
@@ -39,7 +43,12 @@ export async function toApiBundle(doc: BundleDoc): Promise<Bundle> {
   }
   return {
     id: doc._id,
-    revision: { id: doc.revisionId, number: doc.revisionNumber, ref: bundleRef(doc.taskName, doc.revisionNumber) },
+    ...spaceFieldsOf(doc, groups),
+    revision: {
+      id: doc.revisionId,
+      number: doc.revisionNumber,
+      ref: revisionRef({ taskName: doc.taskName, number: doc.revisionNumber }, groupNameOf(doc, groups)),
+    },
     state: doc.state,
     image: doc.image,
     platform: { os: doc.platform.os, arch: doc.platform.arch, ...(doc.platform.variant ? { variant: doc.platform.variant } : {}) },

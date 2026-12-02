@@ -325,8 +325,9 @@ class ScriptRunExecution {
     this.doc = updated
     await updateLatestRunPointer(updated)
     if (!wasQueued) return
+    // Scans still in the run's space only: the log is readable by that space.
     const scans = await useCollections()
-      .scans.find({ _id: { $in: this.doc.scanIds } }, { projection: { name: 1, state: 1 } })
+      .scans.find({ _id: { $in: this.doc.scanIds }, spaceId: this.doc.spaceId }, { projection: { name: 1, state: 1 } })
       .toArray()
     for (const scan of scans) {
       if (!['completed', 'failed', 'cancelled'].includes(scan.state)) {

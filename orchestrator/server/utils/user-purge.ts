@@ -9,23 +9,29 @@ import type { Logger } from './logger'
  *
  *   registerUserPurgeStep({ name: 'scans', order: 40, run: async ({ userId, signal }) => … })
  *
- * Order of docs/data-model.md §5 (foundation steps marked *):
- *    10 cancel the user's scans          (scans)
- *    15 cancel the user's script runs    (script runs)
- *    20 editor and editor API key        (editor)
- *    30 exports                        * (documents and S3 `exports/<userId>/`)
+ * Every step deletes the user's PERSONAL space only (`spaceId: userId, groupId: null`) and what derives from it, never a
+ * document of a group space, even one the user created (it stays with the group, its `userId` naming the deleted
+ * creator), and deletes S3 objects per document by their stored key, never by a `<prefix>/<userId>/` prefix. Ban and
+ * lockout hooks likewise stop only the personal space's work. Order of docs/data-model.md §5 (foundation steps
+ * marked *):
+ *     5 leave every group                 (groups)
+ *    10 cancel the personal scans         (scans)
+ *    15 cancel the personal script runs   (script runs)
+ *    20 editor and editor API key         (editor)
+ *    30 exports                         * (documents and their objects; their export jobs cancelled first)
  *    40 scans (scan-delete logic, analyses, files)  (scans)
- *    50 test runs                        (test runs)
- *    60 revisions and task images        (revisions)
+ *    50 test runs                         (test runs)
+ *    60 revisions and task images         (revisions)
  *    65 script runs, script images and scripts (scripts)
- *    70 tasks                            (tasks)
+ *    70 tasks                             (tasks)
  *    80 workspace and editor-home directories (helper `purge`)  (workspace)
- *    90 uploads                        * (documents and S3 `uploads/<userId>/`)
- *   100 credentials                    *
- *   105 notification settings          (notifications)
- *   110 events                         *
- *   120 jobs (other than the purge job) *
- *  1000 the better-auth user           *
+ *    90 uploads                         * (documents and their objects; one that a scan of another space still
+ *                                          references is rebound to that scan's space instead)
+ *   100 credentials                     *
+ *   105 notification settings           (notifications)
+ *   110 events                          * (scan events go with their scans in step 40)
+ *   120 jobs (other than the purge job) * (also the user's notification jobs)
+ *  1000 the better-auth user            *
  */
 
 export interface UserPurgeContext {

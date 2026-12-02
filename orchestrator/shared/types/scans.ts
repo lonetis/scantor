@@ -1,7 +1,9 @@
 import type { ConditionType, ScanState, SchedulingState, Severity, WorkerState } from '../utils/enums'
 import type { IsoDate, Platform, ScanSettings, ScantorError, ScheduleDescription, SecretPaths, StateReason } from './common'
+import type { SpaceFields } from './groups'
 
-// Scan representations (docs/api.md §2, §4.13; docs/data-model.md §4.5).
+// Scan representations (docs/api.md §2, §4.13; docs/data-model.md §4.5). A scan lives in a space (`SpaceFields`);
+// `userId` is its creator (the user who started it, or restarted the original).
 
 export interface ScanTaskRef {
   id: string
@@ -11,6 +13,7 @@ export interface ScanTaskRef {
 export interface ScanRevisionRef {
   id: string
   number: number
+  /** `<task>@<number>`, the task qualified by its group for a group task (`team-a/echo@3`) */
   ref: string
   language: string
   repository: string
@@ -86,8 +89,9 @@ export interface Breaker {
   windowMs: number
 }
 
-export interface Scan {
+export interface Scan extends SpaceFields {
   id: string
+  /** the creator */
   userId: string
   name?: string | null
   task: ScanTaskRef
@@ -115,8 +119,9 @@ export interface Scan {
   deletedAt: IsoDate | null
 }
 
-export interface ScanSummary {
+export interface ScanSummary extends SpaceFields {
   id: string
+  /** the creator */
   userId: string
   name?: string | null
   task: ScanTaskRef

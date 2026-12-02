@@ -2,23 +2,28 @@ import { randomUUID } from 'node:crypto'
 import type { ImportGitBody } from '#shared/schemas/tasks'
 import type { GitImportCandidate } from '#shared/types/tasks'
 import type { TaskDoc } from '../../types/documents'
+import { resolveTargetSpace, spaceRef } from '../../utils/authz'
 import { useConfig } from '../../utils/config'
 import { apiError, invalidState } from '../../utils/errors'
 import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import type { UserPrincipal } from '../../utils/principal'
 import { isKnownLanguage } from '../catalog/languages'
-import { assertOwnCredential, credentialForGit } from '../credentials'
+import { credentialForGit } from '../credentials'
 import { commit, discard, gitClone, gitPull, type GitHelperAccess } from '../helpers/ops'
 import { HelperError, isHelperCode, mapHelperError } from '../helpers/protocol'
+import { type HelperTarget, helperTarget } from '../helpers/space'
 import type { GitCandidate, HelperOp, WorkspaceSummary } from '../helpers/types'
 import { checkGitUrl } from './git-url'
-import { applyWorkspaceSummary, insertTask, newTaskDoc } from './store'
+import { applyWorkspaceSummary, assertLiveTargetSpace, assertTaskNotMoving, insertTask, newTaskDoc, spaceLabel } from './store'
 
 // Git import and pull (docs/tasks.md §14, docs/editor.md §9.7, docs/api.md §4.8). git runs only inside helpers on
-// scantor-egress; the orchestrator pre-checks the URL, passes the user's token for the exact host as GIT_CONFIG_*
-// variables, decides on candidates and conflicts, and commits staged folders atomically. Import and pull set
-// `lastSyncSha256`; pull never publishes.
+// scantor-egress; the orchestrator pre-checks the URL, passes the token of a git credential for the exact host as
+// GIT_CONFIG_* variables, decides on candidates and conflicts, and commits staged folders atomically. Import and pull
+// set `lastSyncSha256`; pull never publishes. A git credential is used only by tasks of its own space: an import into a
+// space may name only a credential of that space, and a pull uses the stored credential only while it is in the task's
+// current space (after a move of the task or the credential the pull fails until `credentialId` names one of the
+// task's space, or null for none), so no member ever pulls with another member's personal token.
 
 export interface ImportOutcome {
   imported: TaskDoc[]
@@ -32,21 +37,27 @@ export interface PullOutcome {
   changed: boolean
 }
 
-async function gitAccess(ownerId: string, credentialId: string | null | undefined, host: string): Promise<GitHelperAccess> {
+/** The helper environment of a git operation, with the token of `credentialId` (a credential of `spaceId`). */
+async function gitAccess(spaceId: string, credentialId: string | null | undefined, host: string): Promise<GitHelperAccess> {
   const env: Record<string, string> = {}
   const secrets: string[] = []
   const caCert = useConfig().caCert
   if (caCert) env.SCANTOR_CA_CERT = caCert
   if (credentialId) {
-    const credential = await credentialForGit(ownerId, credentialId, host)
+    const credential = await credentialForGit(spaceId, credentialId, host)
     Object.assign(env, credential.env)
     secrets.push(...credential.secrets)
   }
   return { env, secrets }
 }
 
-async function discardQuietly(userId: string, stagingId: string): Promise<void> {
-  await discard(userId, stagingId).catch((error: unknown) => useLogger('tasks').warn('discarding a staging directory failed', { stagingId, err: error }))
+/** A credential referenced by an import or a pull: it must be in the space of the task, else 404. */
+async function assertCredentialInSpace(credentialId: string, spaceId: string): Promise<void> {
+  await spaceRef(useCollections().credentials, credentialId, spaceId, 'credential')
+}
+
+async function discardQuietly(target: HelperTarget, stagingId: string): Promise<void> {
+  await discard(target, stagingId).catch((error: unknown) => useLogger('tasks').warn('discarding a staging directory failed', { stagingId, err: error }))
 }
 
 function manifestInvalid(candidate: Pick<GitCandidate, 'path' | 'errors'>): never {
@@ -86,30 +97,35 @@ export function selectCandidates(candidates: GitCandidate[], select: string[] | 
 
 /** Commits one staged candidate into a new task folder, re-cloning when a previous commit consumed the staging. */
 async function commitCandidate(
-  userId: string,
+  target: HelperTarget,
   stagingId: string,
   candidate: GitCandidate,
   reclone: () => Promise<string>,
 ): Promise<{ workspace: WorkspaceSummary; stagingId: string }> {
   try {
-    const result = await commit(userId, { stagingId, from: candidate.path, task: candidate.name, expect: 'absent' })
+    const result = await commit(target, { stagingId, from: candidate.path, task: candidate.name, expect: 'absent' })
     return { workspace: result.workspace, stagingId }
   } catch (error) {
     if (!isHelperCode(error, 'notFound')) throw error
     const fresh = await reclone()
-    const result = await commit(userId, { stagingId: fresh, from: candidate.path, task: candidate.name, expect: 'absent' })
+    const result = await commit(target, { stagingId: fresh, from: candidate.path, task: candidate.name, expect: 'absent' })
     return { workspace: result.workspace, stagingId: fresh }
   }
 }
 
-/** importGitTask (docs/tasks.md §14, docs/editor.md §9.9). */
+/**
+ * importGitTask (docs/tasks.md §14, docs/editor.md §9.9): into the target space (`group`, default: the caller's
+ * personal space); `credentialId` must be a credential of that space.
+ */
 export async function importGitTask(principal: UserPrincipal, body: ImportGitBody): Promise<ImportOutcome> {
   const userId = principal.user.id
   const config = useConfig()
+  const space = await resolveTargetSpace(principal, body.group)
+  const helper = helperTarget(space, userId)
   const checked = await checkGitUrl(body.url, { allowPrivate: config.gitAllowPrivate })
-  if (body.credentialId) await assertOwnCredential(principal, body.credentialId)
-  const access = await gitAccess(userId, body.credentialId, checked.host)
-  const clone = async (stagingId: string) => gitClone(userId, { url: checked.url, ref: body.ref, path: body.path, stagingId }, access)
+  if (body.credentialId) await assertCredentialInSpace(body.credentialId, space.spaceId)
+  const access = await gitAccess(space.spaceId, body.credentialId, checked.host)
+  const clone = async (stagingId: string) => gitClone(helper, { url: checked.url, ref: body.ref, path: body.path, stagingId }, access)
 
   let stagingId: string = randomUUID()
   const stagings = new Set([stagingId])
@@ -117,7 +133,9 @@ export async function importGitTask(principal: UserPrincipal, body: ImportGitBod
     const cloned = await clone(stagingId)
     const { tasks } = useCollections()
     const names = cloned.candidates.map((candidate) => candidate.name).filter(Boolean)
-    const existing = new Set((await tasks.find({ userId, name: { $in: names } }, { projection: { name: 1 } }).toArray()).map((task) => task.name))
+    const existing = new Set(
+      (await tasks.find({ spaceId: space.spaceId, name: { $in: names } }, { projection: { name: 1 } }).toArray()).map((task) => task.name),
+    )
     const candidates: GitImportCandidate[] = cloned.candidates.map((candidate) => ({
       path: candidate.path,
       name: candidate.name,
@@ -127,7 +145,7 @@ export async function importGitTask(principal: UserPrincipal, body: ImportGitBod
     const selected = selectCandidates(cloned.candidates, body.select)
     if (!selected) return { imported: [], candidates }
     const taken = selected.find((candidate) => existing.has(candidate.name))
-    if (taken) throw apiError('alreadyExists', `a task named ${taken.name} already exists`)
+    if (taken) throw apiError('alreadyExists', `a task named ${taken.name} already exists ${spaceLabel(space.group?.name)}`)
     const duplicateName = selected.find((candidate, index) => selected.findIndex((other) => other.name === candidate.name) !== index)
     if (duplicateName) throw apiError('badRequest', `two selected folders are both named ${duplicateName.name}`)
 
@@ -138,6 +156,8 @@ export async function importGitTask(principal: UserPrincipal, body: ImportGitBod
       const doc = await insertTask(
         newTaskDoc({
           userId,
+          spaceId: space.spaceId,
+          groupId: space.groupId,
           name: candidate.name,
           language: candidate.language,
           source: {
@@ -153,10 +173,12 @@ export async function importGitTask(principal: UserPrincipal, body: ImportGitBod
             },
           },
         }),
+        space.group?.name,
       )
       let committed: { workspace: WorkspaceSummary; stagingId: string }
       try {
-        committed = await commitCandidate(userId, stagingId, candidate, async () => {
+        await assertLiveTargetSpace(doc)
+        committed = await commitCandidate(helper, stagingId, candidate, async () => {
           const fresh = randomUUID()
           stagings.add(fresh)
           const again = await clone(fresh)
@@ -176,30 +198,62 @@ export async function importGitTask(principal: UserPrincipal, body: ImportGitBod
     }
     return { imported, candidates: candidates.map((candidate) => (imported.some((task) => task.name === candidate.name) ? { ...candidate, exists: true } : candidate)) }
   } finally {
-    for (const id of stagings) await discardQuietly(userId, id)
+    for (const id of stagings) await discardQuietly(helper, id)
   }
 }
 
-/** pullGitTask (docs/tasks.md §14, docs/editor.md §9.7): fast-forward only unless `force`. */
-export async function pullGitTask(task: TaskDoc, options: { force: boolean }): Promise<PullOutcome> {
+/**
+ * The credential a pull uses: `requested` (from the body; null = none) replaces the stored one and must be in the
+ * task's space (404 otherwise). The stored one is used only while it is in the task's current space: a credential that
+ * was deleted meanwhile is skipped (the pull runs without one, as before), one that still exists in another space (the
+ * task or the credential moved) is 409 invalidState, so the pull never silently runs without the token it was set up
+ * with, and never with another space's token.
+ */
+async function pullCredential(task: TaskDoc, requested: string | null | undefined): Promise<string | null> {
+  if (requested === null) return null
+  if (requested !== undefined) {
+    await assertCredentialInSpace(requested, task.spaceId)
+    return requested
+  }
+  const stored = task.source.git?.credentialId ?? null
+  if (!stored) return null
+  const { credentials } = useCollections()
+  if ((await credentials.countDocuments({ _id: stored, spaceId: task.spaceId }, { limit: 1 })) > 0) return stored
+  if ((await credentials.countDocuments({ _id: stored }, { limit: 1 })) === 0) return null
+  throw apiError(
+    'invalidState',
+    `the git credential of task ${task.name} is not in the task's space; pull with credentialId set to a credential of the task's space (or null for none)`,
+    { reason: 'credentialNotInSpace' },
+  )
+}
+
+/**
+ * pullGitTask (docs/tasks.md §14, docs/editor.md §9.7): fast-forward only unless `force`. `credentialId` (a credential
+ * of the task's space, or null) replaces the stored credential; it is stored once the pull succeeded. 409 invalidState
+ * while the task is being moved.
+ */
+export async function pullGitTask(task: TaskDoc, actorId: string, options: { force: boolean; credentialId?: string | null }): Promise<PullOutcome> {
   const git = task.source.git
   if (task.source.kind !== 'git' || !git) throw invalidState('task', task.source.kind, ['git'], 'git pull')
+  assertTaskNotMoving(task)
   const config = useConfig()
   const checked = await checkGitUrl(git.url, { allowPrivate: config.gitAllowPrivate })
-  const credentialId = git.credentialId ?? null
-  const credentialExists = credentialId ? (await useCollections().credentials.countDocuments({ _id: credentialId, userId: task.userId })) > 0 : false
-  const access = await gitAccess(task.userId, credentialExists ? credentialId : null, checked.host)
+  const credentialId = await pullCredential(task, options.credentialId)
+  const access = await gitAccess(task.spaceId, credentialId, checked.host)
+  // Stored with the pull's outcome when the request replaced the credential.
+  const credentialSet: Record<string, unknown> = options.credentialId === undefined ? {} : { 'source.git.credentialId': options.credentialId }
+  const helper = helperTarget(task, actorId)
   const stagingId = randomUUID()
   let committed = false
   try {
-    const pulled = await gitPull(task.userId, { task: task.name, url: checked.url, ref: git.ref, path: git.path, baseCommit: git.commit, stagingId }, access)
+    const pulled = await gitPull(helper, { task: task.name, url: checked.url, ref: git.ref, path: git.path, baseCommit: git.commit, stagingId }, access)
     if (!options.force && !pulled.fastForward) throw apiError('gitDiverged', 'remote history is not a fast-forward of the last import or pull')
     if (!options.force && pulled.current?.packSha256 !== git.packSha256) throw apiError('gitDiverged', 'local changes since the last import/pull')
     const now = new Date()
     if (!pulled.changed) {
       const updated = await useCollections().tasks.findOneAndUpdate(
         { _id: task._id },
-        { $set: { 'source.git.commit': pulled.commit, 'source.git.pulledAt': now, updatedAt: now } },
+        { $set: { 'source.git.commit': pulled.commit, 'source.git.pulledAt': now, updatedAt: now, ...credentialSet } },
         { returnDocument: 'after' },
       )
       return { task: updated ?? task, previousCommit: git.commit, commit: pulled.commit, changed: false }
@@ -211,11 +265,11 @@ export async function pullGitTask(task: TaskDoc, options: { force: boolean }): P
       })
     }
     const expect = options.force ? 'any' : (pulled.current?.packSha256 ?? 'absent')
-    const result = await commit(task.userId, { stagingId, from: pulled.candidate.path, task: task.name, expect })
+    const result = await commit(helper, { stagingId, from: pulled.candidate.path, task: task.name, expect })
     committed = true
     const updated = await applyWorkspaceSummary(task._id, result.workspace, {
       lastSyncSha256: result.workspace.packSha256,
-      extra: { 'source.git.commit': pulled.commit, 'source.git.packSha256': result.workspace.packSha256, 'source.git.pulledAt': now },
+      extra: { 'source.git.commit': pulled.commit, 'source.git.packSha256': result.workspace.packSha256, 'source.git.pulledAt': now, ...credentialSet },
     })
     return { task: updated ?? task, previousCommit: git.commit, commit: pulled.commit, changed: true }
   } catch (error) {
@@ -224,7 +278,7 @@ export async function pullGitTask(task: TaskDoc, options: { force: boolean }): P
     }
     throw error
   } finally {
-    if (!committed) await discardQuietly(task.userId, stagingId)
+    if (!committed) await discardQuietly(helper, stagingId)
   }
 }
 

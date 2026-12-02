@@ -5,7 +5,7 @@ import { getScanInflight } from '../inflight'
 import { recordAnalysesCompleted } from '../metrics/catalogue'
 import { recountScan, terminalOf, tryCompleteScan } from '../scans/completion'
 import { setCondition } from '../scans/conditions'
-import { writeEvent } from '../scans/events'
+import { subjectOf, writeEvent } from '../scans/events'
 import type { QueueCounts } from './topology'
 
 /*
@@ -179,7 +179,7 @@ export class StallDetector {
     await writeEvent({
       type: 'scan.lostAnalyses',
       level: 'warning',
-      userId: scan.userId,
+      ...subjectOf(scan),
       scanId: scan._id,
       message: `${lost} analyses had no message in the queue and no worker processing them; recorded as lost`,
       data: { count: lost },

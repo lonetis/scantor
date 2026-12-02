@@ -5,13 +5,14 @@ import { FatalJobError, type JobContext, type JobKindDefinition } from '../../ut
 import { useCollections } from '../../utils/mongo'
 import { uploadStream } from '../../utils/s3'
 import { queryAnalysesCollection } from '../query/execute'
+import { followScanSpace } from '../scans/follow'
 import { createRowFormatter, EXPORT_CONTENT_TYPES, exportDocuments, exportLines, type ExportCounters } from './rows'
 import { validateExportSelection } from './service'
 
 /*
  * The `export` job kind (reconciler component; docs/data-model.md §4.12, §6.9; security.md Q-8). It streams the
- * selected analyses from the `scantor_query` client into `exports/<userId>/<exportId>.<format>` (multipart upload)
- * and marks the export `ready` with its row and byte counts. The cursor `{afterSeq, part}` records progress through
+ * selected analyses from the `scantor_query` client into the export's stored `key` (`exports/<scanId>/<exportId>.<format>`;
+ * multipart upload) and marks the export `ready` with its row and byte counts. The cursor `{afterSeq, part}` records progress through
  * the scan's seq space; a job restarted after a lease expiry writes the object again from the start (the upload
  * overwrites it), because a partially uploaded object cannot be resumed.
  */
@@ -64,6 +65,9 @@ async function runExport(job: JobDoc, ctx: JobContext): Promise<void> {
     throw asJobError(error)
   }
 
+  // Never offer the download in a space the scan left (an export inserted from a scan read before a move whose
+  // createExport did not follow it, e.g. after a crash): the export and its job take the scan's current space first.
+  await followScanSpace(doc.scanId, doc, { exportIds: [exportId], jobIds: [job._id] })
   const finished = new Date()
   await exports.updateOne(
     { _id: exportId, state: 'running' },

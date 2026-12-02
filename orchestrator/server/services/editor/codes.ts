@@ -12,7 +12,10 @@ export const EDITOR_CODE_PATTERN = /^sec_[A-Za-z0-9_-]{43}$/
 
 export interface EditorCodeEntry {
   userId: string
-  /** the workspace-relative folder to open (`<task>` or `.scripts/<script>`), or null for the workspace root */
+  /**
+   * the absolute folder to open (`/home/coder/workspace/<task>`, `/home/coder/groups/<group>/.scripts/<script>`, …;
+   * services/editor/open.ts), or null for the workspace root
+   */
   open: string | null
   expiresAt: number
 }

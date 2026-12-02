@@ -2,11 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JobDoc, ScanDoc, ScriptDoc, ScriptRunDoc } from '../../../server/types/documents'
 import { FakeCollection } from '../../helpers/fake-collection'
 
-// Starting and restarting script runs (docs/scripts.md §5 of the design): the scans must be the script owner's live
-// scans (never the admin's power), settings caps and the config size are checked first, the folder snapshot is
-// promoted only when every check passed, the config is validated against the schema described for exactly this pack,
-// MCP must confirm a run over every analysis, the run is inserted with its job and the script's latestRun, secrets are
-// sealed for the new run, and a restart carries the original's inputs with overrides.
+// Starting and restarting script runs (docs/scripts.md §5 of the design): the run lives in the script's space and
+// belongs to the user who starts it; the scans must be live scans of the script's space (never by admin power, never of
+// the starter's other spaces), settings caps and the config size are checked first, the folder snapshot (from the
+// workspace of the script's space) is promoted only when every check passed, the config is validated against the schema
+// described for exactly this pack, MCP must confirm a run over every analysis, the run is inserted with its job (the
+// starter's, in the script's space) and the script's latestRun, secrets are sealed for the new run, a restart carries the
+// original's inputs with overrides but its secrets only for the original's starter, and a script being moved or
+// deleted refuses or cancels the run.
 
 const store = {
   scripts: new FakeCollection<ScriptDoc>('scripts'),
@@ -31,8 +34,8 @@ vi.mock('../../../server/utils/s3', () => ({
 }))
 vi.mock('../../../server/utils/config', () => ({ useConfig: () => ({ scriptRunRetentionDays: 30, maxConcurrentWaits: 2 }) }))
 vi.mock('../../../server/services/pipeline/snapshot', () => ({
-  snapshotToTmp: async (userId: string, folder: unknown) => {
-    snapshots.taken.push({ userId, folder })
+  snapshotToTmp: async (target: unknown, folder: unknown) => {
+    snapshots.taken.push({ target, folder })
     return { tmpKey: 'tmp/snapshots/x.tar.gz', packSha256: snapshots.packSha256, packBytes: 123, fileCount: 4, bytes: 400 }
   },
   discardTmpSnapshot: async (snapshot: { tmpKey: string }) => snapshots.discarded.push(snapshot.tmpKey),
@@ -47,12 +50,17 @@ type UserPrincipal = import('../../../server/utils/principal').UserPrincipal
 
 const OWNER = '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
 const ADMIN = '6c9b1d2e-7f3a-4b5c-8d9e-0f1a2b3c4d5e'
+const MEMBER = '1c7a7a1f-4d1f-4b7f-8a1f-6e2a9c1b8d22'
+const GROUP = '7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a'
 const SCRIPT_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const SCAN = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
 const OTHER_SCAN = 'b1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
-const owner = { kind: 'user', via: 'session', user: { id: OWNER }, isAdmin: false } as unknown as UserPrincipal
-const admin = { kind: 'user', via: 'session', user: { id: ADMIN }, isAdmin: true } as unknown as UserPrincipal
-const agent = { kind: 'user', via: 'mcp', user: { id: OWNER }, isAdmin: false } as unknown as UserPrincipal
+const GROUP_SCAN = 'c2b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
+const MEMBER_SCAN = 'd2b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
+const owner = { kind: 'user', via: 'session', user: { id: OWNER }, isAdmin: false, groupIds: [GROUP] } as unknown as UserPrincipal
+const admin = { kind: 'user', via: 'session', user: { id: ADMIN }, isAdmin: true, groupIds: [] } as unknown as UserPrincipal
+const member = { kind: 'user', via: 'session', user: { id: MEMBER }, isAdmin: false, groupIds: [GROUP] } as unknown as UserPrincipal
+const agent = { kind: 'user', via: 'mcp', user: { id: OWNER }, isAdmin: false, groupIds: [GROUP] } as unknown as UserPrincipal
 const config = { maxScanConfigBytes: 1024, scriptRunTimeoutMs: 3_600_000, scriptRunMaxCpus: 4, scriptRunMaxMemoryBytes: 4 * 1024 ** 3 }
 
 function script(): ScriptDoc {
@@ -63,6 +71,8 @@ function scan(id: string, userId: string, extra: Partial<ScanDoc> = {}) {
   return {
     _id: id,
     userId,
+    spaceId: userId,
+    groupId: null,
     name: `scan-${id.slice(0, 4)}`,
     state: 'completed',
     completedAt: null,
@@ -82,6 +92,8 @@ beforeEach(() => {
   store.scripts.docs.push({
     _id: SCRIPT_ID,
     userId: OWNER,
+    spaceId: OWNER,
+    groupId: null,
     name: 'csp',
     language: 'python',
     description: null,
@@ -90,11 +102,17 @@ beforeEach(() => {
     describe: null,
     latestRun: null,
     deletingAt: null,
+    moving: null,
     createdAt: now,
     updatedAt: now,
   })
-  store.scans.docs.push(scan(SCAN, OWNER), scan(OTHER_SCAN, ADMIN))
+  store.scans.docs.push(scan(SCAN, OWNER), scan(OTHER_SCAN, ADMIN), scan(GROUP_SCAN, OWNER, { spaceId: GROUP, groupId: GROUP }), scan(MEMBER_SCAN, MEMBER))
 })
+
+/** Turns the script into a script of the group (created by OWNER). */
+function intoGroup(): void {
+  Object.assign(store.scripts.docs[0]!, { spaceId: GROUP, groupId: GROUP })
+}
 
 describe('startScriptRun', () => {
   it('queues a run of the snapshot with its job, sealed secrets and the script pointer', async () => {
@@ -106,6 +124,8 @@ describe('startScriptRun', () => {
     )
     expect(run).toMatchObject({
       userId: OWNER,
+      spaceId: OWNER,
+      groupId: null,
       scriptId: SCRIPT_ID,
       scriptName: 'csp',
       scanIds: [SCAN],
@@ -114,14 +134,21 @@ describe('startScriptRun', () => {
       source: { key: sourceKey(run._id), packSha256: 'a'.repeat(64), packBytes: 123, fileCount: 4 },
       restartedFrom: null,
     })
-    expect(snapshots.taken).toEqual([{ userId: OWNER, folder: { script: 'csp' } }])
+    expect(snapshots.taken).toEqual([{ target: { space: { kind: 'user', id: OWNER }, actorId: OWNER }, folder: { script: 'csp' } }])
     expect(s3.copies).toEqual([['tmp/snapshots/x.tar.gz', `script-runs/${run._id}/source.tar.gz`]])
     expect(snapshots.discarded).toEqual(['tmp/snapshots/x.tar.gz'])
     expect(run.secrets?.names).toEqual(['API_TOKEN'])
     expect(JSON.stringify(store.scriptRuns.docs)).not.toContain('tok-123')
     expect(unsealScriptRunSecrets(run)).toEqual({ API_TOKEN: 'tok-123' })
     const [job] = store.jobs.docs as JobDoc[]
-    expect(job).toMatchObject({ kind: 'scriptRun', userId: OWNER, subject: { kind: 'scriptRun', id: run._id }, params: { scriptRunId: run._id } })
+    expect(job).toMatchObject({
+      kind: 'scriptRun',
+      userId: OWNER,
+      spaceId: OWNER,
+      groupId: null,
+      subject: { kind: 'scriptRun', id: run._id },
+      params: { scriptRunId: run._id },
+    })
     expect((store.scriptRuns.docs[0] as ScriptRunDoc).jobId).toBe(job!._id)
     expect(script().latestRun).toMatchObject({ id: run._id, state: 'queued' })
   })
@@ -164,6 +191,72 @@ describe('startScriptRun', () => {
     }
     expect(store.scriptRuns.docs.map((run) => run._id)).toEqual([earlier._id])
     expect(script().latestRun).toMatchObject({ id: earlier._id, state: 'queued' })
+  })
+
+  it('runs a group script as the member who starts it, in the group space, on scans of the group created by others', async () => {
+    intoGroup()
+    const run = await startScriptRun(member, script(), { scans: [GROUP_SCAN], config: {} }, config)
+    expect(run).toMatchObject({ userId: MEMBER, spaceId: GROUP, groupId: GROUP, scanIds: [GROUP_SCAN] })
+    expect(snapshots.taken).toEqual([{ target: { space: { kind: 'group', id: GROUP }, actorId: MEMBER }, folder: { script: 'csp' } }])
+    expect(store.jobs.docs[0]).toMatchObject({ kind: 'scriptRun', userId: MEMBER, spaceId: GROUP, groupId: GROUP })
+  })
+
+  it('never binds a scan of another space: not the starter’s personal scans to a group script, not group scans to a personal one', async () => {
+    intoGroup()
+    await expect(startScriptRun(member, script(), { scans: [MEMBER_SCAN], config: {} }, config)).rejects.toMatchObject({ code: 'notFound' })
+    await expect(startScriptRun(owner, script(), { scans: [SCAN], config: {} }, config)).rejects.toMatchObject({ code: 'notFound' })
+    Object.assign(store.scripts.docs[0]!, { spaceId: OWNER, groupId: null })
+    await expect(startScriptRun(owner, script(), { scans: [GROUP_SCAN], config: {} }, config)).rejects.toMatchObject({ code: 'notFound' })
+    expect(store.scriptRuns.docs).toHaveLength(0)
+  })
+
+  it('makes an admin who starts another user’s personal script the run’s creator, in that personal space', async () => {
+    const run = await startScriptRun(admin, script(), { scans: [SCAN], config: {}, settings: { limit: 1 } }, config)
+    expect(run).toMatchObject({ userId: ADMIN, spaceId: OWNER, groupId: null })
+  })
+
+  it('refuses a script that is being moved with 409 before the snapshot', async () => {
+    store.scripts.docs[0]!.moving = { from: { spaceId: OWNER, groupId: null }, to: { spaceId: GROUP, groupId: GROUP }, at: new Date() }
+    await expect(startScriptRun(owner, script(), { scans: [SCAN], config: {} }, config)).rejects.toMatchObject({ code: 'invalidState', statusCode: 409 })
+    expect(snapshots.taken).toHaveLength(0)
+  })
+
+  it('cancels a run whose script began to be moved while it was created', async () => {
+    const realFindOne = store.scripts.findOne.bind(store.scripts)
+    store.scripts.findOne = async (...args: Parameters<typeof realFindOne>) => {
+      Object.assign(store.scripts.docs[0]!, {
+        spaceId: GROUP,
+        groupId: GROUP,
+        moving: { from: { spaceId: OWNER, groupId: null }, to: { spaceId: GROUP, groupId: GROUP }, at: new Date() },
+      })
+      return realFindOne(...args)
+    }
+    try {
+      await expect(startScriptRun(owner, script(), { scans: [SCAN], config: {} }, config)).rejects.toMatchObject({ code: 'invalidState' })
+    } finally {
+      store.scripts.findOne = realFindOne
+    }
+    expect(store.scriptRuns.docs[0]).toMatchObject({ state: 'cancelled', error: { type: 'platform', message: 'the script was moved' } })
+  })
+
+  it('cancels a run whose scan left the script’s space or began to be deleted while it was created', async () => {
+    const realInsert = store.scriptRuns.insertOne.bind(store.scriptRuns)
+    for (const change of [{ spaceId: GROUP, groupId: GROUP }, { state: 'deleting' }] as Partial<ScanDoc>[]) {
+      store.scriptRuns.docs.length = 0
+      const scanDoc = store.scans.docs.find((doc) => doc._id === SCAN)!
+      Object.assign(scanDoc, { spaceId: OWNER, groupId: null, state: 'completed' })
+      // the scan check passed before; a move (or a delete) of the scan completed before the run is inserted
+      store.scriptRuns.insertOne = async (...args: Parameters<typeof realInsert>) => {
+        Object.assign(scanDoc, change)
+        return realInsert(...args)
+      }
+      try {
+        await expect(startScriptRun(owner, script(), { scans: [SCAN], config: {} }, config)).rejects.toMatchObject({ code: 'notFound', statusCode: 404 })
+      } finally {
+        store.scriptRuns.insertOne = realInsert
+      }
+      expect(store.scriptRuns.docs[0]).toMatchObject({ state: 'cancelled', error: { type: 'platform', message: 'a scan of the run was moved or deleted' } })
+    }
   })
 
   it('refuses another user’s scan with 404, also for an admin caller', async () => {
@@ -296,9 +389,61 @@ describe('restartScriptRun', () => {
     expect(store.scriptRuns.docs[0]).toMatchObject({ state: 'cancelled', error: { type: 'platform', message: 'the script was deleted' } })
   })
 
-  it('refuses a restart of a script being deleted', async () => {
+  it('refuses a restart of a script being deleted or moved', async () => {
     const original = await startScriptRun(owner, script(), { scans: [SCAN], config: {} }, config)
+    store.scripts.docs[0]!.moving = { from: { spaceId: OWNER, groupId: null }, to: { spaceId: GROUP, groupId: GROUP }, at: new Date() }
+    await expect(restartScriptRun(owner, original, { resume: false }, config)).rejects.toMatchObject({ code: 'invalidState' })
     store.scripts.docs[0]!.deletingAt = new Date()
+    await expect(restartScriptRun(owner, original, { resume: false }, config)).rejects.toMatchObject({ code: 'notFound' })
+  })
+
+  it('reuses the original’s secrets only for its starter; another member must pass them again', async () => {
+    intoGroup()
+    const original = await startScriptRun(owner, script(), { scans: [GROUP_SCAN], config: {}, secrets: { API_TOKEN: 'tok-owner', OTHER: 'x' } }, config)
+    await store.scriptRuns.updateOne({ _id: original._id }, { $set: { state: 'completed' } })
+    const done = store.scriptRuns.docs.find((doc) => doc._id === original._id) as ScriptRunDoc
+
+    // the starter: re-sealed
+    expect(unsealScriptRunSecrets(await restartScriptRun(owner, done, { resume: false }, config))).toEqual({ API_TOKEN: 'tok-owner', OTHER: 'x' })
+
+    // another member without (all) secrets: 400 naming the missing ones, nothing created
+    const before = store.scriptRuns.docs.length
+    await expect(restartScriptRun(member, done, { resume: false }, config)).rejects.toMatchObject({
+      code: 'validationFailed',
+      statusCode: 400,
+      details: { issues: [{ path: 'secrets.API_TOKEN' }, { path: 'secrets.OTHER' }] },
+    })
+    await expect(restartScriptRun(member, done, { resume: false, secrets: { API_TOKEN: 'tok-member' } }, config)).rejects.toMatchObject({
+      code: 'validationFailed',
+      details: { issues: [{ path: 'secrets.OTHER' }] },
+    })
+    expect(store.scriptRuns.docs).toHaveLength(before)
+    expect(snapshots.taken).toHaveLength(2)
+
+    // with every name: the member's values, and the member is the new run's creator
+    const restarted = await restartScriptRun(member, done, { resume: false, secrets: { API_TOKEN: 'tok-member', OTHER: 'y' } }, config)
+    expect(restarted).toMatchObject({ userId: MEMBER, spaceId: GROUP, groupId: GROUP })
+    expect(unsealScriptRunSecrets(restarted)).toEqual({ API_TOKEN: 'tok-member', OTHER: 'y' })
+
+    // the starter's own secrets replace the original's
+    expect(unsealScriptRunSecrets(await restartScriptRun(owner, done, { resume: false, secrets: { NEW: 'n' } }, config))).toEqual({ NEW: 'n' })
+  })
+
+  it('lets another member restart a run without secrets', async () => {
+    intoGroup()
+    const original = await startScriptRun(owner, script(), { scans: [GROUP_SCAN], config: {} }, config)
+    await store.scriptRuns.updateOne({ _id: original._id }, { $set: { state: 'failed' } })
+    const failed = store.scriptRuns.docs.find((doc) => doc._id === original._id) as ScriptRunDoc
+    await expect(restartScriptRun(member, failed, { resume: true }, config)).resolves.toMatchObject({
+      userId: MEMBER,
+      restartedFrom: { id: original._id, resume: true },
+    })
+  })
+
+  it('refuses a restart whose scans left the script’s space', async () => {
+    intoGroup()
+    const original = await startScriptRun(owner, script(), { scans: [GROUP_SCAN], config: {} }, config)
+    await store.scans.updateOne({ _id: GROUP_SCAN }, { $set: { spaceId: OWNER, groupId: null } })
     await expect(restartScriptRun(owner, original, { resume: false }, config)).rejects.toMatchObject({ code: 'notFound' })
   })
 })

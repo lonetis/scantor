@@ -8,8 +8,20 @@ defineRouteMeta({
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
-      { name: 'task', in: 'path', required: true, description: 'Task id or one of your task names.', schema: { type: 'string', maxLength: 64 } },
-      { name: 'path', in: 'query', required: false, description: 'Folder relative to the task root ("" = root).', schema: { type: 'string', maxLength: 1024, default: '' } },
+      {
+        name: 'task',
+        in: 'path',
+        required: true,
+        description: 'Task id, one of your task names, or <group>/<name> for a task of one of your groups (send the / as %2F).',
+        schema: { type: 'string', maxLength: 129 },
+      },
+      {
+        name: 'path',
+        in: 'query',
+        required: false,
+        description: 'Folder relative to the task root ("" = root).',
+        schema: { type: 'string', maxLength: 1024, default: '' },
+      },
       { name: 'recursive', in: 'query', required: false, schema: { type: 'boolean', default: true } },
       { name: 'revision', in: 'query', required: false, description: 'Read a revision (number, latest or id) instead of the workspace.', schema: { type: 'string', maxLength: 36 } },
     ],
@@ -58,5 +70,5 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { task } = validateParams(event, taskParams)
   const query = validateQuery(event, listTaskFilesQuery)
-  return listTaskFiles(await resolveTask(principal, task), query)
+  return listTaskFiles(await resolveTask(principal, task), principal.user.id, query)
 })

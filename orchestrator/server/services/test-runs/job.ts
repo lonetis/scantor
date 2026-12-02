@@ -2,34 +2,37 @@ import { Readable, Writable } from 'node:stream'
 import type Docker from 'dockerode'
 import { extract as tarExtract } from 'tar-stream'
 import type { TestRunState } from '#shared/utils/enums'
-import type { BuildErrorDoc, DescriptionDoc, FileRefDoc, JobDoc, TaskDoc, TestRunDoc } from '../../types/documents'
+import type { BuildErrorDoc, DescriptionDoc, FileRefDoc, JobDoc, TaskDoc, TestRunDoc, UploadDoc } from '../../types/documents'
 import { useDocker } from '../../utils/docker'
 import { ApiError } from '../../utils/errors'
 import { FatalJobError, type JobContext, type JobKindDefinition } from '../../utils/jobs'
 import { useCollections } from '../../utils/mongo'
 import { getObjectStream, putObject, safeName, uploadStream } from '../../utils/s3'
 import { maskSecrets } from '../../utils/secrets'
-import { findAuthUser } from '../../utils/users'
+import { spacePolicy } from '../../utils/spaces'
 import { validateConfigs } from '../configs/validate'
 import { referencedUploadIds } from '../catalog/estimate'
 import { reserveStorage } from '../runtime/uploads'
 import { pipelineEnv, runtimeBinary } from '../pipeline/binary'
 import { LineSplitter, platformError, type PipelineEvent } from '../pipeline/events'
-import { discardTmpSnapshot, snapshotToTmp, type StoredSnapshot } from '../pipeline/snapshot'
+import { discardTmpSnapshot, type StoredSnapshot } from '../pipeline/snapshot'
 import { useBuildSlots } from '../pipeline/slots'
 import { MAX_EVENT_LINE_BYTES, runTaskBuild, type TaskBuildOutcome } from '../pipeline/task-build'
+import { snapshotTaskToTmp } from '../tasks/follow'
 import { injectionArchive, type InjectionUpload, localSpec, OUT_DIR, removeContainer, runTestRunContainer, testRunContainerSpec } from './container'
 import { REQUEST_SECRET_KEY, openRequest, validatedSecretsUpdate } from './create'
 import { acceptedFiles, analysisFromResult, configIssueMessage, type LocalEvent, parseLocalEvent, resultSeqAccepted } from './events'
 import { cancellationFor, openTestRunChannel, publishTestRunEvent, releaseCancellation } from './live'
-import { isTestRunSettled, toApiTestRun, toApiTestRunAnalysis } from './mappers'
+import { apiTestRun, isTestRunSettled, toApiTestRunAnalysis } from './mappers'
 
-// The `testRun` job (docs/tasks.md §11, docs/architecture.md §11.1 step 5): snapshots the live workspace, builds the
-// content-addressed draft image `tasks/<taskId>:draft-<packSha256>` (`--skip-check --reuse-existing`, never pushed),
-// validates the inputs against the described schemas, runs the runtime in local mode in one `scantor-t-<id>` container
-// on scantor-egress, and maps its events to `testRunAnalyses`, the S3 logs, the files and the SSE stream. The whole
-// run is bounded by SCANTOR_TEST_RUN_TIMEOUT. Failures end the test run `failed` with BuildErrors; the job itself only
-// fails for platform problems outside the run.
+// The `testRun` job (docs/tasks.md §11, docs/architecture.md §11.1 step 5): snapshots the live workspace of the task's
+// space, builds the content-addressed draft image `tasks/<taskId>:draft-<packSha256>` (`--skip-check
+// --reuse-existing`, never pushed; privileged manifests pass the static check when the task's space may run privileged,
+// but the test-run container itself is never privileged), validates the inputs against the described schemas, resolves
+// the referenced uploads in the task's space (recorded as `uploadIds`), runs the runtime in local mode in one
+// `scantor-t-<id>` container on scantor-egress, and maps its events to `testRunAnalyses`, the S3 logs, the files (they
+// count against the space's storage quota) and the SSE stream. The whole run is bounded by SCANTOR_TEST_RUN_TIMEOUT.
+// Failures end the test run `failed` with BuildErrors; the job itself only fails for platform problems outside the run.
 
 const TEST_RUN_WAIT_MS = 10_000
 const KILL_GRACE_MS = 30_000
@@ -43,6 +46,19 @@ const NON_TERMINAL: TestRunState[] = ['queued', 'building', 'running']
 
 export function draftImageRef(taskId: string, packSha256: string): string {
   return `tasks/${taskId}:draft-${packSha256}`
+}
+
+/**
+ * The uploads of a test run (docs/tasks.md §11.3): the referenced ids that are uploads of the task's space `spaceId`
+ * (never the starter's or the creator's other uploads, by id only), and the ids that are not, in request order.
+ */
+export async function findTestRunUploads(spaceId: string, ids: readonly string[]): Promise<{ found: UploadDoc[]; missing: string[] }> {
+  if (ids.length === 0) return { found: [], missing: [] }
+  const docs = await useCollections()
+    .uploads.find({ _id: { $in: [...ids] }, spaceId })
+    .toArray()
+  const byId = new Map(docs.map((doc) => [doc._id, doc]))
+  return { found: ids.flatMap((id) => byId.get(id) ?? []), missing: ids.filter((id) => !byId.has(id)) }
 }
 
 class TestRunFailure extends Error {
@@ -196,12 +212,12 @@ class TestRunExecution {
     await this.setState('building', { startedAt: this.doc.startedAt ?? new Date(), errors: [], summary: this.summary })
     if (this.remainingMs() <= 0) throw new TestRunFailure([platformError(`the test run exceeded ${Math.round(this.ctx.config.testRunTimeoutMs / 1000)} s`)])
 
-    const task = await tasks.findOne({ _id: this.doc.taskId })
-    if (!task || task.deletingAt) throw new TestRunFailure([platformError('the task was deleted')], 'cancelled')
-    const owner = await findAuthUser(this.doc.userId)
-    if (!owner) throw new TestRunFailure([platformError('the owner of the task no longer exists')])
+    const loaded = await tasks.findOne({ _id: this.doc.taskId })
+    if (!loaded || loaded.deletingAt) throw new TestRunFailure([platformError('the task was deleted')], 'cancelled')
+    const policy = await spacePolicy(loaded)
+    if (!policy.exists) throw new TestRunFailure([platformError("the task's space no longer exists")])
 
-    const outcome = await this.build(task, owner.canRunPrivileged)
+    const { outcome, task } = await this.build(loaded, policy.canRunPrivileged)
     const result = outcome.result
     if (outcome.timedOut) throw new TestRunFailure([platformError(`the test run exceeded ${Math.round(this.ctx.config.testRunTimeoutMs / 1000)} s`)])
     if (outcome.exitCode !== 0 || !result?.ok || !result.description || !result.image) {
@@ -244,7 +260,7 @@ class TestRunExecution {
     const secretsUpdate = validatedSecretsUpdate(validated.secrets)
     await this.update({ input: maskedInput, ...secretsUpdate.set }, secretsUpdate.unset)
 
-    const uploads = await this.uploads(result.description, validated.effective)
+    const uploads = await this.uploads(task.spaceId, result.description, validated.effective)
     this.checkAborted()
     const remaining = this.remainingMs()
     if (remaining <= 0) throw new TestRunFailure([platformError(`the test run exceeded ${Math.round(this.ctx.config.testRunTimeoutMs / 1000)} s`)])
@@ -270,16 +286,20 @@ class TestRunExecution {
     await this.runContainer(result.image.id || draft.ref, settings?.resources ?? { cpus: 1, memoryMiB: 512 }, spec, uploads, remaining)
   }
 
-  /** Snapshot → `scantor task build -` of the draft image (static checks and describe always run). */
-  private async build(task: TaskDoc, allowPrivileged: boolean): Promise<TaskBuildOutcome> {
-    this.snapshot = await snapshotToTmp(task.userId, task.name, this.signal)
+  /**
+   * Snapshot → `scantor task build -` of the draft image (static checks and describe always run). The snapshot runs on
+   * behalf of the starter and follows a task that moved meanwhile once; the task it read is returned.
+   */
+  private async build(initial: TaskDoc, allowPrivileged: boolean): Promise<{ outcome: TaskBuildOutcome; task: TaskDoc }> {
+    const { task, snapshot } = await snapshotTaskToTmp(initial, this.doc.userId, this.signal)
+    this.snapshot = snapshot
     const ref = draftImageRef(task._id, this.snapshot.packSha256)
     const cached = await imageExists(this.docker, ref)
     await this.update({ packSha256: this.snapshot.packSha256, draftImage: { ref, digest: '', cached } })
     const release = await useBuildSlots().acquire({ signal: this.signal })
     try {
       const input = await getObjectStream(this.snapshot.tmpKey)
-      return await runTaskBuild({
+      const outcome = await runTaskBuild({
         input,
         tag: ref,
         expectName: task.name,
@@ -292,6 +312,7 @@ class TestRunExecution {
         signal: this.signal,
         log: this.ctx.log,
       })
+      return { outcome, task }
     } finally {
       release()
       await discardTmpSnapshot(this.snapshot)
@@ -307,17 +328,26 @@ class TestRunExecution {
     }
   }
 
-  /** Uploads referenced by the effective configs (docs/tasks.md §11.3): owned by the test run's user, copied into the container. */
-  private async uploads(description: DescriptionDoc, effective: { taskConfig: Record<string, unknown>; scanConfig: Record<string, unknown> }): Promise<(InjectionUpload & { sha256: string })[]> {
-    const ids = new Set([
-      ...referencedUploadIds(effective.taskConfig, description.uploadPaths.taskConfig ?? []),
-      ...referencedUploadIds(effective.scanConfig, description.uploadPaths.scanConfig ?? []),
-    ])
-    if (ids.size === 0) return []
-    const docs = await useCollections().uploads.find({ _id: { $in: [...ids] }, userId: this.doc.userId }).toArray()
-    const missing = [...ids].filter((id) => !docs.some((doc) => doc._id === id))
+  /**
+   * Uploads referenced by the effective configs (docs/tasks.md §11.3): uploads of the task's space only, recorded on
+   * the run as `uploadIds` and copied into the container. An id of another space is "not found", like an unknown one.
+   */
+  private async uploads(
+    spaceId: string,
+    description: DescriptionDoc,
+    effective: { taskConfig: Record<string, unknown>; scanConfig: Record<string, unknown> },
+  ): Promise<(InjectionUpload & { sha256: string })[]> {
+    const ids = [
+      ...new Set([
+        ...referencedUploadIds(effective.taskConfig, description.uploadPaths.taskConfig ?? []),
+        ...referencedUploadIds(effective.scanConfig, description.uploadPaths.scanConfig ?? []),
+      ]),
+    ]
+    if (ids.length === 0) return []
+    const { found, missing } = await findTestRunUploads(spaceId, ids)
     if (missing.length > 0) throw new TestRunFailure(missing.map((id) => ({ phase: 'config', message: `upload ${id} not found` })))
-    return docs.map((doc) => ({ id: doc._id, bytes: doc.bytes, sha256: doc.sha256, open: () => getObjectStream(doc.key) }))
+    await this.update({ uploadIds: ids })
+    return found.map((doc) => ({ id: doc._id, bytes: doc.bytes, sha256: doc.sha256, open: () => getObjectStream(doc.key) }))
   }
 
   private async runContainer(
@@ -425,7 +455,7 @@ class TestRunExecution {
 
   /**
    * CopyFromContainer of /scantor/out: uploads the files the result events listed to `test-runs/<id>/files/…`. Each
-   * file counts against the owner's SCANTOR_USER_STORAGE_QUOTA_BYTES; a file beyond the quota is not stored.
+   * file counts against the SCANTOR_USER_STORAGE_QUOTA_BYTES of the run's space; a file beyond the quota is not stored.
    */
   private async collectFiles(container: Docker.Container): Promise<void> {
     if (this.expectedFiles.size === 0) return
@@ -445,7 +475,7 @@ class TestRunExecution {
           skip(entryStream, next)
           return
         }
-        reserveStorage(this.doc.userId, size, this.ctx.config.userStorageQuotaBytes).then(
+        reserveStorage(this.doc, size, this.ctx.config.userStorageQuotaBytes).then(
           () => {
             const key = `test-runs/${this.id}/files/${expected.seq}/${expected.file.id}/${safeName(expected.file.name)}`
             // tar-stream entries are streamx streams, which the S3 uploader does not accept as a body.
@@ -504,7 +534,7 @@ class TestRunExecution {
     const final = await testRuns.findOne({ _id: this.id })
     if (!final) return
     publishTestRunEvent(this.id, { event: 'state', data: { state: final.state } })
-    publishTestRunEvent(this.id, { event: 'end', data: toApiTestRun(final) })
+    publishTestRunEvent(this.id, { event: 'end', data: await apiTestRun(final) })
   }
 
   /**

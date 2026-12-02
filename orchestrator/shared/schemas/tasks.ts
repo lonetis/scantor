@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import languagesTable from '../../../schemas/languages.json'
 import { CREDENTIAL_KINDS, REVISION_STATES, UPLOAD_KINDS } from '../utils/enums'
-import { isUuid, SLUG_PATTERN, taskNameProblem } from '../utils/slug'
-import { pageQueryShape, qBoolean, qInt, text, userIdFilterShape, waitQueryShape } from './common'
+import { isUuid, SLUG_MAX_LENGTH, SLUG_PATTERN, taskNameProblem } from '../utils/slug'
+import { pageQueryShape, qBoolean, qInt, text, waitQueryShape } from './common'
+import { createGroupField, groupRefSchema, referenceListQueryShape, spaceListQueryShape, withReferenceSelector, withSpaceSelector } from './groups'
 
 // Request schemas of the task domain (docs/api.md §4.5–§4.12): credentials, tasks, task files, git, uploads,
 // revisions, test runs and the catalog. Every schema is strict (unknown keys are rejected). The server validates
@@ -36,8 +37,14 @@ export const taskName = () =>
     if (problem) ctx.addIssue({ code: 'custom', message: problem })
   })
 
-/** `{task}`: a task id or a task name (resolved among the caller's tasks by the server). */
-export const taskRef = () => z.string().min(1).max(64)
+/** The longest `{task}`: a qualified name `<group>/<name>` (two slugs and the separator); a uuid is shorter. */
+export const TASK_REF_MAX_LENGTH = 2 * SLUG_MAX_LENGTH + 1
+
+/**
+ * `{task}`: a task id, a task name of the caller's personal space or a qualified name `<group>/<name>` of a group
+ * space (resolved by the server, utils/authz.ts resolveTask).
+ */
+export const taskRef = () => z.string().min(1).max(TASK_REF_MAX_LENGTH)
 
 /** `{revision}`: a number, `latest` or a revision id. */
 export const revisionRef = () => z.string().regex(/^(latest|\d{1,9}|[0-9a-fA-F-]{36})$/, 'must be a number, latest or a revision id')
@@ -83,7 +90,15 @@ export function normalizeHost(value: string): string | null {
 
 export const credentialParams = z.strictObject({ credentialId: z.uuid() })
 
+/**
+ * listCredentials: the credentials of one space (default: the caller's personal space; `group` = a group space,
+ * `userId` = that user's personal space, others than the caller's for admins only).
+ */
+export const listCredentialsQuery = withReferenceSelector(z.strictObject(referenceListQueryShape))
+export type ListCredentialsQuery = z.infer<typeof listCredentialsQuery>
+
 export const createCredentialBody = z.strictObject({
+  ...createGroupField,
   kind: z.enum(CREDENTIAL_KINDS),
   name: text(CREDENTIAL_NAME_MAX),
   host: credentialHost(),
@@ -106,15 +121,18 @@ export type UpdateCredentialBody = z.infer<typeof updateCredentialBody>
 
 export const taskParams = z.strictObject({ task: taskRef() })
 
-export const listTasksQuery = z.strictObject({
-  ...pageQueryShape,
-  ...userIdFilterShape,
-  q: text(64).optional(),
-  language: z.enum(LANGUAGE_NAMES).optional(),
-})
+export const listTasksQuery = withSpaceSelector(
+  z.strictObject({
+    ...pageQueryShape,
+    ...spaceListQueryShape,
+    q: text(64).optional(),
+    language: z.enum(LANGUAGE_NAMES).optional(),
+  }),
+)
 export type ListTasksQuery = z.infer<typeof listTasksQuery>
 
 export const createTaskBody = z.strictObject({
+  ...createGroupField,
   name: taskName(),
   language: z.enum(LANGUAGE_NAMES),
   template: z
@@ -127,6 +145,8 @@ export type CreateTaskBody = z.infer<typeof createTaskBody>
 
 export const uploadTaskQuery = z.strictObject({
   ...waitQueryShape,
+  /** the space the manifest name is looked up and created in (a group id or name); default: personal */
+  group: groupRefSchema.optional(),
   publish: qBoolean().default(true),
   force: qBoolean().default(false),
   message: text(REVISION_MESSAGE_MAX).optional(),
@@ -200,6 +220,7 @@ export const gitUrl = () =>
     })
 
 export const importGitBody = z.strictObject({
+  ...createGroupField,
   url: gitUrl(),
   ref: z.string().trim().min(1).max(255).regex(/^[^\s\0\\]+$/, 'must not contain whitespace, NUL or backslashes').refine((value) => !value.startsWith('-'), 'must not start with "-"').default('HEAD'),
   path: z.string().trim().min(1).max(1024).regex(/^[^\0\\]+$/, 'must not contain NUL or backslashes').default('.'),
@@ -208,7 +229,11 @@ export const importGitBody = z.strictObject({
 })
 export type ImportGitBody = z.infer<typeof importGitBody>
 
-export const pullGitBody = z.strictObject({ force: z.boolean().default(false) })
+/**
+ * pullGitTask: `credentialId` replaces the task's stored git credential (a credential of the task's space; null removes
+ * it, so the pull runs without one).
+ */
+export const pullGitBody = z.strictObject({ force: z.boolean().default(false), credentialId: z.uuid().nullable().optional() })
 export type PullGitBody = z.infer<typeof pullGitBody>
 
 // ── uploads (§4.9) ──────────────────────────────────────────────────────────
@@ -216,11 +241,17 @@ export type PullGitBody = z.infer<typeof pullGitBody>
 export const uploadParams = z.strictObject({ uploadId: z.uuid() })
 
 export const createUploadQuery = z.strictObject({
+  /** the target space (a group id or name); default: personal */
+  group: groupRefSchema.optional(),
   name: text(UPLOAD_NAME_MAX).optional(),
   kind: z.enum(UPLOAD_KINDS).default('list'),
 })
 
-export const listUploadsQuery = z.strictObject({ ...pageQueryShape })
+/**
+ * listUploads: the uploads of one space (default: the caller's personal space; `group` = a group space, `userId` =
+ * that user's personal space, others than the caller's for admins only).
+ */
+export const listUploadsQuery = withReferenceSelector(z.strictObject({ ...pageQueryShape, ...referenceListQueryShape }))
 
 // ── revisions (§4.10) ───────────────────────────────────────────────────────
 

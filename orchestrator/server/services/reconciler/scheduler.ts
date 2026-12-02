@@ -4,7 +4,7 @@ import type { Config } from '../../utils/config'
 import type { Logger } from '../../utils/logger'
 import { tryCompleteScan } from '../scans/completion'
 import { clearCondition, type ConditionInput, setCondition } from '../scans/conditions'
-import { writeEvent } from '../scans/events'
+import { subjectOf, writeEvent } from '../scans/events'
 
 /*
  * Scheduler supervision (docs/architecture.md §11.2 steps 3 and 6, docs/data-model.md §4.5.2, §4.5.4). Per running
@@ -96,7 +96,7 @@ export class SchedulerSupervisor {
     const stale = await scans
       .find(
         { 'conditions.type': 'schedulerRestarting', $nor: [{ state: 'running', 'scheduling.state': { $in: ['pending', 'running'] } }] },
-        { projection: { _id: 1, userId: 1, conditions: 1 } },
+        { projection: { _id: 1, userId: 1, spaceId: 1, groupId: 1, conditions: 1 } },
       )
       .toArray()
     for (const scan of stale) await clearCondition(scan, 'schedulerRestarting', scans)
@@ -142,7 +142,7 @@ export class SchedulerSupervisor {
     const summary = { type: error.type, phase: error.phase, message: error.message }
     await setCondition(scan, { type: 'schedulingFailed', reason: 'tooManyRestarts', message: error.message, details: { error: summary } }, now, this.deps.scans)
     await clearCondition(scan, 'schedulerRestarting', this.deps.scans)
-    await writeEvent({ type: 'scan.schedulingFailed', level: 'error', userId: scan.userId, scanId: scan._id, message: error.message, data: { error: summary } })
+    await writeEvent({ type: 'scan.schedulingFailed', level: 'error', ...subjectOf(scan), scanId: scan._id, message: error.message, data: { error: summary } })
     await tryCompleteScan(scan._id, 'schedulingFailed')
   }
 }

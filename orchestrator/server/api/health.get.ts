@@ -49,10 +49,17 @@ defineRouteMeta({
                   'scriptRun',
                   'scriptDelete',
                   'bundle',
+                  'groupDelete',
                 ],
               },
               state: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'] },
             },
+          },
+          GroupRef: {
+            type: 'object',
+            description: 'The group of a group space (docs/api.md §2): its id and its immutable name, the <group> of qualified names.',
+            required: ['id', 'name'],
+            properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' } },
           },
           ScantorError: {
             type: 'object',

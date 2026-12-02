@@ -21,6 +21,7 @@ const WORKSPACES = `${PREFIX}workspaces`
 const EDITOR_HOME = `${PREFIX}editor-home`
 const EGRESS = `${PREFIX}egress`
 const USER = '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
+const GROUP = '7a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f12'
 
 const at = image.lastIndexOf(':')
 const imageName = at > 0 ? image.slice(0, at) : image
@@ -45,7 +46,7 @@ const docker = new Docker()
 const { setHelperRuntimeForTesting } = await import('../../../server/services/helpers/executor')
 const { KeyedRwLock, KeyedSemaphore, Semaphore } = await import('../../../server/services/helpers/concurrency')
 const ops = await import('../../../server/services/helpers/ops')
-const { ensureUserDirs } = await import('../../../server/services/helpers')
+const { ensureSpaceDirs, groupSpace, personalSpace } = await import('../../../server/services/helpers')
 const { HelperError } = await import('../../../server/services/helpers/protocol')
 const { useLogger } = await import('../../../server/utils/logger')
 
@@ -89,9 +90,10 @@ describe.skipIf(!enabled)('workspace helpers (Docker)', () => {
       log: useLogger('helpers-it'),
       slots: new Semaphore(config.helperConcurrency),
       userSlots: new KeyedSemaphore(config.helperConcurrencyPerUser),
-      userLocks: new KeyedRwLock(),
+      spaceLocks: new KeyedRwLock(),
       initialized: new Set(),
       initializing: new Map(),
+      isLiveGroup: async () => true,
     })
   }, 60_000)
 
@@ -106,47 +108,49 @@ describe.skipIf(!enabled)('workspace helpers (Docker)', () => {
 
   let pack = Buffer.alloc(0)
   let packSha256 = ''
+  const me = { space: personalSpace(USER), actorId: USER }
+  const team = { space: groupSpace(GROUP), actorId: USER }
 
   it('creates the user directories and scaffolds a task', async () => {
-    await ensureUserDirs(USER)
-    const { workspace } = await ops.scaffold(USER, { task: 'echo', language: 'python', template: 'single', description: 'Echo' })
+    await ensureSpaceDirs(personalSpace(USER))
+    const { workspace } = await ops.scaffold(me, { task: 'echo', language: 'python', template: 'single', description: 'Echo' })
     expect(workspace.packSha256).toMatch(/^[0-9a-f]{64}$/)
     expect(workspace.fileCount).toBeGreaterThan(3)
-    const listing = await ops.listFiles(USER, 'echo', { path: '', recursive: true })
+    const listing = await ops.listFiles(me, 'echo', { path: '', recursive: true })
     const paths = listing.entries.map((entry) => entry.path)
     expect(paths).toEqual(expect.arrayContaining(['scantor.yaml', 'Dockerfile', 'main.py']))
-    const manifest = await ops.readFile(USER, 'echo', 'scantor.yaml')
+    const manifest = await ops.readFile(me, 'echo', 'scantor.yaml')
     expect(manifest.encoding).toBe('utf8')
     expect(manifest.content).toContain('name: echo')
   }, 120_000)
 
   it('refuses to scaffold over an existing task folder', async () => {
-    await expect(ops.scaffold(USER, { task: 'echo', language: 'python', template: 'single' })).rejects.toMatchObject({ code: 'alreadyExists' })
+    await expect(ops.scaffold(me, { task: 'echo', language: 'python', template: 'single' })).rejects.toMatchObject({ code: 'alreadyExists' })
   }, 60_000)
 
   it('writes, reads and deletes files with the path rules', async () => {
-    const written = await ops.writeFiles(USER, 'echo', { 'notes/a.txt': 'hello', 'bin.dat': { base64: Buffer.from([0, 1, 2, 255]).toString('base64') } })
+    const written = await ops.writeFiles(me, 'echo', { 'notes/a.txt': 'hello', 'bin.dat': { base64: Buffer.from([0, 1, 2, 255]).toString('base64') } })
     expect(written.written.sort()).toEqual(['bin.dat', 'notes/a.txt'])
-    const binary = await ops.readFile(USER, 'echo', 'bin.dat')
+    const binary = await ops.readFile(me, 'echo', 'bin.dat')
     expect(binary).toMatchObject({ encoding: 'base64', content: Buffer.from([0, 1, 2, 255]).toString('base64'), size: 4 })
-    await expect(ops.readFile(USER, 'echo', 'notes/../../etc/passwd')).rejects.toMatchObject({ code: 'invalidPath' })
-    await expect(ops.readFile(USER, 'echo', 'missing.txt')).rejects.toBeInstanceOf(HelperError)
-    const deleted = await ops.deleteFiles(USER, 'echo', 'notes', true)
+    await expect(ops.readFile(me, 'echo', 'notes/../../etc/passwd')).rejects.toMatchObject({ code: 'invalidPath' })
+    await expect(ops.readFile(me, 'echo', 'missing.txt')).rejects.toBeInstanceOf(HelperError)
+    const deleted = await ops.deleteFiles(me, 'echo', 'notes', true)
     expect(deleted.deleted).toContain('notes')
-    await ops.deleteFiles(USER, 'echo', 'bin.dat', false)
+    await ops.deleteFiles(me, 'echo', 'bin.dat', false)
   }, 120_000)
 
   it('snapshots the folder deterministically and reports the hash of the uncompressed tar', async () => {
-    const summary = await ops.snapshotHash(USER, 'echo')
+    const summary = await ops.snapshotHash(me, 'echo')
     expect(summary).not.toBeNull()
     const sink = new Collect()
-    const streamed = await ops.snapshotStream(USER, 'echo', sink)
+    const streamed = await ops.snapshotStream(me, 'echo', sink)
     pack = sink.value()
     packSha256 = createHash('sha256').update(gunzipSync(pack)).digest('hex')
     expect(streamed.packSha256).toBe(summary!.packSha256)
     expect(packSha256).toBe(summary!.packSha256)
     expect(streamed.packBytes).toBe(pack.length)
-    expect(await ops.snapshotHash(USER, 'missing')).toBeNull()
+    expect(await ops.snapshotHash(me, 'missing')).toBeNull()
   }, 120_000)
 
   it('lists and reads a snapshot on stdin without a volume', async () => {
@@ -158,15 +162,15 @@ describe.skipIf(!enabled)('workspace helpers (Docker)', () => {
 
   it('extracts an upload into staging and commits it atomically with --expect', async () => {
     const staging = '11111111-2222-4333-8444-555555555555'
-    const extracted = await ops.extract(USER, staging, Readable.from([pack]))
+    const extracted = await ops.extract(me, staging, Readable.from([pack]))
     expect(extracted.manifest).toMatchObject({ name: 'echo', language: 'python' })
     expect(extracted.summary.packSha256).toBe(packSha256)
     // An edit after the conflict decision: the commit must refuse the stale expectation.
-    const edited = await ops.writeFiles(USER, 'echo', { 'edit.txt': 'edited in the editor' })
-    await expect(ops.commit(USER, { stagingId: staging, task: 'echo', expect: packSha256 })).rejects.toMatchObject({ code: 'workspaceDirty' })
-    const committed = await ops.commit(USER, { stagingId: staging, task: 'echo', expect: edited.workspace.packSha256 })
+    const edited = await ops.writeFiles(me, 'echo', { 'edit.txt': 'edited in the editor' })
+    await expect(ops.commit(me, { stagingId: staging, task: 'echo', expect: packSha256 })).rejects.toMatchObject({ code: 'workspaceDirty' })
+    const committed = await ops.commit(me, { stagingId: staging, task: 'echo', expect: edited.workspace.packSha256 })
     expect(committed).toMatchObject({ task: 'echo', changed: true, previousPackSha256: edited.workspace.packSha256, workspace: { packSha256 } })
-    expect((await ops.listFiles(USER, 'echo', { path: '', recursive: false })).entries.map((entry) => entry.path)).not.toContain('edit.txt')
+    expect((await ops.listFiles(me, 'echo', { path: '', recursive: false })).entries.map((entry) => entry.path)).not.toContain('edit.txt')
   }, 120_000)
 
   it('rejects archives with path traversal', async () => {
@@ -177,37 +181,57 @@ describe.skipIf(!enabled)('workspace helpers (Docker)', () => {
     archive.finalize()
     const chunks: Buffer[] = []
     for await (const chunk of archive) chunks.push(chunk as Buffer)
-    await expect(ops.extract(USER, '21111111-2222-4333-8444-555555555555', Readable.from([gzipSync(Buffer.concat(chunks))]))).rejects.toMatchObject({ code: 'invalidPath' })
+    await expect(ops.extract(me, '21111111-2222-4333-8444-555555555555', Readable.from([gzipSync(Buffer.concat(chunks))]))).rejects.toMatchObject({ code: 'invalidPath' })
   }, 120_000)
 
   it('addresses script folders below .scripts with --script and --kind script', async () => {
     const script = { script: 'csp' } as const
-    const { workspace } = await ops.scaffold(USER, { script: 'csp', language: 'python', description: 'Counts CSP headers' })
+    const { workspace } = await ops.scaffold(me, { script: 'csp', language: 'python', description: 'Counts CSP headers' })
     expect(workspace.packSha256).toMatch(/^[0-9a-f]{64}$/)
-    const listing = await ops.listFiles(USER, script, { path: '', recursive: true })
+    const listing = await ops.listFiles(me, script, { path: '', recursive: true })
     expect(listing.entries.map((entry) => entry.path)).toEqual(expect.arrayContaining(['scantor-script.yaml', 'Dockerfile', 'main.py', 'models.py']))
-    expect((await ops.readFile(USER, script, 'scantor-script.yaml')).content).toContain('name: csp')
+    expect((await ops.readFile(me, script, 'scantor-script.yaml')).content).toContain('name: csp')
     // A task of the same name is another folder.
-    expect((await ops.readFile(USER, 'echo', 'scantor.yaml')).content).toContain('name: echo')
-    await ops.writeFiles(USER, script, { 'extra.txt': 'x' })
-    const summary = await ops.snapshotHash(USER, script)
+    expect((await ops.readFile(me, 'echo', 'scantor.yaml')).content).toContain('name: echo')
+    await ops.writeFiles(me, script, { 'extra.txt': 'x' })
+    const summary = await ops.snapshotHash(me, script)
     const sink = new Collect()
-    const streamed = await ops.snapshotStream(USER, script, sink)
+    const streamed = await ops.snapshotStream(me, script, sink)
     expect(streamed.packSha256).toBe(summary!.packSha256)
     const scriptPack = sink.value()
 
     const staging = '31111111-2222-4333-8444-555555555555'
-    const extracted = await ops.extract(USER, staging, Readable.from([scriptPack]), { kind: 'script' })
+    const extracted = await ops.extract(me, staging, Readable.from([scriptPack]), { kind: 'script' })
     expect(extracted.manifest).toMatchObject({ name: 'csp', language: 'python', entry: 'main.py' })
-    const committed = await ops.commit(USER, { stagingId: staging, script: 'uploaded', expect: 'absent' })
+    const committed = await ops.commit(me, { stagingId: staging, script: 'uploaded', expect: 'absent' })
     expect(committed).toMatchObject({ script: 'uploaded', changed: true, workspace: { packSha256: streamed.packSha256 } })
-    await expect(ops.extract(USER, '41111111-2222-4333-8444-555555555555', Readable.from([pack]), { kind: 'script' })).rejects.toMatchObject({
+    await expect(ops.extract(me, '41111111-2222-4333-8444-555555555555', Readable.from([pack]), { kind: 'script' })).rejects.toMatchObject({
       code: 'manifestInvalid',
     })
-    await ops.deleteFolder(USER, { script: 'uploaded' })
-    expect(await ops.snapshotHash(USER, { script: 'uploaded' })).toBeNull()
-    await ops.deleteFolder(USER, { script: 'uploaded' })
+    await ops.deleteFolder(me, { script: 'uploaded' })
+    expect(await ops.snapshotHash(me, { script: 'uploaded' })).toBeNull()
+    await ops.deleteFolder(me, { script: 'uploaded' })
   }, 180_000)
+
+  it('creates a group workspace and moves a task and a script between the personal and the group workspace', async () => {
+    await ensureSpaceDirs(groupSpace(GROUP))
+    expect(await ops.moveFolder({ from: personalSpace(USER), to: groupSpace(GROUP), actorId: USER }, 'echo')).toEqual({ moved: true })
+    expect(await ops.snapshotHash(me, 'echo')).toBeNull()
+    expect((await ops.readFile(team, 'echo', 'scantor.yaml')).content).toContain('name: echo')
+    // Idempotent, and an existing target is refused.
+    expect(await ops.moveFolder({ from: personalSpace(USER), to: groupSpace(GROUP), actorId: USER }, 'echo')).toEqual({ moved: false })
+    await ops.scaffold(me, { task: 'echo', language: 'python', template: 'single' })
+    await expect(ops.moveFolder({ from: personalSpace(USER), to: groupSpace(GROUP), actorId: USER }, 'echo')).rejects.toMatchObject({ code: 'alreadyExists' })
+    expect(await ops.moveFolder({ from: personalSpace(USER), to: groupSpace(GROUP), actorId: USER }, { script: 'csp' })).toEqual({ moved: true })
+    expect((await ops.readFile(team, { script: 'csp' }, 'scantor-script.yaml')).content).toContain('name: csp')
+    await expect(ops.moveFolder({ from: personalSpace(USER), to: groupSpace(GROUP), actorId: USER }, 'missing')).rejects.toMatchObject({ code: 'notFound' })
+  }, 180_000)
+
+  it('purges the group workspace only', async () => {
+    const { removed } = await ops.purgeGroupDirs(GROUP)
+    expect(removed).toEqual([`workspaces/groups/${GROUP}`])
+    expect((await ops.readFile(me, 'echo', 'scantor.yaml')).content).toContain('name: echo')
+  }, 120_000)
 
   it('purges the user directories', async () => {
     const { removed } = await ops.purgeUserDirs(USER)

@@ -5,7 +5,7 @@ import { useKeys } from '../../utils/keys'
 import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { getObjectStream } from '../../utils/s3'
-import { findAuthUser } from '../../utils/users'
+import { spacePolicy } from '../../utils/spaces'
 import { pipelineEnv } from '../pipeline/binary'
 import { type BuildResult, platformError, type PipelineEvent } from '../pipeline/events'
 import { useBuildSlots } from '../pipeline/slots'
@@ -180,6 +180,8 @@ async function finalizeRevision(revision: RevisionDoc, state: 'ready' | 'failed'
     type: state === 'ready' ? 'revision.ready' : 'revision.failed',
     level: state === 'ready' ? 'info' : 'error',
     userId: updated.userId,
+    spaceId: updated.spaceId,
+    groupId: updated.groupId,
     taskId: updated.taskId,
     revisionId: updated._id,
     message: state === 'ready' ? `revision ${updated.taskName}@${updated.number} is ready` : `revision ${updated.taskName}@${updated.number} failed: ${errors[0]?.message ?? 'build failed'}`,
@@ -221,9 +223,11 @@ async function buildRevision(job: JobDoc, ctx: JobContext): Promise<void> {
     await finalizeRevision(revision, 'failed', {}, [platformError('the task was deleted')], ctx.log)
     return
   }
-  const owner = await findAuthUser(revision.userId)
-  if (!owner) {
-    await finalizeRevision(revision, 'failed', {}, [platformError('the owner of the task no longer exists')], ctx.log)
+  // The task's space decides whether privileged manifests pass (M10): the user's flag for a personal space, the
+  // group's for a group space (never the publisher's own flag).
+  const policy = await spacePolicy(task)
+  if (!policy.exists) {
+    await finalizeRevision(revision, 'failed', {}, [platformError("the task's space no longer exists")], ctx.log)
     return
   }
 
@@ -245,7 +249,7 @@ async function buildRevision(job: JobDoc, ctx: JobContext): Promise<void> {
       input,
       tag: revisionImageTag(ctx.config, task._id, revision._id),
       expectName: task.name,
-      allowPrivileged: owner.canRunPrivileged === true,
+      allowPrivileged: policy.canRunPrivileged,
       push: true,
       env: pipelineEnv(ctx.config, { SCANTOR_REGISTRY_PUSH_PASSWORD: useKeys().registryPushPassword() }),
       onEvent: async (event: PipelineEvent) => {

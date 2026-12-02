@@ -8,13 +8,17 @@ import { apiError } from '../../utils/errors'
 import { useLogger } from '../../utils/logger'
 import { getObjectStream } from '../../utils/s3'
 import { deleteFiles, type FileContentInput, listArchive, listFiles, readArchive, readFile, snapshotStream, writeFiles } from '../helpers/ops'
+import { helperTarget } from '../helpers/space'
 import { isDirtyAgainst } from './mappers'
-import { applyWorkspaceSummary } from './store'
+import { applyWorkspaceSummary, assertTaskNotMoving } from './store'
 
-// Task files (docs/api.md §4.7, docs/editor.md §9.9): browsing reads the workspace through `list`/`read` helpers, or
-// with `revision` the immutable S3 snapshot through `list --archive`/`read --archive` helpers (no volume mounted); it
-// is never parsed in this process. Writes go through `write-files`/`delete-files`; they refresh the workspace cache
-// but never `lastSyncSha256`.
+// Task files (docs/api.md §4.7, docs/editor.md §9.9): browsing reads the workspace of the task's space through
+// `list`/`read` helpers, or with `revision` the immutable S3 snapshot through `list --archive`/`read --archive` helpers
+// (no volume mounted); it is never parsed in this process. Writes go through `write-files`/`delete-files`; they
+// refresh the workspace cache but never `lastSyncSha256`. Every helper runs on behalf of the acting user (`actorId`:
+// helper slots are per user). Writes and deletes of a task that is being moved are 409 invalidState (assertTaskNotMoving).
+// A request that resolved the task just before a move runs its helper in the old space: writes do not create the
+// folder there, so it fails with notFound instead of leaving a stray folder.
 
 const MAX_PATH_BYTES = 1024
 const MAX_SEGMENT_BYTES = 255
@@ -50,27 +54,28 @@ async function revisionSnapshot(task: TaskDoc, revision: string): Promise<Readab
   return getObjectStream(doc.snapshotKey)
 }
 
-export async function listTaskFiles(task: TaskDoc, options: { path: string; recursive: boolean; revision?: string }): Promise<TaskFileList> {
+export async function listTaskFiles(task: TaskDoc, actorId: string, options: { path: string; recursive: boolean; revision?: string }): Promise<TaskFileList> {
   assertTaskPath(options.path, true)
   if (options.revision !== undefined) {
     const archive = await revisionSnapshot(task, options.revision)
-    return listArchive(task.userId, archive, { path: options.path, recursive: options.recursive })
+    return listArchive(actorId, archive, { path: options.path, recursive: options.recursive })
   }
-  return listFiles(task.userId, task.name, { path: options.path, recursive: options.recursive })
+  return listFiles(helperTarget(task, actorId), task.name, { path: options.path, recursive: options.recursive })
 }
 
-export async function readTaskFile(task: TaskDoc, options: { path: string; revision?: string }): Promise<TaskFileContent> {
+export async function readTaskFile(task: TaskDoc, actorId: string, options: { path: string; revision?: string }): Promise<TaskFileContent> {
   assertTaskPath(options.path)
   if (options.revision !== undefined) {
     const archive = await revisionSnapshot(task, options.revision)
-    return readArchive(task.userId, archive, options.path)
+    return readArchive(actorId, archive, options.path)
   }
-  return readFile(task.userId, task.name, options.path)
+  return readFile(helperTarget(task, actorId), task.name, options.path)
 }
 
-export async function writeTaskFiles(task: TaskDoc, files: Record<string, FileContentInput>): Promise<WriteTaskFilesResult> {
+export async function writeTaskFiles(task: TaskDoc, actorId: string, files: Record<string, FileContentInput>): Promise<WriteTaskFilesResult> {
   for (const path of Object.keys(files)) assertTaskPath(path)
-  const output = await writeFiles(task.userId, task.name, files)
+  assertTaskNotMoving(task)
+  const output = await writeFiles(helperTarget(task, actorId), task.name, files)
   const updated = await applyWorkspaceSummary(task._id, output.workspace)
   return {
     written: output.written,
@@ -78,10 +83,11 @@ export async function writeTaskFiles(task: TaskDoc, files: Record<string, FileCo
   }
 }
 
-export async function deleteTaskFile(task: TaskDoc, options: { path: string; recursive: boolean }): Promise<DeleteTaskFileResult> {
+export async function deleteTaskFile(task: TaskDoc, actorId: string, options: { path: string; recursive: boolean }): Promise<DeleteTaskFileResult> {
   // Deleting the task root is task deletion (deleteTask), never a file operation.
   assertTaskPath(options.path)
-  const output = await deleteFiles(task.userId, task.name, options.path, options.recursive)
+  assertTaskNotMoving(task)
+  const output = await deleteFiles(helperTarget(task, actorId), task.name, options.path, options.recursive)
   const summary = output.workspace
   const updated = await applyWorkspaceSummary(task._id, summary)
   return {
@@ -95,9 +101,9 @@ export async function deleteTaskFile(task: TaskDoc, options: { path: string; rec
  * only once the helper produced output, so failures before that (a missing folder, no free slot) are ordinary API
  * errors; a failure after that aborts the response, and the client sees a truncated download.
  */
-export async function sendWorkspaceArchive(event: H3Event, task: TaskDoc): Promise<void> {
+export async function sendWorkspaceArchive(event: H3Event, task: TaskDoc, actorId: string): Promise<void> {
   const body = new PassThrough()
-  const snapshot = snapshotStream(task.userId, task.name, body)
+  const snapshot = snapshotStream(helperTarget(task, actorId), task.name, body)
   snapshot.catch(() => undefined)
   const readable = new Promise<void>((resolve) => body.once('readable', () => resolve()))
   await Promise.race([readable, snapshot])

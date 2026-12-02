@@ -4,7 +4,7 @@ import type { ResolverState } from '#shared/types/nodes'
 import type { DaemonConfigDoc, NodeDoc, NodeResolverDoc } from '../../types/documents'
 import type { Logger } from '../../utils/logger'
 import { zodIssues } from '../../utils/zod'
-import type { EventInput } from './events'
+import { type EventInput, NODE_EVENT_SPACE } from './events'
 
 // Daemon-reported sub-reports of hello and status (docs/nodes.md §6.11, §6.12, §7.1): the daemon configuration and
 // the node resolver state. They are parsed apart from the heartbeat, so a report that fails its schema can never
@@ -131,6 +131,7 @@ export function resolverTransitionEvent(
     return {
       type: 'node.resolverFailed',
       level: 'warning',
+      ...NODE_EVENT_SPACE,
       nodeId: node._id,
       message: `the node resolver of node ${node.name} is ${next.state}${next.error ? ` (${next.error})` : ''}; new workers use Docker's DNS`,
       data: { state: next.state, previousState: before, mode: next.mode, error: next.error, ...(next.detail ? { detail: next.detail } : {}) },
@@ -143,6 +144,7 @@ export function resolverTransitionEvent(
   return {
     type: 'node.resolverReady',
     level: 'info',
+    ...NODE_EVENT_SPACE,
     nodeId: node._id,
     message: `the node resolver of node ${node.name} is ready again; new workers use it`,
     data: { state: next.state, previousState: failedState, mode: next.mode },

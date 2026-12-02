@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { selectCandidates } from '../../../server/services/tasks/git'
+import { pullGitTask, selectCandidates } from '../../../server/services/tasks/git'
 import type { GitCandidate } from '../../../server/services/helpers/types'
+import type { TaskDoc } from '../../../server/types/documents'
 import { ApiError } from '../../../server/utils/errors'
 
 // Candidate selection of importGitTask (docs/tasks.md §14).
@@ -93,5 +94,19 @@ describe('selectCandidates', () => {
     } catch (error) {
       expect((error as ApiError).details).toEqual({ errors: [{ phase: 'static', file: 'scantor.yaml', line: 3, message: 'name: must match pattern' }] })
     }
+  })
+})
+
+describe('pullGitTask', () => {
+  it('refuses a task that is being moved with 409 invalidState before git runs', async () => {
+    const task = {
+      _id: 't1',
+      name: 'echo',
+      spaceId: 'g1',
+      groupId: 'g1',
+      source: { kind: 'git', git: { url: 'https://example.com/repo.git', ref: 'main', path: '.', commit: 'abc', packSha256: 'a', pulledAt: new Date() } },
+      moving: { from: { spaceId: 'u1', groupId: null }, to: { spaceId: 'g1', groupId: 'g1' }, at: new Date() },
+    } as unknown as TaskDoc
+    await expect(pullGitTask(task, 'u1', { force: false })).rejects.toMatchObject({ code: 'invalidState', details: { state: 'moving' } })
   })
 })

@@ -1,5 +1,6 @@
 import type { ApiKeyConfigId, UserRole } from '../utils/enums'
 import type { IsoDate } from './common'
+import type { GroupRef } from './groups'
 
 // Account, API key and OAuth app representations (docs/api.md §2, §4.3).
 
@@ -11,6 +12,8 @@ export interface Account {
   canRunPrivileged: boolean
   maxWorkers: number
   credentials: { hasPassword: boolean; passkeyCount: number }
+  /** the groups the user is a member of, read fresh (by name) */
+  groups: GroupRef[]
   createdAt: IsoDate
 }
 

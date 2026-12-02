@@ -1,15 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import type { TaskSourceKind } from '#shared/utils/enums'
 import type { GitSourceDoc, RevisionPointerDoc, RevisionDoc, TaskDoc } from '../../types/documents'
-import { apiError } from '../../utils/errors'
+import { type ApiError, apiError } from '../../utils/errors'
+import { isLiveGroup } from '../../utils/groups'
 import { useCollections } from '../../utils/mongo'
 import type { WorkspaceSummary } from '../helpers/types'
 
-// Persistence of `tasks` (docs/data-model.md §4.1): creation with the unique (userId, name) index, the workspace
-// cache every helper summary refreshes, and the revision pointers.
+// Persistence of `tasks` (docs/data-model.md §4.1): creation with the unique (spaceId, name) index (names are unique
+// per space), the workspace cache every helper summary refreshes, and the revision pointers.
 
 export interface NewTaskInput {
+  /** the creator */
   userId: string
+  /** the space the task lives in (docs/data-model.md §2.2) */
+  spaceId: string
+  groupId: string | null
   name: string
   language: string
   description?: string | null
@@ -20,6 +25,8 @@ export function newTaskDoc(input: NewTaskInput, now = new Date()): TaskDoc {
   return {
     _id: randomUUID(),
     userId: input.userId,
+    spaceId: input.spaceId,
+    groupId: input.groupId,
     name: input.name,
     language: input.language,
     description: input.description ?? null,
@@ -30,29 +37,68 @@ export function newTaskDoc(input: NewTaskInput, now = new Date()): TaskDoc {
     latestReadyRevision: null,
     privileged: false,
     deletingAt: null,
+    moving: null,
     createdAt: now,
     updatedAt: now,
   }
+}
+
+/** The 409 while a move of the task is in progress (moveTask); `details` like the script's (assertScriptNotMoving). */
+export function taskMovingError(name: string): ApiError {
+  return apiError('invalidState', `task ${name} is being moved; retry when the move finished`, { state: 'moving', allowed: ['idle'] })
+}
+
+/**
+ * 409 invalidState while a move of the task is in progress: file writes and deletes, git pulls and further moves wait
+ * until the move finished (or the tasks GC settled a stale one), instead of failing in the old space's folder.
+ */
+export function assertTaskNotMoving(task: Pick<TaskDoc, 'name' | 'moving'>): void {
+  if (task.moving) throw taskMovingError(task.name)
 }
 
 function isDuplicateKey(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 11000
 }
 
-/** Inserts a task; a taken name (also of a task being deleted) is 409 alreadyExists. */
-export async function insertTask(doc: TaskDoc): Promise<TaskDoc> {
+/** Where a task name is taken, for messages: "in group team-a" or "in your personal space". */
+export function spaceLabel(groupName: string | null | undefined): string {
+  return groupName ? `in group ${groupName}` : 'in your personal space'
+}
+
+/**
+ * Inserts a task; a name taken in its space (also by a task being deleted or moved in) is 409 alreadyExists.
+ * `groupName` names a group space in the message.
+ */
+export async function insertTask(doc: TaskDoc, groupName?: string | null): Promise<TaskDoc> {
   try {
     await useCollections().tasks.insertOne(doc)
     return doc
   } catch (error) {
-    if (isDuplicateKey(error)) throw apiError('alreadyExists', `a task named ${doc.name} already exists`)
+    if (isDuplicateKey(error)) throw apiError('alreadyExists', `a task named ${doc.name} already exists ${spaceLabel(doc.groupId ? groupName : null)}`)
     throw error
   }
 }
 
-/** The caller's task by name, including tasks being deleted (callers decide how to treat those). */
-export async function findTaskByName(userId: string, name: string): Promise<TaskDoc | null> {
-  return useCollections().tasks.findOne({ userId, name })
+/**
+ * After an insert or a move into a group space: 404 'group not found' when the group is being deleted meanwhile; the
+ * caller rolls back. deleteGroup marks the group before it counts the space's documents, so either its count sees the
+ * new document or this check sees the mark.
+ */
+export async function assertLiveTargetSpace(doc: { groupId: string | null }): Promise<void> {
+  if (doc.groupId !== null && !(await isLiveGroup(doc.groupId))) throw apiError('notFound', 'group not found')
+}
+
+/** The task of a space by name, including tasks being deleted (callers decide how to treat those). */
+export async function findTaskByName(spaceId: string, name: string): Promise<TaskDoc | null> {
+  return useCollections().tasks.findOne({ spaceId, name })
+}
+
+/**
+ * True while a task named `name` is being moved out of the space (its document already lives in the target space, its
+ * folder may not have moved yet): a new task of that name must not take over the folder (services/tasks/move.ts).
+ */
+export async function isMovingOut(spaceId: string, name: string): Promise<boolean> {
+  return (await useCollections().tasks.findOne({ 'moving.from.spaceId': spaceId, name, moving: { $ne: null } }, { projection: { _id: 1 } })) !== null
 }
 
 export async function loadTask(taskId: string): Promise<TaskDoc | null> {

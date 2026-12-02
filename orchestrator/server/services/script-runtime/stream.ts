@@ -9,7 +9,7 @@ import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import type { ScriptRunPrincipal } from '../../utils/principal'
 import { presignInternalGet } from '../../utils/s3'
-import { getCachedUser, isUserBanned } from '../../utils/user-cache'
+import { isScriptRunSpaceAllowed } from '../../utils/script-run-tokens'
 import { normalizeFieldPaths, pickPaths } from '../analyses/fields'
 import { analysisMaskPatterns } from '../analyses/masking'
 import { toApiAnalysis, toApiDocument } from '../analyses/representation'
@@ -32,8 +32,9 @@ import type { StreamAnalysesBody } from './schemas'
  *   {"end": {"afterSeq": N, "count": n, "limited": b}}    exactly once on success; `limited`: settings.limit cut it
  *   {"error": {"code", "message", "retryable"}}           instead of `end` on a failure, then the stream closes
  *
- * Before every further window the run must still be `running`, the scan its owner's and not being deleted, and the
- * owner not banned; otherwise the stream ends with a non-retryable error line. A shutdown, a transient database error
+ * Before every further window the run must still be `running`, the scan still in the run's space and not being
+ * deleted, and the run's space still allowed to run code (its owner not banned, its group not being deleted; the token
+ * check's rule); otherwise the stream ends with a non-retryable error line. A shutdown, a transient database error
  * or a lost cursor end it with a retryable one: the client resumes after max(its last seq, the last checkpoint).
  */
 
@@ -217,23 +218,27 @@ export async function* analysisStreamLines(plan: StreamPlan, deps: StreamDeps): 
   }
 }
 
-/** The per-window re-check of a stream: run running, scan owned and live, owner not banned. */
+/**
+ * The per-window re-check of a stream: the run still running, the scan still in the run's space (a scan of the space
+ * created by any member) and live, the space still allowed to run code (isScriptRunSpaceAllowed).
+ */
 export async function recheckStream(principal: ScriptRunPrincipal, scanId: string): Promise<void> {
-  const { id, userId } = principal.scriptRun
+  const { id, scriptId, spaceId, groupId } = principal.scriptRun
   let run: { state: string } | null
   let scan: { state: string } | null
   try {
     ;[run, scan] = await Promise.all([
-      useCollections().scriptRuns.findOne({ _id: id, userId }, { projection: { state: 1 } }),
-      useCollections().scans.findOne({ _id: scanId, userId }, { projection: { state: 1 } }),
+      useCollections().scriptRuns.findOne({ _id: id, scriptId }, { projection: { state: 1 } }),
+      useCollections().scans.findOne({ _id: scanId, spaceId }, { projection: { state: 1 } }),
     ])
   } catch (error) {
     throw mapQueryError(error, 'scan')
   }
   if (run?.state !== 'running') throw new StreamStop('unauthorized', 'the script run is no longer running')
   if (!scan || scan.state === 'deleting' || scan.state === 'deleted') throw new StreamStop('notFound', 'the scan no longer exists')
-  const owner = await getCachedUser(userId)
-  if (!owner || isUserBanned(owner)) throw new StreamStop('unauthorized', 'the owner of the script run is not allowed to sign in')
+  if (!(await isScriptRunSpaceAllowed({ spaceId, groupId }))) {
+    throw new StreamStop('unauthorized', groupId ? 'the group of the script run is being deleted' : 'the owner of the script run is not allowed to sign in')
+  }
 }
 
 /** Grace for a stream whose client does not read the final line after the shutdown began. */

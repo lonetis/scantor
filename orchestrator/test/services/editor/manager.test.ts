@@ -4,10 +4,12 @@ import { ApiError } from '../../../server/utils/errors'
 import { createManagerWorld, FakeCodeServer, managerConfig, waitFor } from './fakes'
 
 // The editor container spec (docs/editor.md §4, security.md ED-6) and the `editors` state machine of the manager
-// (docs/editor.md §6, docs/data-model.md §6.10) over in-memory fakes.
+// (docs/editor.md §6, docs/data-model.md §6.10) over in-memory fakes, with the group workspaces of the user's groups.
 
 const USER = { id: '0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11', email: 'louis@example.com' }
 const OTHER = '1b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11'
+const TEAM_A = { id: '7a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f12', name: 'team-a' }
+const LAB = { id: '8a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f13', name: 'lab' }
 
 const codeServer = new FakeCodeServer()
 beforeAll(() => codeServer.start())
@@ -17,7 +19,7 @@ describe('editor container spec', () => {
   it('is exactly the Engine API body of docs/editor.md §4', () => {
     const config = managerConfig({ internalUrl: 'http://orchestrator:3000' })
     const spec = editorContainerSpec(
-      { userId: USER.id, email: USER.email, image: 'ghcr.io/lonetis/scantor-editor:1.4.0', apiKey: 'sk_scantor_editor_abc' },
+      { userId: USER.id, email: USER.email, image: 'ghcr.io/lonetis/scantor-editor:1.4.0', apiKey: 'sk_scantor_editor_abc', groups: [] },
       config,
     )
     expect(spec).toEqual({
@@ -35,6 +37,7 @@ describe('editor container spec', () => {
         'SCANTOR_TOKEN=sk_scantor_editor_abc',
         'SCANTOR_DEV_MODE=remote',
         'SCANTOR_WORKSPACE=/home/coder/workspace',
+        'SCANTOR_GROUP_WORKSPACES=/home/coder/groups',
       ],
       Hostname: 'editor',
       Labels: {
@@ -65,7 +68,7 @@ describe('editor container spec', () => {
         Memory: 2147483648,
         MemorySwap: 2147483648,
         NanoCpus: 2000000000,
-        Tmpfs: { '/tmp': 'rw,nosuid,nodev,size=536870912' },
+        Tmpfs: { '/tmp': 'rw,nosuid,nodev,size=536870912', '/home/coder/groups': 'rw,nosuid,nodev,noexec,size=1048576,mode=755' },
         LogConfig: { Type: 'local', Config: { 'max-size': '10m', 'max-file': '2' } },
         Mounts: [
           { Type: 'volume', Source: 'scantor-editor-home', Target: '/home/coder', VolumeOptions: { Subpath: USER.id } },
@@ -84,9 +87,28 @@ describe('editor container spec', () => {
     expect(spec.HostConfig).not.toHaveProperty('Binds')
   })
 
+  it('mounts each group workspace below the groups tmpfs and opens the multi-root workspace', () => {
+    const spec = editorContainerSpec({ userId: USER.id, email: USER.email, image: 'scantor-editor:dev', apiKey: 'k', groups: [TEAM_A, LAB] }, managerConfig())
+    expect(spec.HostConfig.Mounts).toEqual([
+      { Type: 'volume', Source: 'scantor-editor-home', Target: '/home/coder', VolumeOptions: { Subpath: USER.id } },
+      { Type: 'volume', Source: 'scantor-workspaces', Target: '/home/coder/workspace', VolumeOptions: { Subpath: USER.id } },
+      { Type: 'volume', Source: 'scantor-editor-sockets', Target: '/run/scantor-editor', VolumeOptions: { Subpath: USER.id } },
+      // sorted by name; the subpath is the group's workspace, never another user's
+      { Type: 'volume', Source: 'scantor-workspaces', Target: '/home/coder/groups/lab', VolumeOptions: { Subpath: `groups/${LAB.id}` } },
+      { Type: 'volume', Source: 'scantor-workspaces', Target: '/home/coder/groups/team-a', VolumeOptions: { Subpath: `groups/${TEAM_A.id}` } },
+    ])
+    expect(spec.HostConfig.Tmpfs['/home/coder/groups']).toBe('rw,nosuid,nodev,noexec,size=1048576,mode=755')
+    expect(spec.Env.filter((entry) => entry.startsWith('SCANTOR_'))).toHaveLength(5)
+    expect(spec.Cmd.at(-1)).toBe('/home/coder/.local/share/scantor/scantor.code-workspace')
+    // A group name that is no slug never becomes a mount path.
+    expect(() =>
+      editorContainerSpec({ userId: USER.id, email: USER.email, image: 'i', apiKey: 'k', groups: [{ id: LAB.id, name: '../x' }] }, managerConfig()),
+    ).toThrow(/invalid group name/)
+  })
+
   it('applies the SCANTOR_EDITOR_* limits', () => {
     const spec = editorContainerSpec(
-      { userId: USER.id, email: USER.email, image: 'scantor-editor:dev', apiKey: 'k' },
+      { userId: USER.id, email: USER.email, image: 'scantor-editor:dev', apiKey: 'k', groups: [] },
       managerConfig({ editorMemoryLimitBytes: 1024 ** 3, editorCpus: 0.5, editorPidsLimit: 256, editorTmpfsSizeBytes: 64 * 1024 ** 2 }),
     )
     expect(spec.HostConfig).toMatchObject({
@@ -117,7 +139,8 @@ describe('editor manager', () => {
     })
     expect(doc.apiKeyExpiresAt).toBeInstanceOf(Date)
     expect(doc.lastActivityAt).toBeInstanceOf(Date)
-    expect(world.events.slice(0, 3)).toEqual([`changed ${USER.id}`, `init ${USER.id}`, `prepare ${USER.id}`])
+    expect(world.events.slice(0, 4)).toEqual([`changed ${USER.id}`, `loadGroups ${USER.id}`, `init user:${USER.id}`, `prepare ${USER.id}`])
+    expect(doc.groups).toEqual([])
     expect(world.keys.calls).toEqual([`deleteAll ${USER.id}`, `mint ${USER.id}`])
     expect(world.docker.calls).toEqual([`remove scantor-editor-${USER.id}`, 'imageExists scantor-editor:dev', `create scantor-editor-${USER.id}`])
     const container = world.docker.containers.get(`scantor-editor-${USER.id}`)!
@@ -271,6 +294,116 @@ describe('editor manager', () => {
 
   it('reports a user without an editor document as stopped', async () => {
     const world = createManagerWorld(codeServer, { editorIdleTimeoutMs: 1_800_000 })
-    expect(await world.manager.status(OTHER)).toEqual({ state: 'stopped', startedAt: null, lastActivityAt: null, idleTimeoutMs: 1_800_000, error: null })
+    expect(await world.manager.status(OTHER)).toEqual({
+      state: 'stopped',
+      startedAt: null,
+      lastActivityAt: null,
+      idleTimeoutMs: 1_800_000,
+      error: null,
+      groups: [],
+      restartRequired: false,
+    })
+  })
+})
+
+describe('editor group workspaces', () => {
+  async function running(world: ReturnType<typeof createManagerWorld>): Promise<void> {
+    await world.manager.ensureStarted(USER)
+    await waitFor(async () => (await world.editors.findOne({ _id: USER.id }))?.state === 'running')
+  }
+
+  it('reads the memberships after the starting transition, inits every group workspace and records them before the container', async () => {
+    const world = createManagerWorld(codeServer)
+    world.memberships.set(USER.id, [TEAM_A, LAB])
+    await running(world)
+    expect(world.events.slice(0, 5)).toEqual([
+      `changed ${USER.id}`,
+      `loadGroups ${USER.id}`,
+      `init user:${USER.id}`,
+      `init group:${TEAM_A.id}`,
+      `init group:${LAB.id}`,
+    ])
+    expect((await world.editors.findOne({ _id: USER.id }))!.groups).toEqual([TEAM_A, LAB])
+    const spec = world.docker.containers.get(`scantor-editor-${USER.id}`)!.spec
+    expect(spec.HostConfig.Mounts.map((mount) => mount.Target)).toEqual([
+      '/home/coder',
+      '/home/coder/workspace',
+      '/run/scantor-editor',
+      '/home/coder/groups/lab',
+      '/home/coder/groups/team-a',
+    ])
+    expect(await world.manager.status(USER.id, [LAB.id, TEAM_A.id])).toMatchObject({ state: 'running', groups: [TEAM_A, LAB], restartRequired: false })
+  })
+
+  it('reports restartRequired when the memberships changed since the start, and never for a stopped editor', async () => {
+    const world = createManagerWorld(codeServer)
+    world.memberships.set(USER.id, [TEAM_A])
+    await running(world)
+    expect((await world.manager.status(USER.id, [TEAM_A.id, LAB.id])).restartRequired).toBe(true)
+    expect((await world.manager.status(USER.id, [])).restartRequired).toBe(true)
+    await world.manager.stop(USER.id, 'user')
+    expect(await world.manager.status(USER.id, [TEAM_A.id, LAB.id])).toMatchObject({ state: 'stopped', groups: [], restartRequired: false })
+  })
+
+  it('clears the previous start’s groups at the starting transition and records the new ones', async () => {
+    const world = createManagerWorld(codeServer)
+    world.memberships.set(USER.id, [TEAM_A])
+    await running(world)
+    await world.manager.stop(USER.id, 'user')
+    expect((await world.editors.findOne({ _id: USER.id }))!.groups).toEqual([TEAM_A])
+    world.memberships.set(USER.id, [LAB])
+    // The document right after the transition: until the start records its own set, no group counts as mounted.
+    const transitioned = await world.manager.ensureStarted(USER)
+    expect(transitioned.state).toBe('starting')
+    expect(transitioned.groups).toBeUndefined()
+    await waitFor(async () => (await world.editors.findOne({ _id: USER.id }))?.state === 'running')
+    expect((await world.editors.findOne({ _id: USER.id }))!.groups).toEqual([LAB])
+  })
+
+  it('stops an editor that mounts the group on removal, keeps one that does not', async () => {
+    const world = createManagerWorld(codeServer)
+    world.memberships.set(USER.id, [TEAM_A])
+    await running(world)
+    expect(await world.manager.stopIfMounting(USER.id, LAB.id)).toBe(false)
+    expect((await world.editors.findOne({ _id: USER.id }))!.state).toBe('running')
+    world.events.length = 0
+    expect(await world.manager.stopIfMounting(USER.id, TEAM_A.id)).toBe(true)
+    expect((await world.editors.findOne({ _id: USER.id }))!.state).toBe('stopped')
+    expect(world.docker.containers.size).toBe(0)
+    expect(world.keys.keys.size).toBe(0)
+    expect(world.events).toContain(`teardown ${USER.id}`)
+    // stopped: nothing to do
+    expect(await world.manager.stopIfMounting(USER.id, TEAM_A.id)).toBe(false)
+  })
+
+  it('stops a start that has not recorded its groups yet, and leaves editors from before group workspaces alone', async () => {
+    const world = createManagerWorld(codeServer)
+    const base = {
+      containerId: null,
+      containerName: null,
+      image: 'i',
+      apiKeyId: null,
+      apiKeyExpiresAt: null,
+      startedAt: new Date(),
+      lastActivityAt: null,
+      stoppedAt: null,
+      updatedAt: new Date(),
+      error: null,
+    }
+    await world.editors.insertOne({ _id: USER.id, state: 'starting', ...base })
+    expect(await world.manager.stopIfMounting(USER.id, TEAM_A.id)).toBe(true)
+    expect((await world.editors.findOne({ _id: USER.id }))!.state).toBe('stopped')
+    await world.editors.insertOne({ _id: OTHER, state: 'running', ...base })
+    expect(await world.manager.stopIfMounting(OTHER, TEAM_A.id)).toBe(false)
+    expect((await world.editors.findOne({ _id: OTHER }))!.state).toBe('running')
+  })
+
+  it('binds a targeted stop to the start it judged', async () => {
+    const world = createManagerWorld(codeServer)
+    await running(world)
+    expect(await world.manager.stop(USER.id, 'groupsChanged', { startedAt: new Date(0) })).toBe(false)
+    expect((await world.editors.findOne({ _id: USER.id }))!.state).toBe('running')
+    const { startedAt } = (await world.editors.findOne({ _id: USER.id }))!
+    expect(await world.manager.stop(USER.id, 'groupsChanged', { startedAt: startedAt! })).toBe(true)
   })
 })

@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import { ANALYSIS_STATUSES, EXPORT_FORMATS, JOB_KINDS, JOB_STATES } from '../utils/enums'
-import { pageQueryShape, qBoolean, qInt, qList, userIdFilterShape, waitQueryShape } from './common'
+import { ANALYSIS_STATUSES, EXPORT_FORMATS } from '../utils/enums'
+import { pageQueryShape, qBoolean, qInt, qList, waitQueryShape } from './common'
+import { spaceListQueryShape, withSpaceSelector } from './groups'
 
 // Request schemas of the results area: tags `analyses`, `exports`/`files` and `jobs` (docs/api.md §4.14–§4.16,
 // §5.2). Query documents (filters, projections, pipelines) are accepted as plain JSON objects here and checked by
@@ -130,23 +131,20 @@ export type ExportScanBody = z.infer<typeof exportScanBody>
 
 export const exportScanQuery = z.strictObject({ ...waitQueryShape })
 
-export const listExportsQuery = z.strictObject({
-  ...pageQueryShape,
-  scanId: z.uuid().optional(),
-})
+/** listExports: the space selectors (`group`, `userId`, `mine`; at most one) and the scan. */
+export const listExportsQuery = withSpaceSelector(
+  z.strictObject({
+    ...pageQueryShape,
+    ...spaceListQueryShape,
+    scanId: z.uuid().optional(),
+  }),
+)
 
 export const exportIdParams = z.strictObject({ exportId: z.uuid() })
 
 export const getExportQuery = z.strictObject({ ...waitQueryShape })
 
 // ── jobs ────────────────────────────────────────────────────────────────────
-
-export const listJobsQuery = z.strictObject({
-  ...pageQueryShape,
-  ...userIdFilterShape,
-  kind: z.enum(JOB_KINDS).optional(),
-  state: z.enum(JOB_STATES).optional(),
-})
 
 export const jobIdParams = z.strictObject({ jobId: z.uuid() })
 

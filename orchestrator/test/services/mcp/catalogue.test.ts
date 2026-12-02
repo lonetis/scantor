@@ -1,6 +1,8 @@
 import { buildHttpRequest } from 'mcp-from-openapi'
 import { describe, expect, it } from 'vitest'
+import { formatQualifiedName, QUALIFIED_NAME_MAX_LENGTH } from '#shared/utils/slug'
 import { type CatalogueTool, generateCatalogue, snakeCase, toolsForLevel } from '../../../server/services/mcp/tools'
+import { UNTRUSTED_NOTE } from '../../../server/services/mcp/untrusted'
 import { buildOperationRegistry } from '../../../server/utils/operations'
 import { routeOpenApiDocument } from '../../helpers/route-openapi'
 
@@ -61,6 +63,45 @@ describe('the MCP tool catalogue of the API routes', () => {
     expect(request.method).toBe('PATCH')
     expect(new URL(request.url).pathname).toBe(`/api/nodes/${NODE_ID}/daemon-overrides`)
     expect(JSON.parse(String(request.body))).toEqual({ maxWorkers: 4, dns: { mode: 'disabled', upstreams: null } })
+  })
+
+  it('offers list_groups to read agents, with its filters and the untrusted note', async () => {
+    const list = await tool('list_groups')
+    expect(list).toMatchObject({ operationId: 'listGroups', method: 'GET', path: '/api/groups', requirement: 'read' })
+    expect(list.config.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true })
+    expect(toolsForLevel(await catalogue!, 'read').map((candidate) => candidate.name)).toContain('list_groups')
+    // the description teaches qualified names; descriptions in the result are wrapped
+    expect(list.config.description).toContain('<group>/<name>')
+    expect(list.config.description).toContain(UNTRUSTED_NOTE)
+    expect(list.checkArguments({})).toEqual([])
+    expect(list.checkArguments({ q: 'team', userId: NODE_ID, limit: 10, cursor: 'abc' })).toEqual([])
+    expect(list.checkArguments({ q: 'Team A' }).map((issue) => issue.path)).toEqual(['q'])
+    expect(list.checkArguments({ userId: 'nope' }).map((issue) => issue.path)).toEqual(['userId'])
+    expect(list.checkArguments({ group: 'team-a' })).toContainEqual({ path: 'group', message: 'unknown field' })
+    const request = buildHttpRequest(list.tool, { q: 'team' }, { baseUrl: 'http://127.0.0.1:1' })
+    expect(request.method).toBe('GET')
+    expect(new URL(request.url).pathname).toBe('/api/groups')
+    expect(new URL(request.url).searchParams.get('q')).toBe('team')
+    // neither group administration nor moves are tools
+    const operationIds = (await catalogue!).map((candidate) => candidate.operationId)
+    expect(operationIds.filter((operationId) => /Group|^move[A-Z]/.test(operationId))).toEqual(['listGroups'])
+  })
+
+  it('accepts a qualified name of the longest length wherever a tool takes a task or a script', async () => {
+    catalogue ??= generateCatalogue(routeOpenApiDocument())
+    const longest = formatQualifiedName('g'.repeat(64), 'n'.repeat(64))
+    expect(longest).toHaveLength(QUALIFIED_NAME_MAX_LENGTH)
+    const checked: string[] = []
+    for (const candidate of await catalogue) {
+      const properties = (candidate.tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}
+      for (const field of ['task', 'script'].filter((name) => name in properties)) {
+        const issues = candidate.checkArguments({ [field]: longest }).filter((issue) => issue.path === field)
+        expect(issues, `${candidate.name} ${field}`).toEqual([])
+        checked.push(`${candidate.name}.${field}`)
+      }
+    }
+    expect(checked).toContain('get_task.task')
+    expect(checked).toContain('get_script.script')
   })
 
   it('lets list_nodes include the daemon configuration', async () => {

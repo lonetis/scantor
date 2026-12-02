@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'getJob',
     summary: 'Get a background job',
     description:
-      'Returns one background job (for example the scanDelete or scanRetryFailed job returned with 202 by deleteScan and retryFailedAnalyses): state, progress {done, total}, attempts and the error of a failed job. With wait (seconds) the call returns once the job succeeded, failed or was cancelled (header Scantor-Wait: settled|timeout).',
+      'Returns one background job of your spaces (for example the scanDelete or scanRetryFailed job returned with 202 by deleteScan and retryFailedAnalyses): state, progress {done, total}, attempts and the error of a failed job. A job lives in its subject’s space, so every member of a group sees the jobs of the group’s resources; 404 for a job of another space and, except for admins, for system jobs. With wait (seconds) the call returns once the job succeeded, failed or was cancelled (header Scantor-Wait: settled|timeout).',
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [
@@ -27,13 +27,10 @@ defineRouteMeta({
 })
 
 import { defineEventHandler } from 'h3'
-import type { Filter } from 'mongodb'
 import { getJobQuery, jobIdParams } from '#shared/schemas/analyses'
 import { TERMINAL_JOB_STATES } from '#shared/utils/enums'
-import { toApiJob } from '../../services/jobs/mappers'
-import type { JobDoc } from '../../types/documents'
-import { requireUser } from '../../utils/authz'
-import { apiError } from '../../utils/errors'
+import { toApiJobs } from '../../services/jobs/mappers'
+import { loadOwned, requireUser } from '../../utils/authz'
 import { useCollections } from '../../utils/mongo'
 import { loadWithWait } from '../../utils/wait'
 import { validateParams, validateQuery } from '../../utils/zod'
@@ -43,14 +40,10 @@ export default defineEventHandler(async (event) => {
   const { jobId } = validateParams(event, jobIdParams)
   const { wait } = validateQuery(event, getJobQuery)
   const { jobs } = useCollections()
-  // Jobs of no user (userId null) are visible to admins only; another user's job is 404 (docs/api.md §1.3).
   const id = jobId.toLowerCase()
-  const filter: Filter<JobDoc> = principal.isAdmin ? { _id: id } : { _id: id, userId: principal.user.id }
-  const load = async (): Promise<JobDoc> => {
-    const job = await jobs.findOne(filter)
-    if (!job) throw apiError('notFound', 'job not found')
-    return job
-  }
+  // A job of an accessible space (docs/api.md §1.3); system jobs (spaceId null) never match a user's spaces, so only
+  // admins see them. The memberships are the request's own, so a wait may outlast a removal (docs/auth.md §5.5).
+  const load = () => loadOwned(jobs, id, principal, { what: 'job' })
   const job = await loadWithWait(event, {
     waitSeconds: wait,
     userId: principal.user.id,
@@ -58,5 +51,5 @@ export default defineEventHandler(async (event) => {
     settled: (current) => (TERMINAL_JOB_STATES as readonly string[]).includes(current.state),
     watch: { collection: jobs as never, id },
   })
-  return toApiJob(job)
+  return (await toApiJobs([job]))[0]!
 })

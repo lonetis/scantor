@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DELETE_SLICE_MS, deleteScanAnalyses, yieldToWaitingDeletes } from '../../../server/services/scans/delete'
-import type { AnalysisDoc, JobDoc } from '../../../server/types/documents'
-import { JobDeferredError } from '../../../server/utils/jobs'
+import { DELETE_SLICE_MS, deleteScanAnalyses, scanDeleteJobKind, yieldToWaitingDeletes } from '../../../server/services/scans/delete'
+import type { AnalysisDoc, JobDoc, ScanDoc } from '../../../server/types/documents'
+import type { Config } from '../../../server/utils/config'
+import { type JobContext, JobDeferredError } from '../../../server/utils/jobs'
+import { useLogger } from '../../../server/utils/logger'
 import { FakeCollection } from '../../helpers/fake-collection'
-import { analysisDoc, T0 } from './fixtures'
+import { analysisDoc, scanDoc, T0 } from './fixtures'
 
 // The scanDelete job (docs/data-model.md §4.12, docs/architecture.md §11.3): two slots, and a job that deleted
 // analyses for DELETE_SLICE_MS gives its slot to waiting deletions between batches, so a large scan does not hold
@@ -27,10 +29,18 @@ class BatchedAnalyses extends FakeCollection<AnalysisDoc> {
   }
 }
 
-const store = { jobs: new FakeCollection<JobDoc>('jobs'), analyses: new BatchedAnalyses('analyses') }
+const store = { jobs: new FakeCollection<JobDoc>('jobs'), analyses: new BatchedAnalyses('analyses'), scans: new FakeCollection<ScanDoc>('scans') }
 
 vi.mock('../../../server/utils/mongo', () => ({
-  useCollections: () => ({ jobs: store.jobs.asCollection(), analyses: store.analyses.asCollection() }),
+  useCollections: () => ({ jobs: store.jobs.asCollection(), analyses: store.analyses.asCollection(), scans: store.scans.asCollection() }),
+}))
+/** Each call: the upload ids and the scan's state at that moment. */
+const orphanCalls = vi.hoisted(() => [] as { uploadIds: string[]; state: string | undefined }[])
+vi.mock('../../../server/services/uploads/orphans', () => ({
+  deleteOrphanedUploads: async (uploadIds: readonly string[]) => {
+    orphanCalls.push({ uploadIds: [...uploadIds], state: store.scans.docs[0]?.state as string | undefined })
+    return 0
+  },
 }))
 
 function job(id: string, overrides: Partial<JobDoc> = {}): JobDoc {
@@ -111,5 +121,29 @@ describe('deleteScanAnalyses', () => {
     await deleteScanAnalyses(SCAN_ID, 4, async (afterSeq, deleted, more) => void batches.push([afterSeq, deleted, more]), undefined, 3)
     expect(batches).toEqual([[4, 2, false]])
     expect(store.analyses.docs).toHaveLength(6)
+  })
+})
+
+describe('scanDelete finish phase', () => {
+  beforeEach(async () => {
+    await store.scans.deleteMany({})
+    await store.jobs.deleteMany({})
+    orphanCalls.length = 0
+  })
+
+  it('hands the scan’s uploads to the orphan cleanup before the tombstone drops them', async () => {
+    await store.scans.insertOne(scanDoc({ _id: SCAN_ID, state: 'deleting', uploadIds: ['u-1', 'u-2'] }))
+    const deletion = job('delete', { cursor: { phase: 'finish' } })
+    const ctx = {
+      job: deletion,
+      log: useLogger('test'),
+      config: { tombstoneDays: 7 } as Config,
+      signal: new AbortController().signal,
+      saveCursor: async () => {},
+      setProgress: async () => {},
+    } satisfies JobContext
+    await scanDeleteJobKind.handler(deletion, ctx)
+    expect(orphanCalls).toEqual([{ uploadIds: ['u-1', 'u-2'], state: 'deleting' }])
+    expect(store.scans.docs[0]).toMatchObject({ state: 'deleted', uploadIds: [] })
   })
 })

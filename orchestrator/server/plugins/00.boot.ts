@@ -14,6 +14,7 @@ import {
   WORKSPACES_VOLUME,
 } from '../utils/docker'
 import { resetEventSinks } from '../utils/event-sinks'
+import { resetGroupMembershipHooks } from '../utils/groups'
 import { resetJobKinds } from '../utils/jobs'
 import { configureLogger, useLogger } from '../utils/logger'
 import { closeLoopbackListener, setLoopbackHandler } from '../utils/loopback'
@@ -36,6 +37,7 @@ export default defineNitroPlugin((nitroApp) => {
   resetEventSinks()
   resetUserPurgeSteps()
   resetUserLockoutHooks()
+  resetGroupMembershipHooks()
 
   setOpenApiDocumentLoader(async () => {
     const response = await nitroApp.localFetch('/api/docs/openapi.json')

@@ -15,7 +15,7 @@ import { generateNodeToken, invalidateNodeTokenCache } from '../../utils/node-to
 import { decodeCursor, encodeCursor, findPage, pageLimit } from '../../utils/pagination'
 import { scantorVersion } from '../../utils/version'
 import { notifyAssignmentsChanged } from './assignments'
-import { recordEvent } from './events'
+import { NODE_EVENT_SPACE, recordEvent } from './events'
 import { buildNodeJoin, NODE_TOKEN_PLACEHOLDER } from './join'
 import { type ApiNodeOptions, toApiEvent, toApiNode, toApiWorker } from './mappers'
 import {
@@ -187,7 +187,10 @@ export async function rotateNodeToken(nodeId: string, log: Logger): Promise<Node
   )
   invalidateNodeTokenCache()
   if (!updated) throw apiError('notFound', 'node not found')
-  await recordEvent({ type: 'node.tokenRotated', level: 'warning', nodeId: node._id, message: `the token of node ${node.name} was rotated`, at: now }, log)
+  await recordEvent(
+    { type: 'node.tokenRotated', level: 'warning', ...NODE_EVENT_SPACE, nodeId: node._id, message: `the token of node ${node.name} was rotated`, at: now },
+    log,
+  )
   const [apiNode] = await toApiNodes([updated])
   return { node: apiNode!, token: generated.token, join: buildNodeJoin(generated.token, joinSettings()) }
 }
@@ -204,14 +207,18 @@ export async function revokeNodeToken(nodeId: string, log: Logger): Promise<Node
   invalidateNodeTokenCache()
   const lost = await markNodeWorkersLost(node._id, 'nodeRevoked', now)
   if (lost.length > 0) await notifyAssignmentsChanged(node._id)
-  await recordEvent({
-    type: 'node.revoked',
-    level: 'warning',
-    nodeId: node._id,
-    message: `the token of node ${node.name} was revoked; ${lost.length} worker${lost.length === 1 ? '' : 's'} lost`,
-    data: { lostWorkers: lost.length },
-    at: now,
-  }, log)
+  await recordEvent(
+    {
+      type: 'node.revoked',
+      level: 'warning',
+      ...NODE_EVENT_SPACE,
+      nodeId: node._id,
+      message: `the token of node ${node.name} was revoked; ${lost.length} worker${lost.length === 1 ? '' : 's'} lost`,
+      data: { lostWorkers: lost.length },
+      at: now,
+    },
+    log,
+  )
   return loadApiNode(node._id)
 }
 
@@ -292,6 +299,7 @@ export async function updateNodeDaemonOverrides(nodeId: string, patch: UpdateNod
       {
         type: 'node.daemonOverridesChanged',
         level: 'info',
+        ...NODE_EVENT_SPACE,
         nodeId: node._id,
         message: `the daemon overrides of node ${node.name} changed: ${keys.join(', ')}`,
         data: { by: adminId, keys, cleared: false },
@@ -332,6 +340,7 @@ export async function deleteNodeDaemonOverrides(nodeId: string, adminId: string,
       {
         type: 'node.daemonOverridesChanged',
         level: 'info',
+        ...NODE_EVENT_SPACE,
         nodeId: node._id,
         message: `the daemon overrides of node ${node.name} were reset: ${keys.join(', ')}`,
         data: { by: adminId, keys, cleared: true },

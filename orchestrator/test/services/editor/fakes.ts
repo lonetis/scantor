@@ -7,7 +7,9 @@ import type { EditorContainerSpec, EditorContainerState, EditorContainerSummary,
 import type { EditorKeyStore, MintedEditorKey } from '../../../server/services/editor/keys'
 import { EditorManager, type EditorManagerConfig } from '../../../server/services/editor/manager'
 import { EditorSocketUnavailableError } from '../../../server/services/editor/socket'
+import { spaceKey } from '../../../server/services/helpers/space'
 import type { EditorDoc } from '../../../server/types/documents'
+import type { GroupRef } from '#shared/types/groups'
 import { parseConfig } from '../../../server/utils/config'
 import { useLogger } from '../../../server/utils/logger'
 import { FakeCollection } from '../../helpers/fake-collection'
@@ -132,6 +134,8 @@ export interface ManagerWorld {
   codeServer: FakeCodeServer
   config: EditorManagerConfig
   events: string[]
+  /** the current memberships per user, as the start reads them (`loadGroups`) */
+  memberships: Map<string, GroupRef[]>
 }
 
 export function managerConfig(overrides: Partial<EditorManagerConfig> = {}): EditorManagerConfig {
@@ -146,6 +150,7 @@ export function createManagerWorld(codeServer: FakeCodeServer, overrides: Partia
   const config = managerConfig(overrides)
   docker.images.add(`${config.imagePrefix}scantor-editor:${config.imageTag}`)
   const events: string[] = []
+  const memberships = new Map<string, GroupRef[]>()
   const manager = new EditorManager({
     editors: editors.asCollection(),
     config,
@@ -163,8 +168,12 @@ export function createManagerWorld(codeServer: FakeCodeServer, overrides: Partia
         return codeServer.connect()
       },
     },
-    ensureUserDirs: async (userId) => {
-      events.push(`init ${userId}`)
+    ensureSpaceDirs: async (space) => {
+      events.push(`init ${spaceKey(space)}`)
+    },
+    loadGroups: async (userId) => {
+      events.push(`loadGroups ${userId}`)
+      return memberships.get(userId) ?? []
     },
     hooks: {
       onStateChanged: (userId) => events.push(`changed ${userId}`),
@@ -173,7 +182,7 @@ export function createManagerWorld(codeServer: FakeCodeServer, overrides: Partia
     log: useLogger('test'),
     pollIntervalMs: 10,
   })
-  return { manager, editors, docker, keys, codeServer, config, events }
+  return { manager, editors, docker, keys, codeServer, config, events, memberships }
 }
 
 /** Waits until `predicate` holds (polling every 5 ms, at most `timeoutMs`). */

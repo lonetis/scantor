@@ -2,11 +2,13 @@ import type { Socket } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Collection } from 'mongodb'
 import type { EditorStatus } from '#shared/types/editor'
+import type { GroupRef } from '#shared/types/groups'
 import type { EditorDoc } from '../../types/documents'
 import type { Config } from '../../utils/config'
 import { apiError } from '../../utils/errors'
 import type { Logger } from '../../utils/logger'
 import { isoDateOrNull } from '../../utils/serialize'
+import { groupSpace, personalSpace, type WorkspaceSpace } from '../helpers/space'
 import { type EditorContainerConfig, type EditorDocker, editorContainerName, editorContainerSpec, editorImageRef } from './container'
 import { probeEditorHealth } from './health'
 import type { EditorKeyStore } from './keys'
@@ -23,9 +25,15 @@ import type { EditorKeyStore } from './keys'
  * in-flight start of the same user and waits for it before it tears down, so a superseded start never races the
  * teardown. Teardown always deletes the user's editor keys and closes the proxy, even when Docker fails; a failed
  * teardown leaves the editor `stopping` and the reaper retries it.
+ *
+ * Group workspaces: a start reads the user's memberships only after the `starting` transition and records them in
+ * `editors.groups` before it creates the container (which mounts exactly those groups), and the transition clears
+ * the previous start's set. So a membership removal either happened before the read (the group is not mounted), or
+ * finds the editor `starting` without a recorded set, or finds the group recorded; `stopIfMounting` stops the editor in
+ * the last two cases (docs/editor.md §6.3).
  */
 
-export type EditorStopReason = 'user' | 'idle' | 'keyExpired' | 'banned' | 'userDeleted' | 'startFailed' | 'orphan'
+export type EditorStopReason = 'user' | 'idle' | 'keyExpired' | 'banned' | 'userDeleted' | 'startFailed' | 'orphan' | 'groupsChanged'
 
 export type EditorManagerConfig = EditorContainerConfig &
   Pick<Config, 'editorMaxRunning' | 'editorStartTimeoutMs' | 'editorIdleTimeoutMs'>
@@ -54,8 +62,10 @@ export interface EditorManagerDeps {
   docker: EditorDocker
   keys: EditorKeyStore
   sockets: EditorSocketOperations
-  /** workspace helper `init` (orchestrator tasks area; cached per user per process) */
-  ensureUserDirs(userId: string): Promise<void>
+  /** workspace helper `init` of a space (cached per space per process): the user's and each mounted group's */
+  ensureSpaceDirs(space: WorkspaceSpace): Promise<void>
+  /** the user's current memberships (live groups, read fresh): the group workspaces a start mounts */
+  loadGroups(userId: string): Promise<GroupRef[]>
   hooks: EditorManagerHooks
   log: Logger
   now?: () => number
@@ -97,6 +107,16 @@ function errorMessage(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 1024)
 }
 
+function isLive(doc: Pick<EditorDoc, 'state'> | null | undefined): boolean {
+  return doc?.state === 'starting' || doc?.state === 'running'
+}
+
+/** True when the mounted groups differ from the current memberships (added or removed groups). */
+export function groupsDiffer(mounted: readonly GroupRef[], current: readonly string[]): boolean {
+  const ids = new Set(mounted.map((group) => group.id))
+  return ids.size !== new Set(current).size || current.some((id) => !ids.has(id))
+}
+
 export class EditorManager {
   private readonly starts = new Map<string, { controller: AbortController; done: Promise<void> }>()
 
@@ -106,15 +126,22 @@ export class EditorManager {
     return this.deps.now?.() ?? Date.now()
   }
 
-  /** `getEditor` (docs/api.md §4.18): a user without a document has a stopped editor. */
-  async status(userId: string): Promise<EditorStatus> {
+  /**
+   * `getEditor` (docs/api.md §4.18): a user without a document has a stopped editor. `groups` are the group workspaces a
+   * starting or running editor mounts (empty otherwise, and while a start has not read the memberships yet);
+   * `restartRequired` is true when they differ from `currentGroupIds` (the caller's memberships of this request).
+   */
+  async status(userId: string, currentGroupIds: readonly string[] = []): Promise<EditorStatus> {
     const doc = await this.deps.editors.findOne({ _id: userId })
+    const mounted = isLive(doc) ? doc?.groups : undefined
     return {
       state: doc?.state ?? 'stopped',
       startedAt: isoDateOrNull(doc?.startedAt),
       lastActivityAt: isoDateOrNull(doc?.lastActivityAt),
       idleTimeoutMs: this.deps.config.editorIdleTimeoutMs,
       error: doc?.error ?? null,
+      groups: (mounted ?? []).map((group) => ({ id: group.id, name: group.name })),
+      restartRequired: mounted !== undefined && groupsDiffer(mounted, currentGroupIds),
     }
   }
 
@@ -138,6 +165,8 @@ export class EditorManager {
           {
             $set: { state: 'starting', startedAt: now, image: editorImageRef(config), error: null, updatedAt: now },
             $setOnInsert: { containerId: null, containerName: null, apiKeyId: null, apiKeyExpiresAt: null, lastActivityAt: null, stoppedAt: null },
+            // The groups of the previous start: this start records its own after reading the memberships.
+            $unset: { groups: '' },
           },
           { upsert: true, returnDocument: 'after' },
         )
@@ -198,7 +227,17 @@ export class EditorManager {
     }
     try {
       step()
-      await this.deps.ensureUserDirs(user.id)
+      // Read after the `starting` transition and recorded before the container exists (see the header).
+      const groups = await this.deps.loadGroups(user.id)
+      step()
+      const recorded = await editors.updateOne(guard, { $set: { groups, updatedAt: new Date(this.now()) } })
+      if (recorded.matchedCount === 0) throw new StartSuperseded()
+      // Docker refuses a missing subpath: every mounted workspace exists before the container is created.
+      await this.deps.ensureSpaceDirs(personalSpace(user.id))
+      for (const group of groups) {
+        step()
+        await this.deps.ensureSpaceDirs(groupSpace(group.id))
+      }
       step()
       await sockets.prepare(user.id)
       step()
@@ -215,7 +254,9 @@ export class EditorManager {
         await docker.pullImage(doc.image)
         step()
       }
-      const containerId = await docker.createAndStart(editorContainerSpec({ userId: user.id, email: user.email, image: doc.image, apiKey: key.key }, config))
+      const containerId = await docker.createAndStart(
+        editorContainerSpec({ userId: user.id, email: user.email, image: doc.image, apiKey: key.key, groups }, config),
+      )
       step()
       await this.waitReady(user.id, containerName, signal)
       const now = new Date(this.now())
@@ -293,17 +334,33 @@ export class EditorManager {
 
   /**
    * Stops the user's editor (docs/editor.md §6.3): `starting|running → stopping`, teardown, `stopped`. Nothing
-   * happens when the editor is not starting or running. A failed teardown leaves it `stopping` and rethrows.
+   * happens when the editor is not starting or running, or, with `startedAt`, when it is another start than the one the
+   * caller decided on. A failed teardown leaves it `stopping` and rethrows. Returns whether this call stopped it.
    */
-  async stop(userId: string, reason: EditorStopReason): Promise<void> {
+  async stop(userId: string, reason: EditorStopReason, options: { startedAt?: Date } = {}): Promise<boolean> {
     const claimed = await this.deps.editors.findOneAndUpdate(
-      { _id: userId, state: { $in: [...LIVE_STATES] } },
+      { _id: userId, state: { $in: [...LIVE_STATES] }, ...(options.startedAt ? { startedAt: options.startedAt } : {}) },
       { $set: { state: 'stopping', updatedAt: new Date(this.now()) } },
     )
-    if (!claimed) return
+    if (!claimed) return false
     // Cookies stop working at once; the reaper's 5 s state cache elsewhere follows within 5 s.
     this.deps.hooks.onStateChanged(userId)
     await this.finishStop(userId, reason)
+    return true
+  }
+
+  /**
+   * The membership hook (a removal from the group, or its deletion; docs/editor.md §6.3): stops the user's editor when
+   * it mounts the group's workspace, or may mount it (a start that has not recorded its groups yet), so no ex-member
+   * keeps a bind mount of the group. Editors that do not mount the group keep running. Returns whether it stopped one.
+   */
+  async stopIfMounting(userId: string, groupId: string): Promise<boolean> {
+    const doc = await this.deps.editors.findOne({ _id: userId }, { projection: { state: 1, startedAt: 1, groups: 1 } })
+    if (!doc || !isLive(doc)) return false
+    // A running editor always recorded its groups; one without them predates group workspaces and mounts none.
+    const mounts = doc.groups === undefined ? doc.state === 'starting' : doc.groups.some((group) => group.id === groupId)
+    if (!mounts) return false
+    return this.stop(userId, 'groupsChanged', doc.startedAt ? { startedAt: doc.startedAt } : {})
   }
 
   /** The reaper's retry of a stop that has been `stopping` since before `olderThan` (docs/editor.md §6.4). */

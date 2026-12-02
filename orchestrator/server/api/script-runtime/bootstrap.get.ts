@@ -48,7 +48,10 @@ defineRouteMeta({
         description: 'The request did not come from a script-run container',
         content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
       },
-      404: { description: 'A scan of the run no longer exists', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      404: {
+        description: 'A scan of the run no longer exists or left the run’s space',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+      },
     },
   },
 })

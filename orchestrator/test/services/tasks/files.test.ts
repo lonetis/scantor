@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { writeTaskFilesBody } from '#shared/schemas/tasks'
-import { taskPathProblem, writeTaskFiles } from '../../../server/services/tasks/files'
+import { deleteTaskFile, taskPathProblem, writeTaskFiles } from '../../../server/services/tasks/files'
 import type { TaskDoc } from '../../../server/types/documents'
 import { readRepoFile } from '../../helpers/repo'
 
@@ -31,7 +31,28 @@ describe('writeTaskFiles', () => {
   it('answers an empty file path with 422 invalidPath, before any helper runs', async () => {
     // The body schema leaves the keys to the path rules, so the empty path is not a validation failure.
     const body = writeTaskFilesBody.parse({ files: { '': 'x', 'main.py': 'print(1)\n' } })
-    const task = { _id: 't1', userId: 'u1', name: 'echo' } as TaskDoc
-    await expect(writeTaskFiles(task, body.files)).rejects.toMatchObject({ code: 'invalidPath', statusCode: 422, details: { path: '' } })
+    const task = { _id: 't1', userId: 'u1', spaceId: 'u1', groupId: null, name: 'echo' } as TaskDoc
+    await expect(writeTaskFiles(task, 'u1', body.files)).rejects.toMatchObject({ code: 'invalidPath', statusCode: 422, details: { path: '' } })
+  })
+})
+
+describe('file writes of a task being moved', () => {
+  // Like the scripts (assertScriptNotMoving): 409 invalidState before any helper runs, never a 404 from the old space.
+  const moving = {
+    _id: 't1',
+    userId: 'u1',
+    spaceId: 'g1',
+    groupId: 'g1',
+    name: 'echo',
+    moving: { from: { spaceId: 'u1', groupId: null }, to: { spaceId: 'g1', groupId: 'g1' }, at: new Date() },
+  } as TaskDoc
+  const refused = { code: 'invalidState', statusCode: 409, details: { state: 'moving', allowed: ['idle'] } }
+
+  it('refuses writeTaskFiles', async () => {
+    await expect(writeTaskFiles(moving, 'u1', { 'main.py': 'print(1)\n' })).rejects.toMatchObject(refused)
+  })
+
+  it('refuses deleteTaskFile', async () => {
+    await expect(deleteTaskFile(moving, 'u1', { path: 'main.py', recursive: false })).rejects.toMatchObject(refused)
   })
 })

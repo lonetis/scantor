@@ -35,9 +35,10 @@ beforeEach(() => {
     log: useLogger('helpers'),
     slots: new Semaphore(2),
     userSlots: new KeyedSemaphore(2),
-    userLocks: new KeyedRwLock(),
-    initialized: new Set([USER]),
+    spaceLocks: new KeyedRwLock(),
+    initialized: new Set([`user:${USER}`]),
     initializing: new Map(),
+    isLiveGroup: async () => true,
   })
 })
 
@@ -53,7 +54,7 @@ describe('helper metrics', () => {
       runningDuringRun = helpersRunning.get()
       return { exitCode: 0, stdout: Buffer.from('{}'), stderr: '' }
     })
-    await executeHelper('list', { userId: USER, args: ['--archive'] })
+    await executeHelper('list', { actorId: USER, args: ['--archive'] })
     expect(runningDuringRun).toBe(1)
     expect(helpersRunning.get()).toBe(0)
     expect(runsOf('list', 'ok')).toBe(before + 1)
@@ -63,9 +64,9 @@ describe('helper metrics', () => {
     const errors = runsOf('read', 'error')
     const timeouts = runsOf('read', 'timeout')
     run.mockResolvedValueOnce({ exitCode: 1, stdout: Buffer.from('{"error":{}}'), stderr: '' })
-    await executeHelper('read', { userId: USER, args: ['--archive'] })
+    await executeHelper('read', { actorId: USER, args: ['--archive'] })
     run.mockRejectedValueOnce(new HelperTimeoutError(1000))
-    await expect(executeHelper('read', { userId: USER, args: ['--archive'] })).rejects.toMatchObject({ statusCode: 500 })
+    await expect(executeHelper('read', { actorId: USER, args: ['--archive'] })).rejects.toMatchObject({ statusCode: 500 })
     expect(runsOf('read', 'error')).toBe(errors + 1)
     expect(runsOf('read', 'timeout')).toBe(timeouts + 1)
     expect(helpersRunning.get()).toBe(0)

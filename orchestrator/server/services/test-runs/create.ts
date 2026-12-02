@@ -8,9 +8,10 @@ import { useCollections } from '../../utils/mongo'
 import { decryptSecret, encryptSecret } from '../../utils/secrets'
 import { SETTINGS_FALLBACKS } from '../configs/settings'
 import type { ConfigSecrets } from '../configs/validate'
+import { followTaskSpace } from '../tasks/follow'
 
 // Test-run creation (`testTask`, docs/tasks.md §11.1 step 1, docs/data-model.md §4.3): inserts the test run `queued`
-// with its `testRun` job. Which config values are secrets is known only once the draft image is described, so the
+// with its `testRun` job, both in the task's space and created by the starting user (`userId`, the acting user). Which config values are secrets is known only once the draft image is described, so the
 // requested configs are kept encrypted as a whole (`secrets.request`) until the run is terminal; each job attempt
 // validates them, then `input` holds the masked configs and `secrets` also the encrypted `writeOnly` values per
 // pointer.
@@ -58,8 +59,13 @@ function configBytes(value: unknown): number {
   return value === undefined ? 0 : Buffer.byteLength(JSON.stringify(value), 'utf8')
 }
 
-/** Inserts a queued test run of the current workspace and its `testRun` job. */
-export async function createTestRun(task: TaskDoc, body: TestTaskBody, config: Pick<Config, 'maxScanConfigBytes' | 'testRunRetentionDays'>): Promise<TestRunDoc> {
+/** Inserts a queued test run of the current workspace and its `testRun` job, started by `actorId`. */
+export async function createTestRun(
+  task: TaskDoc,
+  actorId: string,
+  body: TestTaskBody,
+  config: Pick<Config, 'maxScanConfigBytes' | 'testRunRetentionDays'>,
+): Promise<TestRunDoc> {
   for (const kind of ['taskConfig', 'scanConfig', 'analysisConfig'] as const) {
     const bytes = configBytes(body[kind])
     if (bytes > config.maxScanConfigBytes) throw apiError('payloadTooLarge', `${kind} exceeds ${config.maxScanConfigBytes} bytes`, { limit: config.maxScanConfigBytes, actual: bytes })
@@ -74,10 +80,19 @@ export async function createTestRun(task: TaskDoc, body: TestTaskBody, config: P
     ...(body.analysisConfig === undefined ? {} : { analysisConfig: body.analysisConfig }),
     ...(body.timeoutMs === undefined ? {} : { timeoutMs: body.timeoutMs }),
   }
-  const { job } = await createJob({ kind: 'testRun', userId: task.userId, subject: { kind: 'testRun', id }, params: { testRunId: id } })
+  const { job } = await createJob({
+    kind: 'testRun',
+    userId: actorId,
+    spaceId: task.spaceId,
+    groupId: task.groupId,
+    subject: { kind: 'testRun', id },
+    params: { testRunId: id },
+  })
   const doc: TestRunDoc = {
     _id: id,
-    userId: task.userId,
+    userId: actorId,
+    spaceId: task.spaceId,
+    groupId: task.groupId,
     taskId: task._id,
     taskName: task.name,
     state: 'queued',
@@ -103,5 +118,7 @@ export async function createTestRun(task: TaskDoc, body: TestTaskBody, config: P
     expiresAt: new Date(now.getTime() + config.testRunRetentionDays * 86_400_000),
   }
   await testRuns.insertOne(doc)
+  // A move that cascaded before this insert would leave the run and its job in the old space.
+  Object.assign(doc, await followTaskSpace(task._id, doc, { collection: 'testRuns', id, jobId: job._id }))
   return doc
 }

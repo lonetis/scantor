@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'listScans',
     summary: 'List scans',
     description:
-      'Lists your scans, newest first, with progress, live statistics and the number of active conditions. Deleting and deleted scans are hidden unless the state filter names them. Filter by state (comma-separated, for example running,paused), by task (id or name) and by q (case-insensitive substring of the scan name). Admins see every user\'s scans and may filter with userId. Page with cursor and limit. Use getScan for the full scan with configs, settings, scheduling and conditions.',
+      "Lists the scans of your personal space and of your groups, newest first, with progress, live statistics and the number of active conditions. Deleting and deleted scans are hidden unless the state filter names them. Narrow to one space with group (a group id or name), userId (your own id: only your personal space) or mine=true; at most one of them. Filter by state (comma-separated, for example running,paused), by task (an id, a qualified name <group>/<name>, or a bare name that matches every task of that name in the listed spaces) and by q (case-insensitive substring of the scan name). Admins see every scan, may select any group or any user's personal space with userId, and mine=true limits them to their own spaces. Page with cursor and limit. Use getScan for the full scan with configs, settings, scheduling and conditions.",
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
@@ -15,11 +15,31 @@ defineRouteMeta({
         description: 'Comma-separated scan states: creating, running, paused, completed, failed, cancelled, deleting, deleted.',
         schema: { type: 'string', maxLength: 200 },
       },
-      { name: 'task', in: 'query', required: false, description: 'A task id or one of your task names.', schema: { type: 'string', maxLength: 64 } },
+      {
+        name: 'task',
+        in: 'query',
+        required: false,
+        description: 'A task id, a qualified group task name <group>/<name>, or a bare task name.',
+        schema: { type: 'string', maxLength: 129 },
+      },
       { name: 'q', in: 'query', required: false, description: 'Case-insensitive substring of the scan name.', schema: { type: 'string', maxLength: 64 } },
       { name: 'cursor', in: 'query', required: false, schema: { type: 'string' } },
       { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 200, default: 50 } },
-      { name: 'userId', in: 'query', required: false, description: 'Admins only: the owner to list.', schema: { type: 'string', format: 'uuid' } },
+      {
+        name: 'group',
+        in: 'query',
+        required: false,
+        description: 'Only this group space (a group id or name; one of your groups, admins: any).',
+        schema: { type: 'string', maxLength: 64 },
+      },
+      {
+        name: 'userId',
+        in: 'query',
+        required: false,
+        description: 'Only this user’s personal space (others than admins: only their own id).',
+        schema: { type: 'string', format: 'uuid' },
+      },
+      { name: 'mine', in: 'query', required: false, description: 'Only your personal space and your groups (for admins).', schema: { type: 'boolean' } },
     ],
     responses: {
       200: {
@@ -34,8 +54,12 @@ defineRouteMeta({
           },
         },
       },
-      400: { description: 'Invalid query', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      400: {
+        description: 'Invalid query or more than one of group, userId and mine',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+      },
       403: { description: 'userId of another user without admin power', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      404: { description: 'A group or a qualified task you cannot see', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
     },
     $global: {
       components: {
@@ -84,15 +108,42 @@ defineRouteMeta({
           },
           ScanSummary: {
             type: 'object',
-            required: ['id', 'userId', 'task', 'revision', 'state', 'stateReason', 'settings', 'progress', 'stats', 'conditionsCount', 'createdAt', 'completedAt'],
+            required: [
+              'id',
+              'userId',
+              'groupId',
+              'group',
+              'ownerId',
+              'task',
+              'revision',
+              'state',
+              'stateReason',
+              'settings',
+              'progress',
+              'stats',
+              'conditionsCount',
+              'createdAt',
+              'completedAt',
+            ],
             properties: {
               id: { type: 'string', format: 'uuid' },
-              userId: { type: 'string', format: 'uuid' },
+              userId: { type: 'string', format: 'uuid', description: 'The creator: the user who started the scan (or restarted the original).' },
+              groupId: { type: ['string', 'null'], format: 'uuid', description: 'The group space of the scan; null for a personal space.' },
+              group: { anyOf: [{ $ref: '#/components/schemas/GroupRef' }, { type: 'null' }] },
+              ownerId: { type: ['string', 'null'], format: 'uuid', description: 'The user whose personal space holds the scan; null for a group scan.' },
               name: { type: ['string', 'null'] },
               task: { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' } } },
               revision: {
                 type: 'object',
-                properties: { id: { type: 'string', format: 'uuid' }, number: { type: 'integer' }, ref: { type: 'string', description: '<task>@<number>' } },
+                properties: {
+                  id: { type: 'string', format: 'uuid' },
+                  number: { type: 'integer' },
+                  ref: {
+                    type: 'string',
+                    description:
+                      '<task>@<number>; <group>/<task>@<number> for a task of a group you can access (members, admins); the bare <task>@<number> otherwise',
+                  },
+                },
               },
               state: { type: 'string', enum: ['creating', 'running', 'paused', 'completed', 'failed', 'cancelled', 'deleting', 'deleted'] },
               stateReason: { $ref: '#/components/schemas/StateReason' },
@@ -110,6 +161,9 @@ defineRouteMeta({
             required: [
               'id',
               'userId',
+              'groupId',
+              'group',
+              'ownerId',
               'task',
               'revision',
               'state',
@@ -136,7 +190,10 @@ defineRouteMeta({
             ],
             properties: {
               id: { type: 'string', format: 'uuid' },
-              userId: { type: 'string', format: 'uuid' },
+              userId: { type: 'string', format: 'uuid', description: 'The creator: the user who started the scan (or restarted the original).' },
+              groupId: { type: ['string', 'null'], format: 'uuid', description: 'The group space of the scan; null for a personal space.' },
+              group: { anyOf: [{ $ref: '#/components/schemas/GroupRef' }, { type: 'null' }] },
+              ownerId: { type: ['string', 'null'], format: 'uuid', description: 'The user whose personal space holds the scan; null for a group scan.' },
               name: { type: ['string', 'null'] },
               task: { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' } } },
               revision: {
@@ -144,7 +201,11 @@ defineRouteMeta({
                 properties: {
                   id: { type: 'string', format: 'uuid' },
                   number: { type: 'integer' },
-                  ref: { type: 'string' },
+                  ref: {
+                    type: 'string',
+                    description:
+                      '<task>@<number>; <group>/<task>@<number> for a task of a group you can access (members, admins); the bare <task>@<number> otherwise',
+                  },
                   language: { type: 'string' },
                   repository: { type: 'string' },
                   digest: { type: 'string' },

@@ -65,9 +65,9 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { scanId } = validateParams(event, scanResultsParams)
   const { wait } = validateQuery(event, exportScanQuery)
-  const body = await validateBody(event, exportScanBody)
   const scan = await loadOwnedScan(principal, scanId)
-  const created = await createExport(scan, body, useConfig())
+  const body = await validateBody(event, exportScanBody)
+  const created = await createExport(scan, body, useConfig(), principal.user.id)
   const doc = await loadWithWait(event, {
     waitSeconds: wait,
     userId: principal.user.id,

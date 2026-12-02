@@ -25,7 +25,8 @@ import { unsealScriptRunSecrets } from './secrets'
  * GET /api/script-runtime/bootstrap (docs/scripts.md, docs/api.md): everything the script needs once at start. The
  * secrets are decrypted here and nowhere else (security.md SEC-1). Every scan of the run is listed in request order
  * with its newest seq, its status counts, the result and analysis config schemas and the paths of embedded FileRefs
- * and secrets of its revision; a scan that was deleted meanwhile is 404 (deleting a scan cancels its script runs).
+ * and secrets of its revision; a scan that was deleted or moved out of the run's space meanwhile is 404 (deleting a
+ * scan cancels its script runs; a scan bound by an active run cannot be moved).
  * A run restarted with `resume` also gets the checkpoint and the stored outputs of the run it continues.
  */
 
@@ -97,10 +98,10 @@ async function bootstrapScan(scan: ScanDoc, revision: RevisionView | undefined, 
   }
 }
 
-/** The scans of the run in request order; 404 when one is no longer the owner's or is being deleted. */
-async function runScans(run: Pick<ScriptRunDoc, 'userId' | 'scanIds'>): Promise<ScanDoc[]> {
+/** The scans of the run in request order; 404 when one is no longer in the run's space or is being deleted. */
+async function runScans(run: Pick<ScriptRunDoc, 'spaceId' | 'scanIds'>): Promise<ScanDoc[]> {
   const found = await useCollections()
-    .scans.find({ _id: { $in: run.scanIds }, userId: run.userId, state: { $nin: ['deleting', 'deleted'] } })
+    .scans.find({ _id: { $in: run.scanIds }, spaceId: run.spaceId, state: { $nin: ['deleting', 'deleted'] } })
     .toArray()
   const byId = new Map(found.map((scan) => [scan._id, scan]))
   return run.scanIds.map((id) => {
@@ -110,11 +111,14 @@ async function runScans(run: Pick<ScriptRunDoc, 'userId' | 'scanIds'>): Promise<
   })
 }
 
-/** The resume block of a run restarted with `resume`: the checkpoint and stored outputs of the run it continues. */
-async function resumeOf(run: Pick<ScriptRunDoc, 'userId' | 'restartedFrom'>) {
+/**
+ * The resume block of a run restarted with `resume`: the checkpoint and stored outputs of the run it continues, a run
+ * of the same script (another member of the group may have started it).
+ */
+async function resumeOf(run: Pick<ScriptRunDoc, 'scriptId' | 'restartedFrom'>) {
   if (!run.restartedFrom?.resume) return null
   const original = await useCollections().scriptRuns.findOne(
-    { _id: run.restartedFrom.id, userId: run.userId },
+    { _id: run.restartedFrom.id, scriptId: run.scriptId },
     { projection: { _id: 1, checkpoint: 1, outputs: 1 } },
   )
   return {

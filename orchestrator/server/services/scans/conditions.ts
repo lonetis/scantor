@@ -3,7 +3,7 @@ import type { Collection } from 'mongodb'
 import type { ConditionType, Severity } from '#shared/utils/enums'
 import type { ConditionDoc, ScanDoc } from '../../types/documents'
 import { useCollections } from '../../utils/mongo'
-import { type EventInput, writeEvent } from './events'
+import { type EventInput, subjectOf, writeEvent } from './events'
 
 /*
  * Scan conditions (docs/data-model.md §4.5.4): bounded (≤ 16), at most one entry per type, removed when cleared.
@@ -36,18 +36,25 @@ export interface ConditionInput {
   details?: Record<string, unknown>
 }
 
-type ScanRef = Pick<ScanDoc, '_id' | 'userId' | 'conditions'>
+/** The caller's view of the scan: its conditions, and the creator and space for the events. */
+type ScanRef = Pick<ScanDoc, '_id' | 'userId' | 'spaceId' | 'groupId' | 'conditions'>
 
 function sameCondition(current: ConditionDoc, next: ConditionInput): boolean {
   return current.reason === next.reason && current.message === next.message && isDeepStrictEqual(current.details ?? null, next.details ?? null)
 }
 
-function conditionEvent(scan: Pick<ScanDoc, '_id' | 'userId'>, kind: 'Raised' | 'Cleared', type: ConditionType, reason: string, message: string): EventInput {
+function conditionEvent(
+  scan: Pick<ScanDoc, '_id' | 'userId' | 'spaceId' | 'groupId'>,
+  kind: 'Raised' | 'Cleared',
+  type: ConditionType,
+  reason: string,
+  message: string,
+): EventInput {
   const severity = CONDITION_SEVERITY[type]
   return {
     type: `scan.condition${kind}`,
     level: kind === 'Cleared' ? 'info' : severity,
-    userId: scan.userId,
+    ...subjectOf(scan),
     scanId: scan._id,
     message: kind === 'Cleared' ? `condition ${type} cleared` : `condition ${type}: ${message}`,
     data: { type, reason },

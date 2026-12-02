@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'scriptRuntimeCreateOutputPart',
     summary: 'Presign a part of an output file',
     description:
-      'Returns a presigned PUT for one part (partNumber 1 to 10000, size in bytes) of a pending output, for the internal S3 endpoint and valid SCANTOR_UPLOAD_TIMEOUT. Send exactly the returned headers (Content-Length is signed) and keep the ETag header of the answer for scriptRuntimeCompleteOutput. Every part but the last must be at least 5 MiB. The size is reserved against the storage quota of the owner (403 quotaExceeded) and against SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES for all outputs of the run together (413).',
+      'Returns a presigned PUT for one part (partNumber 1 to 10000, size in bytes) of a pending output, for the internal S3 endpoint and valid SCANTOR_UPLOAD_TIMEOUT. Send exactly the returned headers (Content-Length is signed) and keep the ETag header of the answer for scriptRuntimeCompleteOutput. Every part but the last must be at least 5 MiB. The size is reserved against the storage quota of the run’s space (403 quotaExceeded) and against SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES for all outputs of the run together (413).',
     'x-scantor-scope': 'scriptRun',
     'x-mcp': false,
     parameters: [{ name: 'outputId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
@@ -59,7 +59,7 @@ defineRouteMeta({
 })
 
 import { defineEventHandler } from 'h3'
-import { presignOutputPart } from '../../../../services/script-runtime/outputs'
+import { loadRunOutput, presignOutputPart } from '../../../../services/script-runtime/outputs'
 import { createScriptOutputPartBody, scriptRuntimeOutputParams } from '../../../../services/script-runtime/schemas'
 import { requireScriptRun } from '../../../../utils/authz'
 import { useConfig } from '../../../../utils/config'
@@ -68,6 +68,8 @@ import { validateBody, validateParams } from '../../../../utils/zod'
 export default defineEventHandler(async (event) => {
   const principal = requireScriptRun(event)
   const { outputId } = validateParams(event, scriptRuntimeOutputParams)
+  const id = outputId.toLowerCase()
+  await loadRunOutput(principal, id)
   const body = await validateBody(event, createScriptOutputPartBody)
-  return presignOutputPart(principal, outputId.toLowerCase(), body, useConfig())
+  return presignOutputPart(principal, id, body, useConfig())
 })

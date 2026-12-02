@@ -1,18 +1,39 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { JobDoc } from '../../../server/types/documents'
+import type { CredentialDoc, EventDoc, ExportDoc, JobDoc, ScanDoc, UploadDoc } from '../../../server/types/documents'
 import type { Config } from '../../../server/utils/config'
 import type { JobContext } from '../../../server/utils/jobs'
 import { useLogger } from '../../../server/utils/logger'
-import { registerUserPurgeStep, resetUserPurgeSteps, userPurgeSteps } from '../../../server/utils/user-purge'
+import { registerUserPurgeStep, resetUserPurgeSteps, type UserPurgeContext, userPurgeSteps } from '../../../server/utils/user-purge'
+import { FakeCollection } from '../../helpers/fake-collection'
 
 // The userPurge job (docs/data-model.md §5): registered steps run in order and a restarted job resumes at the step
-// recorded in its cursor.
+// recorded in its cursor. The foundation steps delete the user's personal space only, S3 objects per document by key,
+// never documents of a group space the user created.
+
+const store = {
+  exports: new FakeCollection<ExportDoc>('exports'),
+  uploads: new FakeCollection<UploadDoc>('uploads', [{ keys: ['spaceId', 'sha256'] }]),
+  credentials: new FakeCollection<CredentialDoc>('credentials'),
+  events: new FakeCollection<EventDoc>('events'),
+  jobs: new FakeCollection<JobDoc>('jobs'),
+  scans: new FakeCollection<ScanDoc>('scans'),
+}
+const s3 = { deleted: [] as string[] }
 
 vi.mock('../../../server/utils/users', () => ({ deleteAuthUser: vi.fn() }))
-vi.mock('../../../server/utils/s3', () => ({ deletePrefix: vi.fn() }))
-vi.mock('../../../server/utils/mongo', () => ({ useCollections: vi.fn() }))
+vi.mock('../../../server/utils/s3', () => ({
+  deleteObject: async (key: string) => {
+    s3.deleted.push(key)
+  },
+  deletePrefix: vi.fn(),
+  isS3NotFound: () => false,
+}))
+vi.mock('../../../server/utils/mongo', () => ({
+  useCollections: () => Object.fromEntries(Object.entries(store).map(([name, collection]) => [name, collection.asCollection()])),
+}))
 
-const { userPurgeJobKind } = await import('../../../server/services/jobs/user-purge')
+const { purgeUserExports, purgeUserUploads, registerFoundationPurgeSteps, userPurgeJobKind } = await import('../../../server/services/jobs/user-purge')
+const { deletePrefix } = await import('../../../server/utils/s3')
 
 function purgeJob(cursor: Record<string, unknown> = {}, subjectKind: JobDoc['subject']['kind'] = 'user'): JobDoc {
   return { _id: 'job-1', kind: 'userPurge', subject: { kind: subjectKind, id: 'user-1' }, cursor } as JobDoc
@@ -82,5 +103,103 @@ describe('user purge steps', () => {
   it('runs in the reconciler component, one at a time', () => {
     expect(userPurgeJobKind.component).toBe('reconciler')
     expect(userPurgeJobKind.concurrency).toBe(1)
+  })
+})
+
+describe('foundation purge steps', () => {
+  const USER = 'user-1'
+  const TEAM = 'team-1'
+  const purge = purgeJob()
+  const personal = { userId: USER, spaceId: USER, groupId: null }
+  const inGroup = { userId: USER, spaceId: TEAM, groupId: TEAM }
+
+  function stepContext(): UserPurgeContext {
+    return { userId: USER, job: purge, log: useLogger('test'), config: {} as Config, signal: new AbortController().signal }
+  }
+
+  async function runStep(name: string): Promise<void> {
+    const step = userPurgeSteps().find((candidate) => candidate.name === name)
+    if (!step) throw new Error(`no step ${name}`)
+    await step.run(stepContext())
+  }
+
+  function ids(collection: { docs: Record<string, unknown>[] }): string[] {
+    return collection.docs.map((doc) => doc._id as string).sort()
+  }
+
+  beforeEach(() => {
+    resetUserPurgeSteps()
+    registerFoundationPurgeSteps()
+    for (const collection of Object.values(store)) collection.docs.length = 0
+    s3.deleted.length = 0
+  })
+
+  it('registers its steps in the documented order', () => {
+    expect(userPurgeSteps().map((step) => [step.name, step.order])).toEqual([
+      ['exports', 30],
+      ['uploads', 90],
+      ['credentials', 100],
+      ['events', 110],
+      ['jobs', 120],
+      ['user', 1000],
+    ])
+  })
+
+  it('deletes the personal exports by key and keeps the group ones, never by prefix', async () => {
+    store.exports.docs.push({ _id: 'x1', ...personal, key: 'exports/user-1/x1.jsonl' }, { _id: 'x2', ...inGroup, key: 'exports/user-1/x2.jsonl' })
+    store.jobs.docs.push({ _id: 'j-x1', kind: 'export', subject: { kind: 'export', id: 'x1' }, active: true, state: 'running', ...personal })
+    await purgeUserExports(stepContext())
+    expect(ids(store.exports)).toEqual(['x2'])
+    expect(s3.deleted).toEqual(['exports/user-1/x1.jsonl'])
+    expect(store.jobs.docs[0]).toMatchObject({ state: 'cancelled', active: false })
+    expect(deletePrefix).not.toHaveBeenCalled()
+  })
+
+  it('deletes the personal uploads by key, keeps group ones and keeps one a live scan of another space references in place', async () => {
+    store.uploads.docs.push(
+      { _id: 'u-free', ...personal, sha256: 'a', key: 'uploads/user-1/a' },
+      { _id: 'u-used', ...personal, sha256: 'b', key: 'uploads/u-used' },
+      { _id: 'u-mine', ...personal, sha256: 'c', key: 'uploads/u-mine' },
+      { _id: 'u-leaving', ...personal, sha256: 'd', key: 'uploads/u-leaving' },
+      { _id: 'u-team', ...inGroup, sha256: 'a', key: 'uploads/u-team' },
+    )
+    store.scans.docs.push(
+      { _id: 's-team', spaceId: TEAM, groupId: TEAM, state: 'running', uploadIds: ['u-used'] },
+      // Another user's personal space: the scan was moved through a group into it.
+      { _id: 's-other', spaceId: 'user-2', groupId: null, state: 'cancelled', uploadIds: ['u-mine'] },
+      { _id: 's-gone', spaceId: TEAM, groupId: TEAM, state: 'deleted', uploadIds: ['u-free'] },
+      // A scan being deleted no longer needs its uploads (its workers are being removed).
+      { _id: 's-deleting', spaceId: TEAM, groupId: TEAM, state: 'deleting', uploadIds: ['u-leaving'] },
+    )
+    await purgeUserUploads(stepContext())
+    expect(ids(store.uploads)).toEqual(['u-mine', 'u-team', 'u-used'])
+    expect(s3.deleted.sort()).toEqual(['uploads/u-leaving', 'uploads/user-1/a'])
+    // Never handed to the referencing scan's space, whose members could then read the deleted user's file: the
+    // uploads stay in the deleted user's personal space (admins only), where the scans' workers still load them by id.
+    for (const id of ['u-used', 'u-mine']) {
+      expect(store.uploads.docs.find((doc) => doc._id === id)).toMatchObject({ spaceId: USER, groupId: null, userId: USER })
+    }
+  })
+
+  it('deletes personal credentials, events (except scan events) and jobs (except the purge job), never group ones', async () => {
+    store.credentials.docs.push({ _id: 'c1', ...personal }, { _id: 'c2', ...inGroup })
+    store.events.docs.push(
+      { _id: 'e1', ...personal, type: 'revision.ready' },
+      { _id: 'e2', ...inGroup, type: 'revision.ready' },
+      { _id: 'e3', ...personal, scanId: 's-moved', type: 'scan.stateChanged' },
+      { _id: 'e4', userId: null, spaceId: null, groupId: null, nodeId: 'n1', type: 'node.offline' },
+    )
+    store.jobs.docs.push(
+      { _id: purge._id, kind: 'userPurge', userId: 'admin-1', spaceId: USER, groupId: null },
+      { _id: 'j1', kind: 'revisionBuild', ...personal },
+      { _id: 'j2', kind: 'revisionBuild', ...inGroup, active: true },
+      { _id: 'j3', kind: 'notification', userId: USER, spaceId: USER, groupId: null },
+    )
+    await runStep('credentials')
+    await runStep('events')
+    await runStep('jobs')
+    expect(ids(store.credentials)).toEqual(['c2'])
+    expect(ids(store.events)).toEqual(['e2', 'e3', 'e4'])
+    expect(ids(store.jobs)).toEqual([purge._id, 'j2'].sort())
   })
 })

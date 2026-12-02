@@ -12,8 +12,10 @@ import { registerUserPurgeStep } from '../utils/user-purge'
 //   job kinds   revisionBuild and testRun (api component; builds share SCANTOR_BUILD_CONCURRENCY), taskDelete
 //               (reconciler component)
 //   reconciler  `tasks-gc` under the `gc` lease: orphan helper/test-run/build containers, draft images after
-//               SCANTOR_DRAFT_IMAGE_RETENTION, test runs and revisions left without a job (first sweep at start)
-//   userPurge   steps 50 test runs, 60 revisions and task images, 70 tasks, 80 workspace directories
+//               SCANTOR_DRAFT_IMAGE_RETENTION, test runs and revisions left without a job, interrupted task moves
+//               (first sweep at start)
+//   userPurge   steps 50 test runs, 60 revisions and task images, 70 tasks (all of the personal space only, derived
+//               documents by task id), 80 workspace directories
 // Registration only; nothing runs before boot.
 
 export default defineNitroPlugin(() => {

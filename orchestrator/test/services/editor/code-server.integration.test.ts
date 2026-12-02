@@ -17,7 +17,7 @@ import {
 import { createEditorServer } from '../../../server/services/editor/listener'
 import { EditorManager } from '../../../server/services/editor/manager'
 import { EditorProxy } from '../../../server/services/editor/proxy'
-import { EditorSessions } from '../../../server/services/editor/sessions'
+import { EDITOR_WORKSPACE_FILE, EditorSessions } from '../../../server/services/editor/sessions'
 import {
   connectEditorSocket,
   EDITOR_GID,
@@ -28,6 +28,7 @@ import {
   prepareSocketDirectory,
   removeSocketFile,
 } from '../../../server/services/editor/socket'
+import type { WorkspaceSpace } from '../../../server/services/helpers/space'
 import type { EditorDoc } from '../../../server/types/documents'
 import { EDITOR_HOME_VOLUME, WORKSPACES_VOLUME } from '../../../server/utils/docker'
 import { createKeyring } from '../../../server/utils/keys'
@@ -50,7 +51,8 @@ import { FakeEditorKeys, managerConfig, waitFor } from './fakes'
  *   - the three volumes mounted into this test's container (below) instead of scantor-editor-home, scantor-workspaces
  *     and scantor-editor-sockets, network `none` instead of scantor-sandbox, container names prefixed with this test
  *     container's own name;
- *   - in-memory `editors` documents and editor keys; the `init` helper is replaced by creating the user directories.
+ *   - in-memory `editors` documents and editor keys; the `init` helper is replaced by creating the user directories,
+ *     the group workspace and (the scantor-editor entrypoint's job) the multi-root workspace file.
  *
  * The test runs only where it can: Linux, as root (it chowns to the editor uid like the orchestrator), with the Docker
  * socket and three volumes mounted. Otherwise it is skipped. From the repository root:
@@ -86,6 +88,9 @@ const USER_B = randomUUID()
 /** a user whose `code.sock` is a symlink to the Docker socket */
 const USER_C = randomUUID()
 const USERS = [USER_A, USER_B, USER_C]
+/** USER_A's group: its workspace is mounted at /home/coder/groups/team-a */
+const TEAM = { id: randomUUID(), name: 'team-a' }
+const GROUP_MARKER = 'shared by the members of team-a\n'
 
 const keyring = createKeyring('editor code-server integration test secret')
 const sign = (userId: string, startedAtMs: number, expiresAtMs: number) => keyring.editorCookie(userId, startedAtMs, expiresAtMs)
@@ -148,13 +153,42 @@ function standInDocker(real: EditorDocker, env: Environment): EditorDocker & { n
   }
 }
 
-/** What the `init` helper does for a user (docs/editor.md §9.4): the home and workspace directories, 1000:1000, 0700. */
+/** An editor-owned directory (1000:1000) with mode. */
+function editorDir(dir: string, mode: number): void {
+  mkdirSync(dir, { recursive: true })
+  chownSync(dir, EDITOR_UID, EDITOR_GID)
+  chmodSync(dir, mode)
+}
+
+/**
+ * What the `init` helper does (docs/editor.md §9.4): a user's home and workspace directories (1000:1000, 0700) with the
+ * groups mountpoint in the home, or a group's workspace groups/<groupId>.
+ */
+function createSpaceDirs(space: WorkspaceSpace): void {
+  if (space.kind === 'group') {
+    editorDir(join(WORKSPACES_ROOT, 'groups'), 0o700)
+    editorDir(join(WORKSPACES_ROOT, 'groups', space.id), 0o700)
+    writeFileSync(join(WORKSPACES_ROOT, 'groups', space.id, 'README.md'), GROUP_MARKER)
+    chownSync(join(WORKSPACES_ROOT, 'groups', space.id, 'README.md'), EDITOR_UID, EDITOR_GID)
+    return
+  }
+  createUserDirs(space.id)
+}
+
 function createUserDirs(userId: string): void {
-  for (const root of [HOME_ROOT, WORKSPACES_ROOT]) {
-    const dir = join(root, userId)
-    mkdirSync(dir, { recursive: true })
-    chownSync(dir, EDITOR_UID, EDITOR_GID)
-    chmodSync(dir, 0o700)
+  for (const root of [HOME_ROOT, WORKSPACES_ROOT]) editorDir(join(root, userId), 0o700)
+  editorDir(join(HOME_ROOT, userId, 'groups'), 0o755)
+  if (userId === USER_A) {
+    // The scantor-editor entrypoint writes the multi-root workspace; the stand-in image has no such entrypoint.
+    const file = join(HOME_ROOT, userId, EDITOR_WORKSPACE_FILE.slice('/home/coder/'.length))
+    // every level owned by the editor user: code-server creates .local/share/code-server next to it
+    for (const dir of ['.local', '.local/share', '.local/share/scantor']) editorDir(join(HOME_ROOT, userId, dir), 0o755)
+    const folders = [
+      { name: 'personal workspace', path: '/home/coder/workspace' },
+      { name: TEAM.name, path: `/home/coder/groups/${TEAM.name}` },
+    ]
+    writeFileSync(file, `${JSON.stringify({ folders, settings: {} }, null, 2)}\n`)
+    chownSync(file, EDITOR_UID, EDITOR_GID)
   }
   const task = join(WORKSPACES_ROOT, userId, 'echo')
   mkdirSync(task, { recursive: true })
@@ -218,7 +252,8 @@ describe.skipIf(!enabled)('editor against a real code-server', () => {
       docker: stand,
       keys: new FakeEditorKeys(),
       sockets: { prepare: (userId) => prepareSocketDirectory(userId), remove: (userId) => removeSocketFile(userId), connect: (userId) => connectEditorSocket(userId) },
-      ensureUserDirs: async (userId) => createUserDirs(userId),
+      ensureSpaceDirs: async (space) => createSpaceDirs(space),
+      loadGroups: async (userId) => (userId === USER_A ? [TEAM] : []),
       hooks: {
         onStateChanged: (userId) => sessions.invalidate(userId),
         onTeardown: (userId) => {
@@ -244,6 +279,7 @@ describe.skipIf(!enabled)('editor against a real code-server', () => {
     for (const userId of USERS) {
       for (const root of [EDITOR_SOCKETS_ROOT, HOME_ROOT, WORKSPACES_ROOT]) rmSync(join(root, userId), { recursive: true, force: true })
     }
+    rmSync(join(WORKSPACES_ROOT, 'groups', TEAM.id), { recursive: true, force: true })
   })
 
   function send(path: string, headers: Record<string, string> = {}): Promise<Reply> {
@@ -294,6 +330,20 @@ describe.skipIf(!enabled)('editor against a real code-server', () => {
     return { cookie: setCookie.split(';')[0]!, location: String(reply.headers.location) }
   }
 
+  /** Runs a command as the editor user inside a container; the output keeps Docker's stream framing. */
+  async function execIn(container: Docker.Container, cmd: string[]): Promise<{ exitCode: number; output: string }> {
+    const exec = await container.exec({ Cmd: cmd, AttachStdout: true, AttachStderr: true, User: '1000:1000' })
+    const stream = await exec.start({ hijack: true, stdin: false })
+    const chunks: Buffer[] = []
+    await new Promise<void>((resolve, reject) => {
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk))
+      stream.on('end', resolve)
+      stream.on('error', reject)
+    })
+    const { ExitCode } = await exec.inspect()
+    return { exitCode: ExitCode ?? -1, output: Buffer.concat(chunks).toString('utf8') }
+  }
+
   /** An `editors` document for a user without a container (the symlink cases). */
   async function fakeRunningEditor(userId: string): Promise<void> {
     const now = new Date()
@@ -330,7 +380,22 @@ describe.skipIf(!enabled)('editor against a real code-server', () => {
       expect(info.Config.Cmd).not.toContain('--disable-workspace-trust')
       expect(info.HostConfig).toMatchObject({ ReadonlyRootfs: true, CapDrop: ['ALL'], Init: true, PidsLimit: 1024, NetworkMode: 'none' })
       expect(info.HostConfig.SecurityOpt).toContain('no-new-privileges:true')
-      expect(info.Mounts.map((mount) => mount.Destination).sort()).toEqual(['/home/coder', '/home/coder/workspace', '/run/scantor-editor'])
+      expect(info.Mounts.map((mount) => mount.Destination).sort()).toEqual([
+        '/home/coder',
+        '/home/coder/groups/team-a',
+        '/home/coder/workspace',
+        '/run/scantor-editor',
+      ])
+      expect(info.Config.Env).toContain('SCANTOR_GROUP_WORKSPACES=/home/coder/groups')
+      expect(doc!.groups).toEqual([TEAM])
+
+      // The group workspace lies on the tmpfs (Docker mounts by depth): readable and writable for the member, while
+      // nothing else can be created next to it.
+      const container = docker.getContainer(stand.nameOf(editorContainerName(USER_A)))
+      expect(await execIn(container, ['cat', '/home/coder/groups/team-a/README.md'])).toMatchObject({ exitCode: 0 })
+      expect((await execIn(container, ['cat', '/home/coder/groups/team-a/README.md'])).output).toContain(GROUP_MARKER.trim())
+      expect((await execIn(container, ['touch', '/home/coder/groups/team-a/written-by-a'])).exitCode).toBe(0)
+      expect((await execIn(container, ['touch', '/home/coder/groups/elsewhere'])).exitCode).not.toBe(0)
 
       // code-server listens only on the 0600 unix socket of uid 1000 in the user's directory of the socket volume.
       const socket = lstatSync(editorSocketPath(USER_A))
@@ -342,8 +407,12 @@ describe.skipIf(!enabled)('editor against a real code-server', () => {
   )
 
   it('hands off a one-time code and proxies code-server over HTTP without forwarding credentials', async () => {
-    const { cookie, location } = await handoff(USER_A, 'echo')
+    const { cookie, location } = await handoff(USER_A, '/home/coder/workspace/echo')
     expect(location).toBe('/?folder=/home/coder/workspace/echo')
+    // The root lands on the multi-root workspace of the personal and the group workspace.
+    const root = await handoff(USER_A)
+    expect(root.location).toBe(`/?workspace=${EDITOR_WORKSPACE_FILE}`)
+    expect((await send(root.location, { cookie: root.cookie })).status).toBe(200)
 
     const page = await send(location, { cookie: `${cookie}; scantor.session_token=dashboard`, authorization: 'Bearer sk_scantor_x' })
     expect(page.status).toBe(200)

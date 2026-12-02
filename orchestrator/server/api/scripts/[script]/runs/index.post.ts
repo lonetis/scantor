@@ -4,11 +4,11 @@ defineRouteMeta({
     operationId: 'startScriptRun',
     summary: 'Run a script',
     description:
-      'Starts a run of the script on 1 to 20 of the script owner’s scans. The script folder is snapshotted now (later edits do not change this run), built into a local image and run in one container on the master that reads the scans’ analyses and files through the script runtime API. config is the run’s config object (validated against the config schema the script last reported for this exact content, with defaults filled; 422 configInvalid lists the issues). secrets maps uppercase names to values the script reads from ctx.secrets: stored encrypted, returned by name only, at most 32 values of 8 KiB. settings: timeoutMs (total duration, default from the manifest, at most SCANTOR_SCRIPT_RUN_TIMEOUT), resources.cpus and resources.memoryMiB of the container (defaults from the manifest, capped by SCANTOR_SCRIPT_RUN_MAX_CPUS and SCANTOR_SCRIPT_RUN_MAX_MEMORY), and limit: a sample run whose every analysis stream ends after limit analyses. Try a script on a sample first. Through MCP a run without settings.limit returns 422 confirmationRequired with the scans’ sizes: ask the user, then repeat with confirm: true. The run starts queued; with wait (seconds) the call returns once it completed, failed or was cancelled. Follow it with getScriptRun and getScriptRunLogs.',
+      'Starts a run of the script on 1 to 20 scans of the script’s space (for a group script the group’s scans, for a personal script the scans of that personal space; never scans of another space, also not for admins). You become the run’s creator (userId). The script folder is snapshotted now (later edits do not change this run), built into a local image and run in one container on the master that reads the scans’ analyses and files through the script runtime API. config is the run’s config object (validated against the config schema the script last reported for this exact content, with defaults filled; 422 configInvalid lists the issues). secrets maps uppercase names to values the script reads from ctx.secrets: stored encrypted, returned by name only, at most 32 values of 8 KiB. settings: timeoutMs (total duration, default from the manifest, at most SCANTOR_SCRIPT_RUN_TIMEOUT), resources.cpus and resources.memoryMiB of the container (defaults from the manifest, capped by SCANTOR_SCRIPT_RUN_MAX_CPUS and SCANTOR_SCRIPT_RUN_MAX_MEMORY), and limit: a sample run whose every analysis stream ends after limit analyses. Try a script on a sample first. Through MCP a run without settings.limit returns 422 confirmationRequired with the scans’ sizes: ask the user, then repeat with confirm: true. The run starts queued; with wait (seconds) the call returns once it completed, failed or was cancelled. Follow it with getScriptRun and getScriptRunLogs. 409 invalidState while the script is being moved.',
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
-      { name: 'script', in: 'path', required: true, description: 'Script id or one of your script names.', schema: { type: 'string', maxLength: 64 } },
+      { name: 'script', in: 'path', required: true, description: 'Script id, <group>/<name> for a script of one of your groups (send / as %2F), or the name of a script in your personal space.', schema: { type: 'string', maxLength: 129 } },
       { name: 'wait', in: 'query', required: false, description: 'Seconds to wait for the run to settle (0–120).', schema: { type: 'integer', minimum: 0, maximum: 120, default: 0 } },
     ],
     requestBody: {
@@ -20,7 +20,7 @@ defineRouteMeta({
             additionalProperties: false,
             required: ['scans'],
             properties: {
-              scans: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', format: 'uuid' }, description: 'ids of scans of the script owner; ctx.scans keeps this order' },
+              scans: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', format: 'uuid' }, description: 'ids of scans of the script’s space; ctx.scans keeps this order' },
               config: { type: 'object', additionalProperties: true, default: {} },
               secrets: {
                 type: 'object',
@@ -52,6 +52,7 @@ defineRouteMeta({
       201: { description: 'The script run', content: { 'application/json': { schema: { $ref: '#/components/schemas/ScriptRun' } } } },
       400: { description: 'Invalid input or settings above the instance limits', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
       404: { description: 'No such script or scan', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      409: { description: 'The script is being moved', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
       413: { description: 'The config exceeds SCANTOR_MAX_SCAN_CONFIG_BYTES', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
       422: { description: 'configInvalid or confirmationRequired', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
       429: { description: 'Too many concurrent waits', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -71,13 +72,18 @@ defineRouteMeta({
           },
           ScriptRun: {
             type: 'object',
-            description: 'One run of a script on a snapshot of its folder. Secret values never appear (secrets lists their names).',
-            required: ['id', 'userId', 'scriptId', 'scriptName', 'scans', 'state', 'input', 'secrets', 'source', 'restartedFrom', 'image', 'errors', 'error', 'exitCode', 'progress', 'checkpoint', 'result', 'outputs', 'log', 'createdAt', 'startedAt', 'finishedAt', 'updatedAt', 'expiresAt'],
+            description:
+              'One run of a script on a snapshot of its folder, in the script’s space (members of a group see the runs of the group’s scripts). Secret values never appear (secrets lists their names).',
+            required: ['id', 'userId', 'groupId', 'group', 'ownerId', 'scriptId', 'scriptName', 'scriptRef', 'scans', 'state', 'input', 'secrets', 'source', 'restartedFrom', 'image', 'errors', 'error', 'exitCode', 'progress', 'checkpoint', 'result', 'outputs', 'log', 'createdAt', 'startedAt', 'finishedAt', 'updatedAt', 'expiresAt'],
             properties: {
               id: { type: 'string', format: 'uuid' },
-              userId: { type: 'string', description: 'the script owner' },
+              userId: { type: 'string', description: 'the creator: the user who started (or restarted) the run' },
+              groupId: { type: ['string', 'null'], format: 'uuid', description: 'the group whose space holds the run (its script’s); null for a personal run' },
+              group: { anyOf: [{ $ref: '#/components/schemas/GroupRef' }, { type: 'null' }] },
+              ownerId: { type: ['string', 'null'], description: 'the user whose personal space holds the run; null for a group run' },
               scriptId: { type: 'string', format: 'uuid' },
               scriptName: { type: 'string' },
+              scriptRef: { type: 'string', description: 'the name to address the script by: <group>/<name> for a group script, else the name' },
               scans: {
                 type: 'array',
                 items: { type: 'object', required: ['id', 'name'], properties: { id: { type: 'string', format: 'uuid' }, name: { type: ['string', 'null'] } } },
@@ -193,11 +199,12 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { script } = validateParams(event, scriptParams)
   const { wait } = validateQuery(event, startScriptRunQuery)
+  const resolved = await resolveScript(principal, script)
   const body = await validateBody(event, startScriptRunBody)
   // Reserved before the run is created, so a 429 means nothing was queued.
   const reservation = reserveWaitFor(principal.user.id, wait)
   try {
-    const created = await startScriptRun(principal, await resolveScript(principal, script), body, useConfig())
+    const created = await startScriptRun(principal, resolved, body, useConfig())
     const current = await loadWithWait(event, {
       waitSeconds: wait,
       userId: principal.user.id,

@@ -6,11 +6,12 @@ import {
   mintInternalCapability,
   stripIpv4Mapped,
 } from '../../server/utils/internal-auth'
-import type { UserPrincipal } from '../../server/utils/principal'
+import type { CredentialPrincipal } from '../../server/utils/principal'
 
 // Single-use MCP capabilities `sic_…` (docs/auth.md §5.2, docs/mcp.md §4.3).
 
-const principal: UserPrincipal = {
+// a capability carries no memberships: the request re-reads them (docs/auth.md §5.2)
+const principal: CredentialPrincipal = {
   kind: 'user',
   via: 'mcp',
   user: { id: 'u', email: 'u@x', name: 'u', role: 'user' },

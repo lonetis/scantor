@@ -214,7 +214,7 @@ describe('editor listener: host check and handoff', () => {
   })
 
   it('redeems a one-time code into a host-only cookie and redirects to the task folder', async () => {
-    const { code } = codes.issue(USER_ID, 'echo')
+    const { code } = codes.issue(USER_ID, '/home/coder/workspace/echo')
     const reply = await send(`/_auth?code=${code}`)
     expect(reply.status).toBe(302)
     expect(reply.headers.location).toBe('/?folder=/home/coder/workspace/echo')

@@ -6,7 +6,7 @@ import type { UserPrincipal } from '../../server/utils/principal'
 // getInstanceInfo (docs/api.md §4.1): features, limits, CLI image and admin tools; never secrets.
 
 function principal(isAdmin: boolean): UserPrincipal {
-  return { kind: 'user', via: 'session', user: { id: 'u', email: 'u@x', name: 'u', role: isAdmin ? 'admin' : 'user' }, isAdmin }
+  return { kind: 'user', via: 'session', user: { id: 'u', email: 'u@x', name: 'u', role: isAdmin ? 'admin' : 'user' }, isAdmin, groupIds: [] }
 }
 
 describe('buildInstanceInfo', () => {

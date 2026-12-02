@@ -30,13 +30,16 @@ vi.mock('../../../server/utils/user-cache', async (importOriginal) => {
 const { planStream, sendAnalysisStream } = await import('../../../server/services/script-runtime/stream')
 const { activeRunReads } = await import('../../../server/services/script-runtime/limiter')
 
-const principal = { kind: 'scriptRun' as const, scriptRun: { id: RUN, userId: OWNER, scriptId: SCRIPT, scanIds: [SCAN], limit: null } }
+const principal = {
+  kind: 'scriptRun' as const,
+  scriptRun: { id: RUN, userId: OWNER, spaceId: OWNER, groupId: null, scriptId: SCRIPT, scanIds: [SCAN], limit: null },
+}
 let server: Server
 let base: string
 
 beforeAll(async () => {
   setConfigForTesting(parseConfig({ SCANTOR_S3_INTERNAL_URL: 'http://rustfs:9000' }).config)
-  await scriptRuns.insertOne({ _id: RUN, userId: OWNER, state: 'running' })
+  await scriptRuns.insertOne({ _id: RUN, userId: OWNER, scriptId: SCRIPT, state: 'running' })
   await scans.insertOne(scan({ state: 'running' }))
   for (const seq of [0, 1, 2]) {
     await analyses.fake.insertOne(

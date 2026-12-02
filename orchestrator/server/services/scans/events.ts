@@ -16,8 +16,12 @@ export const EVENT_DATA_MAX_BYTES = 8192
 export interface EventInput {
   type: string
   level: EventLevel
-  /** owner of the subject; null = admin-only */
+  /** the creator of the subject; null = admin-only */
   userId: string | null
+  /** the subject's space (copied from the subject document); null for node and system events */
+  spaceId: string | null
+  /** spaceId for a group space, else null */
+  groupId: string | null
   scanId?: string
   workerId?: string
   nodeId?: string
@@ -52,6 +56,8 @@ export function buildEvent(input: EventInput): EventDoc {
     type: input.type,
     level: input.level,
     userId: input.userId,
+    spaceId: input.spaceId,
+    groupId: input.groupId,
     message: truncateUtf8(input.message, EVENT_MESSAGE_MAX_BYTES),
   }
   if (input.scanId) doc.scanId = input.scanId
@@ -89,13 +95,24 @@ export async function writeEvents(inputs: EventInput[], events: Collection<Event
   publishEvents(docs)
 }
 
+/** The subject fields of an event about a scan or a worker: its creator and its space. */
+export function subjectOf(doc: { userId: string; spaceId: string; groupId: string | null }): Pick<EventInput, 'userId' | 'spaceId' | 'groupId'> {
+  return { userId: doc.userId, spaceId: doc.spaceId, groupId: doc.groupId }
+}
+
 /** `scan.stateChanged` (docs/data-model.md §4.11): level by target state. */
-export function stateChangedEvent(scan: { _id: string; userId: string }, from: string, to: string, reason: string, message?: string): EventInput {
+export function stateChangedEvent(
+  scan: { _id: string; userId: string; spaceId: string; groupId: string | null },
+  from: string,
+  to: string,
+  reason: string,
+  message?: string,
+): EventInput {
   const level: EventLevel = to === 'failed' ? 'error' : to === 'paused' && reason !== 'user' ? 'warning' : 'info'
   return {
     type: 'scan.stateChanged',
     level,
-    userId: scan.userId,
+    ...subjectOf(scan),
     scanId: scan._id,
     message: message ?? `scan ${from} → ${to} (${reason})`,
     data: { from, to, reason },

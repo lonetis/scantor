@@ -3,9 +3,10 @@ import type { NotificationTrigger } from '#shared/utils/notifications'
 import type { NtfyMessage, NtfyPriority } from './ntfy'
 
 /*
- * The text of a notification (docs/api.md §4.3): a title naming the subject, the event's message (or a result
- * summary for a completed scan), a priority by the event's level, emoji tags and a link into the dashboard. Pure, so
- * the job looks the subject up first and passes it in.
+ * The text of a notification (docs/api.md §4.3): a title naming the subject (prefixed with `<group>: ` for a subject of
+ * a group space, so members tell group events from their own), the event's message (or a result summary for a
+ * completed scan), a priority by the event's level, emoji tags and a link into the dashboard. Pure, so the job looks
+ * the subject and its group up first and passes them in.
  */
 
 /** The event fields a notification job carries (its params; docs/data-model.md §4.12). */
@@ -20,6 +21,10 @@ export interface NotificationEvent {
   scriptId?: string
   scriptRunId?: string
   nodeId?: string
+  /** internal: the subject's space when the event was enqueued (the delivery's access check when the subject is gone) */
+  spaceId?: string
+  /** internal: the group of that space, else null */
+  groupId?: string | null
   data?: Record<string, unknown>
 }
 
@@ -33,6 +38,8 @@ export interface MessageContext {
   publicUrl: string
   /** the event's scan, when it still exists */
   scan: ScanSubject | null
+  /** the name of the subject's group, when the subject lives in a group space */
+  groupName?: string | null
 }
 
 export const LEVEL_PRIORITY: Record<EventLevel, NtfyPriority> = { info: 3, warning: 4, error: 5 }
@@ -124,7 +131,8 @@ export function buildNotificationMessage(trigger: NotificationTrigger, event: No
       break
     }
   }
-  return { ...message, title: truncate(message.title, MAX_TITLE_LENGTH), priority }
+  const title = context.groupName ? `${context.groupName}: ${message.title}` : message.title
+  return { ...message, title: truncate(title, MAX_TITLE_LENGTH), priority }
 }
 
 export function testNotificationMessage(publicUrl: string): NtfyMessage {

@@ -48,7 +48,10 @@ defineRouteMeta({
         description: 'The request did not come from a script-run container',
         content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
       },
-      404: { description: 'Not a scan of the run, or it was deleted', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      404: {
+        description: 'Not a scan of the run, or it was deleted or moved out of the run’s space',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+      },
       429: {
         description: 'Too many open streams and aggregations of the run',
         content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
@@ -67,8 +70,8 @@ import { validateBody, validateParams } from '../../../../utils/zod'
 export default defineEventHandler(async (event) => {
   const principal = requireScriptRun(event)
   const { scanId } = validateParams(event, scriptRuntimeScanParams)
-  const body = await validateBody(event, streamAnalysesBody)
   const scan = await loadRunScan(principal, scanId)
+  const body = await validateBody(event, streamAnalysesBody)
   const plan = planStream(scan, body, principal.scriptRun.limit)
   await sendAnalysisStream(event, principal, scan, plan, useConfig())
 })

@@ -4,11 +4,11 @@ defineRouteMeta({
     operationId: 'readScriptFile',
     summary: 'Read a script file',
     description:
-      'Reads one file of a script folder (.scripts/<name>/ in your workspace). Content is UTF-8 text (encoding utf8) or base64 for binary files, cut at 1 MiB (truncated); sha256 covers the whole file. Symlinks and folders cannot be read (422 invalidPath).',
+      'Reads one file of a script folder (.scripts/<name>/ in the workspace of the script’s space). Content is UTF-8 text (encoding utf8) or base64 for binary files, cut at 1 MiB (truncated); sha256 covers the whole file. Symlinks and folders cannot be read (422 invalidPath).',
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
-      { name: 'script', in: 'path', required: true, description: 'Script id or one of your script names.', schema: { type: 'string', maxLength: 64 } },
+      { name: 'script', in: 'path', required: true, description: 'Script id, <group>/<name> for a script of one of your groups (send / as %2F), or the name of a script in your personal space.', schema: { type: 'string', maxLength: 129 } },
       { name: 'path', in: 'query', required: true, description: 'File path relative to the script root.', schema: { type: 'string', minLength: 1, maxLength: 1024 } },
     ],
     responses: {
@@ -47,5 +47,5 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { script } = validateParams(event, scriptParams)
   const query = validateQuery(event, readScriptFileQuery)
-  return readScriptFile(await resolveScript(principal, script), query)
+  return readScriptFile(await resolveScript(principal, script), principal.user.id, query)
 })

@@ -27,5 +27,5 @@ export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { scanId } = validateParams(event, scanIdParams)
   const scan = await loadOwnedScan(principal, scanId)
-  return scanRepresentation(await pauseScan(scan))
+  return scanRepresentation(await pauseScan(scan), principal)
 })

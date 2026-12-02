@@ -56,6 +56,7 @@ export const JOB_KINDS = [
   'scriptRun',
   'scriptDelete',
   'bundle',
+  'groupDelete',
 ] as const
 export type JobKind = (typeof JOB_KINDS)[number]
 
@@ -63,7 +64,7 @@ export const JOB_STATES = ['queued', 'running', 'succeeded', 'failed', 'cancelle
 export type JobState = (typeof JOB_STATES)[number]
 export const TERMINAL_JOB_STATES = ['succeeded', 'failed', 'cancelled'] as const satisfies readonly JobState[]
 
-export const JOB_SUBJECT_KINDS = ['revision', 'testRun', 'scan', 'export', 'task', 'user', 'notification', 'scriptRun', 'script', 'bundle'] as const
+export const JOB_SUBJECT_KINDS = ['revision', 'testRun', 'scan', 'export', 'task', 'user', 'notification', 'scriptRun', 'script', 'bundle', 'group'] as const
 export type JobSubjectKind = (typeof JOB_SUBJECT_KINDS)[number]
 
 export const EXPORT_STATES = ['queued', 'running', 'ready', 'failed'] as const
@@ -99,12 +100,17 @@ export type Severity = (typeof SEVERITIES)[number]
 export const EVENT_LEVELS = ['info', 'warning', 'error'] as const
 export type EventLevel = (typeof EVENT_LEVELS)[number]
 
+/** Events a move writes into the new space (`{from: {groupId}, to: {groupId}, by}`, docs/data-model.md §4.11). */
+export const MOVE_EVENT_TYPES = ['task.moved', 'script.moved', 'scan.moved', 'upload.moved', 'credential.moved'] as const
+export type MoveEventType = (typeof MOVE_EVENT_TYPES)[number]
+
 export const PENDING_REASONS = [
   'noNodes',
   'archMismatch',
   'selectorMismatch',
   'insufficientCapacity',
   'userMaxWorkers',
+  'groupMaxWorkers',
   'dindUnavailable',
   'diskLow',
   'pullLimit',

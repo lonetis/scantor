@@ -11,7 +11,7 @@ import { getScanInflight } from '../inflight'
 import { recordAnalysesCompleted } from '../metrics/catalogue'
 import { recountScan, tryCompleteScan } from './completion'
 import { settleDelayMs } from './delete'
-import { writeEvent } from './events'
+import { subjectOf, writeEvent } from './events'
 import { publishAnalyses, QueueReadyReader } from './publisher'
 
 /*
@@ -311,7 +311,7 @@ export const scanRetryFailedJobKind: JobKindDefinition = {
           await writeEvent({
             type: 'scan.retryFailed',
             level: 'info',
-            userId: scan.userId,
+            ...subjectOf(scan),
             scanId: scan._id,
             message: `retrying ${count} failed or lost analyses in round ${round}`,
             data: { round, count },

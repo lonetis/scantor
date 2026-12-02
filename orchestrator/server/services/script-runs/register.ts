@@ -9,8 +9,10 @@ import { scriptRunJobKind } from './job'
 // Registration of the script-run lifecycle (docs/scripts.md), called synchronously by server/plugins/35.scripts.ts:
 //   job kind    scriptRun (api component)
 //   reconciler  `scripts-gc` under the `scriptsGc` lease (stale runs, orphan containers, old images, expired runs)
-//   userPurge   step 15 cancels the user's active script runs (their data goes in step 65 of the scripts area)
-//   lockout     a banned or deleted user's active script runs are cancelled
+//   userPurge   step 15 cancels the active script runs of the user's personal space (their data goes in step 65 of
+//               the scripts area); group runs the user started continue (group work continues)
+//   lockout     the active script runs of a banned or deleted user's personal space are cancelled (the token check
+//               refuses them at once, utils/script-run-tokens.ts); group runs continue
 // The wait watchers need no registration (utils/wait-watchers.ts watches any collection); the events go through
 // writeEvent, so the notification sink sees them. No I/O here.
 
@@ -22,7 +24,7 @@ export function registerScriptRunsDomain(): void {
     name: 'cancel-script-runs',
     order: 15,
     async run({ userId }) {
-      await cancelActiveScriptRuns({ userId }, USER_LOCKED_OUT)
+      await cancelActiveScriptRuns({ personalSpace: userId }, USER_LOCKED_OUT)
     },
   })
   registerUserLockoutHook({
@@ -30,7 +32,7 @@ export function registerScriptRunsDomain(): void {
     // with the editor stop (50) and before the scans (60): a locked-out user's runs stop reading at once
     order: 55,
     async run(userId) {
-      await cancelActiveScriptRuns({ userId }, USER_LOCKED_OUT)
+      await cancelActiveScriptRuns({ personalSpace: userId }, USER_LOCKED_OUT)
     },
   })
 

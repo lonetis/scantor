@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'listTasks',
     summary: 'List tasks',
     description:
-      'Lists your tasks, newest first. Each task carries its cached workspace status (workspace.dirty = the workspace differs from the latest published revision), its latest revision and its latest ready revision (the target of "<name>@latest"). Filter with q (substring of name or description) and language. Admins see every user’s tasks and may filter with userId. Page with cursor and limit.',
+      'Lists your personal tasks and the tasks of your groups, newest first. Each task carries its space (group is null for a personal task; address a group task as <group>/<name>), its cached workspace status (workspace.dirty = the workspace differs from the latest published revision), its latest revision and its latest ready revision (the target of "<name>@latest"). Filter with q (substring of name or description) and language; narrow to one space with group (a group id or name), userId (a personal space; only your own unless admin) or mine=true (your personal space and groups; meant for admins). Admins see every task. Page with cursor and limit.',
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
@@ -12,7 +12,27 @@ defineRouteMeta({
       { name: 'language', in: 'query', required: false, schema: { type: 'string', enum: ['python', 'typescript', 'javascript', 'go'] } },
       { name: 'cursor', in: 'query', required: false, schema: { type: 'string' } },
       { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 200, default: 50 } },
-      { name: 'userId', in: 'query', required: false, description: 'Admins only: the owner to list.', schema: { type: 'string', format: 'uuid' } },
+      {
+        name: 'group',
+        in: 'query',
+        required: false,
+        description: 'Only the tasks of this group (id or name; you must be a member unless admin).',
+        schema: { type: 'string', maxLength: 64 },
+      },
+      {
+        name: 'userId',
+        in: 'query',
+        required: false,
+        description: 'Only the tasks of this user’s personal space (others than yourself: admins only).',
+        schema: { type: 'string', format: 'uuid' },
+      },
+      {
+        name: 'mine',
+        in: 'query',
+        required: false,
+        description: 'Only your personal space and your groups (for admins, who see everything otherwise).',
+        schema: { type: 'boolean' },
+      },
     ],
     responses: {
       200: {
@@ -27,8 +47,12 @@ defineRouteMeta({
           },
         },
       },
-      400: { description: 'Invalid query', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      400: {
+        description: 'Invalid query (also more than one of group, userId and mine)',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+      },
       403: { description: 'userId of another user without admin power', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+      404: { description: 'No such group (or not a member)', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
     },
     $global: {
       components: {
@@ -47,12 +71,31 @@ defineRouteMeta({
           Task: {
             type: 'object',
             description:
-              'A task: a folder in your workspace (manifest scantor.yaml, Dockerfile, entry file) identified by a name unique among your tasks. Revisions are immutable published builds of it.',
-            required: ['id', 'userId', 'name', 'language', 'source', 'workspace', 'revisionCount', 'latestRevision', 'latestReadyRevision', 'privileged', 'createdAt', 'updatedAt'],
+              'A task: a folder in the workspace of its space (manifest scantor.yaml, Dockerfile, entry file) identified by a name unique in that space; your personal space or a group space (address it as <group>/<name>). Revisions are immutable published builds of it.',
+            required: [
+              'id',
+              'userId',
+              'groupId',
+              'group',
+              'ownerId',
+              'name',
+              'language',
+              'source',
+              'workspace',
+              'revisionCount',
+              'latestRevision',
+              'latestReadyRevision',
+              'privileged',
+              'createdAt',
+              'updatedAt',
+            ],
             properties: {
               id: { type: 'string', format: 'uuid' },
-              userId: { type: 'string' },
-              name: { type: 'string', description: 'slug, immutable; equals the manifest name' },
+              userId: { type: 'string', description: 'the creator' },
+              groupId: { type: ['string', 'null'], format: 'uuid', description: 'the group of a group task; null for a personal task' },
+              group: { anyOf: [{ $ref: '#/components/schemas/GroupRef' }, { type: 'null' }], description: 'the group of a group task' },
+              ownerId: { type: ['string', 'null'], description: 'the user whose personal space holds the task; null for a group task' },
+              name: { type: 'string', description: 'slug, unique in its space, immutable; equals the manifest name' },
               language: { type: 'string', enum: ['python', 'typescript', 'javascript', 'go'] },
               description: { type: ['string', 'null'] },
               source: {
@@ -67,7 +110,7 @@ defineRouteMeta({
                       url: { type: 'string' },
                       ref: { type: 'string' },
                       path: { type: 'string' },
-                      credentialId: { type: ['string', 'null'] },
+                      credentialId: { type: ['string', 'null'], description: 'a git credential of the task’s space; a pull uses it only while it is there' },
                       commit: { type: 'string' },
                       packSha256: { type: 'string', description: 'workspace pack hash right after the last import or pull' },
                       pulledAt: { type: 'string', format: 'date-time' },

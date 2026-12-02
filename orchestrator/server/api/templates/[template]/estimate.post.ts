@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'estimateTemplate',
     summary: 'Estimate a template scan',
     description:
-      'Estimates how many analyses a template schedule produces for a scan config, without side effects (defaults are filled first). expectedTotal is null when unknown; exact tells whether it is exact; confirmationRequired = above SCANTOR_SCAN_CONFIRM_THRESHOLD (startScan then needs confirm: true); tooLarge = above SCANTOR_MAX_ANALYSES_PER_SCAN (startScan would refuse it). 422 configInvalid with details.issues when the template rejects the scan config.',
+      'Estimates how many analyses a template schedule produces for a scan config, without side effects (defaults are filled first). expectedTotal is null when unknown; exact tells whether it is exact; confirmationRequired = above SCANTOR_SCAN_CONFIRM_THRESHOLD (startScan then needs confirm: true); tooLarge = above SCANTOR_MAX_ANALYSES_PER_SCAN (startScan would refuse it). Uploads the scan config references must be uploads of your personal space or of one of your groups (admins: of any space), else 404. 422 configInvalid with details.issues when the template rejects the scan config.',
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     'x-read-only': true,
@@ -43,13 +43,14 @@ defineRouteMeta({
 
 import { defineEventHandler } from 'h3'
 import { estimateTemplateBody, templateParams } from '#shared/schemas/tasks'
-import { estimateTemplate } from '../../../services/catalog/estimate'
+import { estimateOptionsFor, estimateTemplate, requireTemplate } from '../../../services/catalog/estimate'
 import { requireUser } from '../../../utils/authz'
 import { validateBody, validateParams } from '../../../utils/zod'
 
 export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { template } = validateParams(event, templateParams)
+  await requireTemplate(template)
   const body = await validateBody(event, estimateTemplateBody)
-  return estimateTemplate(template, body.scanConfig, { userId: principal.user.id })
+  return estimateTemplate(template, body.scanConfig, estimateOptionsFor(principal))
 })

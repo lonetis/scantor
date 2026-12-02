@@ -15,8 +15,13 @@ import type { EditorManager, EditorStopReason } from './manager'
  * | starting for longer than SCANTOR_EDITOR_START_TIMEOUT + 30 s                | fail the start (cleanup)
  * | stopping for longer than 2 minutes                                          | stop again (cleanup)
  * | running, container not running or /healthz failing three times in a row    | stop (orphan)
+ * | starting or running, a mounted group the user is no longer a member of      | stop (groupsChanged)
  * | an editor container whose user has no editor starting or running            | remove the container
  * | an `editor` API key whose user has no editor starting or running            | delete it
+ *
+ * The groups rule is the level-triggered backstop of the membership hook, which stops the editor when its user leaves
+ * a group it mounts or the group is deleted: a mounted set that is not a subset of the current memberships (live
+ * groups only) stops the editor. Joining a group never stops one (getEditor reports `restartRequired`).
  *
  * At boot of the process that runs the `api` component, `starting` and `stopping` documents are stale at once:
  * their transitions ran in-process in the previous orchestrator, which is gone.
@@ -55,6 +60,14 @@ export interface DecisionContext {
   /** the editor container exists and is running */
   containerRunning: boolean
   staleTransitions: boolean
+  /** the user's current memberships (live groups); undefined when they could not be read (the groups rule is skipped) */
+  memberships?: ReadonlySet<string>
+}
+
+/** True when the editor mounts a group the user is no longer a member of (or that is being deleted). */
+export function mountsForeignGroup(doc: EditorDoc, memberships: ReadonlySet<string> | undefined): boolean {
+  if (!memberships || !doc.groups) return false
+  return doc.groups.some((group) => !memberships.has(group.id))
 }
 
 /** The reaper's rule table for one `editors` document (health probing excluded). */
@@ -65,6 +78,7 @@ export function decideEditor(doc: EditorDoc, context: DecisionContext): EditorDe
       const lastActivity = (doc.lastActivityAt ?? doc.startedAt ?? doc.updatedAt).getTime()
       if (lastActivity < now - config.editorIdleTimeoutMs) return { kind: 'stop', reason: 'idle' }
       if (doc.apiKeyExpiresAt && doc.apiKeyExpiresAt.getTime() < now + KEY_EXPIRY_MARGIN_MS) return { kind: 'stop', reason: 'keyExpired' }
+      if (mountsForeignGroup(doc, context.memberships)) return { kind: 'stop', reason: 'groupsChanged' }
       if (!context.containerRunning) return { kind: 'stop', reason: 'orphan' }
       return { kind: 'probe' }
     }
@@ -74,6 +88,7 @@ export function decideEditor(doc: EditorDoc, context: DecisionContext): EditorDe
       if (startedAt < now - config.editorStartTimeoutMs - START_GRACE_MS) {
         return { kind: 'failStart', message: 'the editor did not finish starting in time' }
       }
+      if (mountsForeignGroup(doc, context.memberships)) return { kind: 'stop', reason: 'groupsChanged' }
       return { kind: 'keep' }
     }
     case 'stopping':
@@ -90,6 +105,8 @@ export interface EditorReaperDeps {
   keys: EditorKeyStore
   manager: EditorManager
   config: Pick<Config, 'editorIdleTimeoutMs' | 'editorStartTimeoutMs'>
+  /** the current memberships (live groups) of each user, read fresh */
+  loadMemberships(userIds: readonly string[]): Promise<Map<string, ReadonlySet<string>>>
   log: Logger
   now?: () => number
 }
@@ -117,6 +134,7 @@ export class EditorReaper {
     const containers = await docker.listEditors()
     const keyOwners = await keys.owners()
     const docs = await editors.find({ state: { $ne: 'stopped' } }).toArray()
+    const memberships = await this.membershipsOf(docs, report)
     const now = this.deps.now?.() ?? Date.now()
     const runningContainers = new Set(containers.filter((container) => container.running).map((container) => container.userId))
 
@@ -125,7 +143,13 @@ export class EditorReaper {
     const tornDown = new Set<string>()
     for (const doc of docs) {
       const userId = doc._id
-      const decision = decideEditor(doc, { now, config, containerRunning: runningContainers.has(userId), staleTransitions: options.staleTransitions })
+      const decision = decideEditor(doc, {
+        now,
+        config,
+        containerRunning: runningContainers.has(userId),
+        staleTransitions: options.staleTransitions,
+        memberships: memberships?.get(userId),
+      })
       if (doc.state !== 'running') this.healthFailures.delete(userId)
       switch (decision.kind) {
         case 'keep':
@@ -155,7 +179,8 @@ export class EditorReaper {
         }
         case 'stop':
           await attempt('stopping an editor', { userId, reason: decision.reason }, async () => {
-            await manager.stop(userId, decision.reason)
+            // Bound to the start the rule judged: a restart in between mounts the current memberships.
+            await manager.stop(userId, decision.reason, doc.startedAt ? { startedAt: doc.startedAt } : {})
             report.stopped.push({ userId, reason: decision.reason })
             tornDown.add(userId)
           })
@@ -205,5 +230,21 @@ export class EditorReaper {
       })
     }
     return report
+  }
+
+  /**
+   * The memberships of the users whose live editor mounts group workspaces (one read per such user; at most
+   * SCANTOR_EDITOR_MAX_RUNNING). A failed read skips the groups rule for this sweep (counted in `errors`).
+   */
+  private async membershipsOf(docs: EditorDoc[], report: SweepReport): Promise<Map<string, ReadonlySet<string>> | undefined> {
+    const userIds = docs.filter((doc) => (doc.state === 'running' || doc.state === 'starting') && (doc.groups?.length ?? 0) > 0).map((doc) => doc._id)
+    if (userIds.length === 0) return new Map()
+    try {
+      return await this.deps.loadMemberships(userIds)
+    } catch (error) {
+      report.errors++
+      this.deps.log.error('editor reaper: reading group memberships failed', { err: error })
+      return undefined
+    }
   }
 }

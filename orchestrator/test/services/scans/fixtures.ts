@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { AnalysisStatus } from '#shared/utils/enums'
 import type { AnalysisDoc, NodeDoc, RevisionDoc, ScanDoc, WorkerDoc } from '../../../server/types/documents'
 
-// Documents of the scans area for tests (docs/data-model.md §4.2, §4.5, §4.6, §4.8), with overridable defaults.
+// Documents of the scans area for tests (docs/data-model.md §4.2, §4.5, §4.6, §4.8), with overridable defaults. They
+// live in the personal space of their creator (`spaceId` = `userId`, `groupId` null) unless a test passes a space.
 
 export const T0 = new Date('2026-10-21T10:00:00.000Z')
 
@@ -17,6 +18,8 @@ export function scanDoc(overrides: ScanOverrides = {}): ScanDoc {
   return {
     _id: id,
     userId: 'user-a',
+    spaceId: rest.userId ?? 'user-a',
+    groupId: null,
     name: null,
     task: { id: 't1', name: 'echo' },
     revision: {
@@ -98,6 +101,8 @@ export function revisionDoc(overrides: Partial<RevisionDoc> = {}): RevisionDoc {
   return {
     _id: 'r1',
     userId: 'user-a',
+    spaceId: overrides.userId ?? 'user-a',
+    groupId: null,
     taskId: 't1',
     taskName: 'echo',
     number: 1,
@@ -156,6 +161,8 @@ export function workerDoc(scanId: string, overrides: Partial<WorkerDoc> = {}): W
   return {
     _id: randomUUID(),
     userId: 'user-a',
+    spaceId: overrides.userId ?? 'user-a',
+    groupId: null,
     scanId,
     role: 'runner',
     nodeId: null,

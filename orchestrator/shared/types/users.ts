@@ -3,6 +3,7 @@ import type { IsoDate } from './common'
 
 // User representation (docs/api.md §2, §4.4).
 
+/** The usage of the user's personal space (what `maxWorkers` caps); resources in groups count for their group. */
 export interface UserUsage {
   activeWorkers: number
   tasks: number

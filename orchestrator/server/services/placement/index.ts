@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { Filter } from 'mongodb'
 import { ACTIVE_SCAN_STATES, ACTIVE_WORKER_STATES, type PendingReason, type WorkerRole } from '#shared/utils/enums'
-import type { ScanDoc, WorkerDoc } from '../../types/documents'
+import type { ScanDoc, SpaceFieldsDoc, WorkerDoc } from '../../types/documents'
 import type { Config } from '../../utils/config'
 import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { getScanInflight } from '../inflight'
 import { notifyAssignmentsChanged } from '../nodes/assignments'
 import { reconcileCondition } from '../scans/conditions'
-import { type EventInput, writeEvents } from '../scans/events'
+import { type EventInput, subjectOf, writeEvents } from '../scans/events'
+import { followScanSpace } from '../scans/follow'
 import { desiredProcesses, planDesiredWorkers } from './desired'
 import { planPlacement } from './place'
 import { specHash } from './spec'
@@ -19,7 +20,9 @@ import type { DesiredPlan, PlacementPlan, PlacementScan, PlacementSnapshot, Plac
  * ./desired.ts and ./place.ts and applies their plans with conditional writes. Workers are created `pending` (a new
  * scheduler gets `++scan.scheduling.epoch`), placed workers become `assigned` with `nodeId`, `spec.dindMode`,
  * `spec.specHash` and `processes.assigned`; nodes whose desired set changed get notifyAssignmentsChanged. Placement
- * mints nothing: worker tokens are derived when assignments are served. Runs under the reconciler lock.
+ * mints nothing: worker tokens are derived when assignments are served. Runs under the reconciler lock, but scan moves
+ * do not: a worker copies its scan's space and follows the scan after its insert and in every snapshot
+ * (followScanSpace, alignWorkerSpaces).
  */
 
 export const STOPPED_WORKER_TTL_MS = 7 * 86_400_000
@@ -29,7 +32,8 @@ export const PENDING_MESSAGES: Record<PendingReason, string> = {
   archMismatch: 'no online node has the platform of the revision',
   selectorMismatch: 'no node matches the scan’s node selector',
   insufficientCapacity: 'no matching node has free capacity',
-  userMaxWorkers: 'the owner’s worker limit is reached',
+  userMaxWorkers: 'the worker limit of the personal space is reached',
+  groupMaxWorkers: 'the worker limit of the group is reached',
   dindUnavailable: 'no node allows Docker-in-Docker (privileged) workers',
   diskLow: 'the matching nodes are low on disk space',
   pullLimit: 'waiting for other image pulls to finish',
@@ -45,6 +49,8 @@ function toPlacementScan(scan: ScanDoc): PlacementScan {
   return {
     id: scan._id,
     userId: scan.userId,
+    spaceId: scan.spaceId,
+    groupId: scan.groupId,
     state: scan.state,
     createdAt: scan.createdAt,
     startedAt: scan.startedAt,
@@ -69,6 +75,8 @@ function toPlacementWorker(worker: WorkerDoc): PlacementWorker {
     id: worker._id,
     scanId: worker.scanId,
     userId: worker.userId,
+    spaceId: worker.spaceId,
+    groupId: worker.groupId,
     role: worker.role,
     state: worker.state,
     nodeId: worker.nodeId,
@@ -81,9 +89,53 @@ function toPlacementWorker(worker: WorkerDoc): PlacementWorker {
   }
 }
 
-/** Loads the placement snapshot: non-terminal workers, the scans they or the desired set need, nodes and users. */
+/**
+ * The worker cap of every space of the workers and scans (PlacementSnapshot.spaceMaxWorkers): `maxWorkers` of the
+ * users of personal spaces and of the live groups of group spaces, in two batched reads (the semantics of spacePolicy,
+ * server/utils/spaces.ts). Missing users and missing or deleting groups are left out: their spaces are not placeable.
+ */
+export async function loadSpaceMaxWorkers(spaces: Iterable<{ spaceId: string; groupId: string | null }>): Promise<Record<string, number>> {
+  const { authUsers, groups } = useCollections()
+  const userIds = new Set<string>()
+  const groupIds = new Set<string>()
+  for (const space of spaces) {
+    if (space.groupId === null) userIds.add(space.spaceId)
+    else groupIds.add(space.groupId)
+  }
+  const [users, groupDocs] = await Promise.all([
+    userIds.size === 0 ? [] : authUsers.find({ _id: { $in: [...userIds] } }, { projection: { _id: 1, maxWorkers: 1 } }).toArray(),
+    groupIds.size === 0 ? [] : groups.find({ _id: { $in: [...groupIds] }, deletingAt: null }, { projection: { _id: 1, maxWorkers: 1 } }).toArray(),
+  ])
+  const caps: Record<string, number> = {}
+  for (const user of users) caps[user._id] = typeof user.maxWorkers === 'number' ? user.maxWorkers : 0
+  for (const group of groupDocs) caps[group._id] = typeof group.maxWorkers === 'number' ? group.maxWorkers : 0
+  return caps
+}
+
+/**
+ * Workers whose space differs from their scan's (inserted from a scan read before a move, or left behind by a move's
+ * cascade cut short) follow the scan (followScanSpace), in the database and in `workerDocs`. Level-triggered: every
+ * snapshot repairs what the inserts and the moves missed.
+ */
+export async function alignWorkerSpaces(workerDocs: WorkerDoc[], scanDocs: ReadonlyMap<string, ScanDoc>): Promise<void> {
+  const stale = new Map<string, { scanId: string; space: SpaceFieldsDoc; workers: WorkerDoc[] }>()
+  for (const worker of workerDocs) {
+    const scan = scanDocs.get(worker.scanId)
+    if (!scan || scan.spaceId === worker.spaceId) continue
+    const key = `${worker.scanId}/${worker.spaceId}`
+    const entry = stale.get(key) ?? { scanId: worker.scanId, space: { spaceId: worker.spaceId, groupId: worker.groupId }, workers: [] }
+    entry.workers.push(worker)
+    stale.set(key, entry)
+  }
+  for (const entry of stale.values()) {
+    const space = await followScanSpace(entry.scanId, entry.space, { workerIds: entry.workers.map((worker) => worker._id) })
+    for (const worker of entry.workers) Object.assign(worker, { spaceId: space.spaceId, groupId: space.groupId })
+  }
+}
+
+/** Loads the placement snapshot: non-terminal workers, the scans they or the desired set need, nodes and space caps. */
 export async function loadSnapshot(deps: PlacementDeps): Promise<{ snapshot: PlacementSnapshot; scans: Map<string, ScanDoc> }> {
-  const { scans, workers, nodes, authUsers } = useCollections()
+  const { scans, workers, nodes } = useCollections()
   const now = deps.now?.() ?? new Date()
   const workerDocs = await workers.find({ state: { $nin: ['stopped', 'lost'] } }).toArray()
   // Scans that still carry workersPending are included so their condition is cleared once they stopped running.
@@ -96,9 +148,9 @@ export async function loadSnapshot(deps: PlacementDeps): Promise<{ snapshot: Pla
       ],
     })
     .toArray()
+  await alignWorkerSpaces(workerDocs, new Map(scanDocs.map((scan) => [scan._id, scan])))
   const nodeDocs = await nodes.find({}).toArray()
-  const userIds = [...new Set([...workerDocs.map((worker) => worker.userId), ...scanDocs.map((scan) => scan.userId)])]
-  const users = await authUsers.find({ _id: { $in: userIds } }, { projection: { _id: 1, maxWorkers: 1 } }).toArray()
+  const spaceMaxWorkers = await loadSpaceMaxWorkers([...workerDocs, ...scanDocs])
   const busy: Record<string, number> = {}
   for (const scan of scanDocs) {
     if (scan.state !== 'running') continue
@@ -131,7 +183,7 @@ export async function loadSnapshot(deps: PlacementDeps): Promise<{ snapshot: Pla
             }
           : null,
       })),
-      userMaxWorkers: Object.fromEntries(users.map((user) => [user._id, typeof user.maxWorkers === 'number' ? user.maxWorkers : 0])),
+      spaceMaxWorkers,
       busy,
       minFreeDiskBytes: deps.config.nodeMinFreeDiskBytes,
       maxConcurrentPulls: deps.config.placementMaxConcurrentPulls,
@@ -143,6 +195,8 @@ function newWorker(scan: ScanDoc, role: WorkerRole, epoch: number, now: Date): W
   return {
     _id: randomUUID(),
     userId: scan.userId,
+    spaceId: scan.spaceId,
+    groupId: scan.groupId,
     scanId: scan._id,
     role,
     nodeId: null,
@@ -178,6 +232,7 @@ async function applyDesiredPlan(plan: DesiredPlan, scans: Map<string, ScanDoc>, 
   for (const insert of plan.inserts) {
     const scan = scans.get(insert.scanId)
     if (!scan) continue
+    let inserted: WorkerDoc[]
     if (insert.role === 'scheduler') {
       // A new scheduler fences every older one with a higher epoch (docs/data-model.md §7 invariant 4).
       const updated = await scanCollection.findOneAndUpdate(
@@ -186,10 +241,15 @@ async function applyDesiredPlan(plan: DesiredPlan, scans: Map<string, ScanDoc>, 
         { returnDocument: 'after', projection: { scheduling: 1 } },
       )
       if (!updated) continue
-      await workers.insertOne(newWorker(scan, 'scheduler', updated.scheduling.epoch, now))
+      const scheduler = newWorker(scan, 'scheduler', updated.scheduling.epoch, now)
+      await workers.insertOne(scheduler)
+      inserted = [scheduler]
     } else {
-      await workers.insertMany(Array.from({ length: insert.count }, () => newWorker(scan, 'runner', 0, now)))
+      inserted = Array.from({ length: insert.count }, () => newWorker(scan, 'runner', 0, now))
+      await workers.insertMany(inserted)
     }
+    // The snapshot's scan may predate a move whose cascade ran before these inserts.
+    await followScanSpace(scan._id, scan, { workerIds: inserted.map((worker) => worker._id) })
   }
   for (const stop of plan.stops) {
     const result = await workers.updateOne(
@@ -206,7 +266,15 @@ async function applyDesiredPlan(plan: DesiredPlan, scans: Map<string, ScanDoc>, 
     )
     const worker = workerDocs.get(stop.workerId)
     if (result.modifiedCount > 0 && worker) {
-      events.push({ type: 'worker.stopped', level: 'info', userId: worker.userId, scanId: worker.scanId, workerId: worker.id, message: 'pending worker no longer needed', data: { reason: 'notNeeded' } })
+      events.push({
+        type: 'worker.stopped',
+        level: 'info',
+        ...subjectOf(worker),
+        scanId: worker.scanId,
+        workerId: worker.id,
+        message: 'pending worker no longer needed',
+        data: { reason: 'notNeeded' },
+      })
     }
   }
   for (const drain of plan.drains) {
@@ -264,7 +332,7 @@ async function applyPlacementPlan(
     events.push({
       type: 'worker.placed',
       level: 'info',
-      userId: worker.userId,
+      ...subjectOf(worker),
       scanId: worker.scanId,
       workerId: worker.id,
       nodeId: placement.nodeId,
@@ -282,7 +350,7 @@ async function applyPlacementPlan(
       events.push({
         type: 'worker.pending',
         level: 'warning',
-        userId: worker.userId,
+        ...subjectOf(worker),
         scanId: worker.scanId,
         workerId: worker.id,
         message: `${worker.role} cannot be placed: ${PENDING_MESSAGES[pending.reason]}`,

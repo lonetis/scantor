@@ -83,7 +83,7 @@ describe('EditorSessions.check', () => {
 describe('EditorSessions.redeem', () => {
   it('turns a code into a 12 h cookie bound to the current startedAt', async () => {
     const { sessions, codes } = setup()
-    const { code } = codes.issue(USER_ID, 'echo', NOW)
+    const { code } = codes.issue(USER_ID, '/home/coder/workspace/echo', NOW)
     const redemption = await sessions.redeem(code, NOW)
     expect(redemption).toEqual({
       kind: 'ok',
@@ -92,6 +92,21 @@ describe('EditorSessions.redeem', () => {
       location: '/?folder=/home/coder/workspace/echo',
     })
     expect(await sessions.redeem(code, NOW)).toEqual({ kind: 'invalid' })
+  })
+
+  it('lands on the multi-root workspace when the editor mounts group workspaces', async () => {
+    const groups = [{ id: '7a2c4e6f-8b1d-4c3e-9f5a-6b7c8d9e0f12', name: 'team-a' }]
+    const { sessions, codes } = setup({ editor: { state: 'running', startedAt: STARTED_AT, groups } })
+    expect(await sessions.redeem(codes.issue(USER_ID, null, NOW).code, NOW)).toMatchObject({
+      kind: 'ok',
+      location: '/?workspace=/home/coder/.local/share/scantor/scantor.code-workspace',
+    })
+    expect(await sessions.redeem(codes.issue(USER_ID, '/home/coder/groups/team-a/echo', NOW).code, NOW)).toMatchObject({
+      kind: 'ok',
+      location: '/?folder=/home/coder/groups/team-a/echo',
+    })
+    const ungrouped = setup({ editor: { state: 'running', startedAt: STARTED_AT, groups: [] } })
+    expect(await ungrouped.sessions.redeem(ungrouped.codes.issue(USER_ID, null, NOW).code, NOW)).toMatchObject({ location: '/?folder=/home/coder/workspace' })
   })
 
   it('refuses expired codes, banned users and editors that are not live', async () => {
@@ -105,6 +120,8 @@ describe('EditorSessions.redeem', () => {
 
   it('builds the landing folder', () => {
     expect(editorLandingPath(null)).toBe('/?folder=/home/coder/workspace')
-    expect(editorLandingPath('echo')).toBe('/?folder=/home/coder/workspace/echo')
+    expect(editorLandingPath(null, { groups: true })).toBe('/?workspace=/home/coder/.local/share/scantor/scantor.code-workspace')
+    expect(editorLandingPath('/home/coder/workspace/echo')).toBe('/?folder=/home/coder/workspace/echo')
+    expect(editorLandingPath('/home/coder/groups/team-a/.scripts/csp', { groups: true })).toBe('/?folder=/home/coder/groups/team-a/.scripts/csp')
   })
 })

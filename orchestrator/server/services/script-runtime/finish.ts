@@ -36,8 +36,8 @@ export async function finishScriptRun(
     }
     set = { result: null, error }
   }
-  const { id, userId } = principal.scriptRun
-  const written = await useCollections().scriptRuns.updateOne({ _id: id, userId, state: 'running' }, { $set: { ...set, updatedAt: new Date() } })
+  const { id, scriptId } = principal.scriptRun
+  const written = await useCollections().scriptRuns.updateOne({ _id: id, scriptId, state: 'running' }, { $set: { ...set, updatedAt: new Date() } })
   if (written.matchedCount === 0) throw apiError('unauthorized', 'the script run is no longer running')
   // A failed write stays pending and is retried; the outcome itself is stored.
   await flushScriptRunState(id).catch((error: unknown) => log.warn('writing the pending progress or checkpoint failed', { scriptRunId: id, err: error }))

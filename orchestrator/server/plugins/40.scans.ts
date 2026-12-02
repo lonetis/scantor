@@ -12,7 +12,8 @@ import { registerUserLockoutHook } from '../utils/users'
 // The scans area (docs/api.md §4.13, docs/architecture.md §11.2–§11.3): the reconciler component task (topology,
 // scheduler supervision, placement, recount/completion, stall detection, conditions, delete recovery), the
 // `scanDelete` and `scanRetryFailed` job kinds, the userPurge steps 10 (cancel scans) and 40 (delete scans), and the
-// lockout hook that cancels a banned user's scans when the admin asked for it.
+// lockout hook that cancels a banned user's scans when the admin asked for it. Purge and lockout act on the scans of
+// the user's personal space only: group scans belong to their group and keep running (docs/auth.md §6.3).
 
 export default defineNitroPlugin(() => {
   registerJobKind('scanDelete', scanDeleteJobKind)

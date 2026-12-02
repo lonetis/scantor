@@ -6,7 +6,7 @@ import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { reserveWait } from '../../utils/wait'
 import { isTestRunLive, recentTestRunLogs, subscribeTestRun, type TestRunEvent } from './live'
-import { isTestRunSettled, toApiTestRun, toApiTestRunAnalysis } from './mappers'
+import { apiTestRun, isTestRunSettled, toApiTestRunAnalysis } from './mappers'
 
 // streamTestRun (docs/api.md §4.11, docs/ui.md §5.8): a `text/event-stream` with the events `state`, `log`,
 // `analysis`, `error` and `end`. A subscriber first gets the current state, the stored analyses and errors and the
@@ -136,7 +136,7 @@ async function runStream(event: H3Event, initial: TestRunDoc): Promise<void> {
       write('error', error)
     }
     if (isTestRunSettled(doc)) {
-      write('end', toApiTestRun(doc))
+      write('end', await apiTestRun(doc))
       close()
     }
   }

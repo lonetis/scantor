@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScriptDoc, ScriptRunDoc } from '../../../server/types/documents'
 import { parseConfig, setConfigForTesting } from '../../../server/utils/config'
 import { FakeCollection } from '../../helpers/fake-collection'
-import { OWNER, RUN, SCAN, SCRIPT, scan } from './helpers'
+import { GROUP, OTHER_USER, OWNER, RUN, SCAN, SCRIPT, scan } from './helpers'
 
 // The reporting routes of the script runtime API (docs/scripts.md): finish (exactly one outcome, size and storage
 // checks, last call wins), describe (stored on the script for the run's pack), single file URLs, aggregations and the
@@ -30,7 +30,10 @@ const { aggregateRunAnalyses, runFileUrl } = await import('../../../server/servi
 const { acquireRunReadSlot, activeRunReads } = await import('../../../server/services/script-runtime/limiter')
 const { assertStorableJson, MAX_STORED_JSON_DEPTH } = await import('../../../server/services/script-runtime/limits')
 
-const principal = { kind: 'scriptRun' as const, scriptRun: { id: RUN, userId: OWNER, scriptId: SCRIPT, scanIds: [SCAN], limit: null } }
+const principal = {
+  kind: 'scriptRun' as const,
+  scriptRun: { id: RUN, userId: OWNER, spaceId: OWNER, groupId: null, scriptId: SCRIPT, scanIds: [SCAN], limit: null },
+}
 const PACK = 'e'.repeat(64)
 
 beforeEach(async () => {
@@ -43,7 +46,7 @@ beforeEach(async () => {
     result: null,
     error: null,
   } as unknown as ScriptRunDoc)
-  await scripts.insertOne({ _id: SCRIPT, userId: OWNER, name: 'csp', describe: null } as unknown as ScriptDoc)
+  await scripts.insertOne({ _id: SCRIPT, userId: OWNER, spaceId: OWNER, groupId: null, name: 'csp', describe: null } as unknown as ScriptDoc)
 })
 
 afterEach(async () => {
@@ -100,6 +103,15 @@ describe('describeScript', () => {
     const configSchema = { type: 'object', properties: { minBytes: { type: 'integer', default: 0 } } }
     expect(await describeScript(principal, { configSchema, resultSchema: null }, now)).toEqual({ packSha256: PACK, at: '2026-01-01T00:00:00.000Z' })
     expect((await scripts.findOne({ _id: SCRIPT }))?.describe).toEqual({ packSha256: PACK, configSchema, resultSchema: null, at: now })
+  })
+
+  it('stores the schemas on a group script another member created, for a run of the group', async () => {
+    await scripts.updateOne({ _id: SCRIPT }, { $set: { spaceId: GROUP, groupId: GROUP } })
+    await scriptRuns.updateOne({ _id: RUN }, { $set: { userId: OTHER_USER, spaceId: GROUP, groupId: GROUP } })
+    const groupRun = { ...principal, scriptRun: { ...principal.scriptRun, userId: OTHER_USER, spaceId: GROUP, groupId: GROUP } }
+    await expect(describeScript(groupRun, { configSchema: null, resultSchema: null })).resolves.toMatchObject({ packSha256: PACK })
+    // a script no longer in the run's space is not written
+    await expect(describeScript(principal, { configSchema: null, resultSchema: null })).rejects.toMatchObject({ code: 'notFound' })
   })
 
   it('is 404 when the script is gone and 401 when the run stopped', async () => {
