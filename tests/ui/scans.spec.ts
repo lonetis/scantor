@@ -358,17 +358,29 @@ test.describe('new scan form', () => {
       await expect(page.getByRole('button', { name: 'Start scan' })).toHaveCount(0)
 
       // Picking the task by hand (the search asks the server, so every task can be found).
+      // The search replaces the options when its debounced listTasks?q= answers; click only after that answer, so the
+      // click never lands on an option of the list the answer replaces.
+      const searched = (text: string) =>
+        page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === '/api/tasks' && url.searchParams.get('q') === text
+        })
       await gotoApp(page, '/scans/new')
       await selectMenu(page, 'Task').click()
+      const zooSearch = searched(zoo.task.name)
       await page.getByPlaceholder('Search tasks…').fill(zoo.task.name)
+      await zooSearch
       await page.getByRole('option').filter({ hasText: zoo.task.name }).click()
       await expect(page.getByRole('link', { name: zoo.revision.ref })).toBeVisible()
       // Another task starts at "latest ready revision" again, not at the number chosen for the first one.
       await page.getByRole('combobox', { name: 'Revision' }).click()
       await page.getByRole('option', { name: '@1' }).click()
       await selectMenu(page, 'Task').click()
+      const draftSearch = searched(draft)
       await page.getByPlaceholder('Search tasks…').fill(draft)
+      await draftSearch
       await page.getByRole('option').filter({ hasText: draft }).click()
+      await expect(selectMenu(page, 'Task')).toContainText(draft)
       await expect(page.getByRole('combobox', { name: 'Revision' })).toContainText('latest ready revision')
       await expect(page.getByText('This task has no ready revision yet. Publish one first.')).toBeVisible()
     },
