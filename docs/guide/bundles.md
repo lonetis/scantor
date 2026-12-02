@@ -11,8 +11,9 @@ docker run --rm -v "$PWD:/work" localhost/scantor/echo:3    # every run
 ```
 
 Use bundles to hand a task to a colleague, to reproduce a measurement on another network, or to keep a
-revision runnable outside the platform. The first half of this guide is for the owner of the task, the
-second half for the recipient of the file.
+revision runnable outside the platform. The first half of this guide is for whoever creates the bundle
+(anyone who can open the task: you for your own task, every member for a task of a group), the second half for
+the recipient of the file.
 
 > **A bundle contains the complete task image, including every file of the task folder. Anyone with the
 > file can run and inspect it.** Share bundles only with people who may see your code, and never put
@@ -41,6 +42,11 @@ scantor revisions bundle echo@3 --no-download      # wait until it is ready and 
 scantor revisions bundle echo@3 --file - | docker load
 ```
 
+A revision of a group's task is named by its qualified name (`scantor revisions bundle team-a/echo@3`). The bundle
+itself never names the group: its image is `localhost/scantor/echo:3` and its file
+`echo-3-linux-amd64.bundle.tar.gz`, like those of a personal task `echo`, so give the bundles of same-named tasks
+different `--file` names.
+
 `scantor revisions bundle` waits until the bundle is ready (at most `--timeout`), saves it in the current
 directory under its file name `<task>-<number>-<os>-<arch>.bundle.tar.gz`, checks its size and SHA-256,
 and prints the recipient's commands on stderr. `--file` saves it elsewhere (`-` writes it to stdout),
@@ -58,7 +64,7 @@ code 3; a revision that is not ready or is privileged exits with code 2.
   dialog and `scantor revisions bundle --no-download` show when it expires. Afterwards, create it again.
   A download link is valid for 10 minutes; the web UI and the CLI fetch a fresh one when needed.
 - **Size.** The file holds the whole task image, base image included, compressed with gzip: from tens to
-  hundreds of MB. Bundles do not count toward your storage quota.
+  hundreds of MB. Bundles do not count toward the storage quota.
 - **One platform.** A bundle runs natively on the platform of the revision image, which is the master's
   (`linux/amd64` or `linux/arm64`, in the file name). Other machines need emulation: Docker Desktop on
   Apple Silicon runs `amd64` images out of the box; on Linux, register QEMU once with
@@ -68,8 +74,8 @@ code 3; a revision that is not ready or is privileged exits with code 2.
 - **What is inside.** The task image, the runtime at `/scantor/scantor`, and `/scantor/bundle.json`: the
   revision's schemas with their defaults, its secret and upload fields, its settings defaults and the
   limits of your instance (result, file and config sizes, the largest `processes`). A bundle contains no
-  configs or secrets of your scans, no credentials, no addresses of your instance and no ids of your
-  account: the recipient supplies the configs, and secret fields have no defaults.
+  configs or secrets of your scans, no credentials, no addresses of your instance, no ids of your
+  account and no group: the recipient supplies the configs, and secret fields have no defaults.
 
 ## Run a bundle
 

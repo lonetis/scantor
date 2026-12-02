@@ -212,7 +212,7 @@ Conditions explain why a scan is not progressing. They appear in the scan's heal
 
 | Condition | Meaning | What to do |
 |---|---|---|
-| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers`, `dindUnavailable`, `diskLow`, `pullLimit`) | wait, lower `resources` or `workers`, fix `nodeSelector`, ask an admin for capacity |
+| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` (the worker limit of your personal space is reached), `groupMaxWorkers` (the worker limit of the scan's group is reached; its members' scans share it), `dindUnavailable`, `diskLow`, `pullLimit`) | wait, lower `resources` or `workers`, fix `nodeSelector`, ask an admin for capacity or a higher worker limit |
 | `crashLoop` | a worker container keeps exiting | read the log tail; raise memory if `oomKilled` |
 | `imagePullFailed` | a node cannot pull the task image | admin: registry reachability and TLS on that node ([remote nodes](remote-nodes.md#troubleshooting)) |
 | `workerErrors` | a worker reports platform errors (uploads, publishing, start-up) | usually transient; persistent ones need an admin |
@@ -244,7 +244,9 @@ answers `nothingToRetry`. It does not run the schedule again, so a scan whose sc
 
 **Restart** (`scantor scans restart <scan>`, MCP `restart_scan`) starts a new scan with the same
 revision, configs and settings, optionally with other workers or processes; template inputs such as
-`latest` are resolved again. Use it to run everything again, including cancelled analyses.
+`latest` are resolved again. The new scan lands in the same space as the old one: your personal space, or the
+scan's group, also when another member of the group restarts it. Use it to run everything again, including
+cancelled analyses.
 
 Both use the scan's revision. To pick up a fix in your code, publish a new revision and start a new scan
 from it.
@@ -275,7 +277,7 @@ most:
 | Code | HTTP | Meaning |
 |---|---|---|
 | `validationFailed` | 400 | the request itself is malformed; `details.issues` |
-| `notFound` | 404 | does not exist, or belongs to someone else |
+| `notFound` | 404 | does not exist, or lies in a space you cannot access (another user's personal space, or a group you are not a member of) |
 | `invalidState` | 409 | the operation is not allowed in the current state; `details: {state, allowed}` |
 | `revisionNotReady` | 409 | the revision is still building or failed |
 | `nothingToRetry` | 409 | retry-failed found no failed or lost analysis with a config |
@@ -317,7 +319,7 @@ notified about, then subscribe to `<server>/<topic>` in the ntfy app. **Send tes
 
 | Trigger | You are notified when |
 |---|---|
-| `scanFinished` | a scan completed (with its succeeded and failed counts), failed, or was cancelled by the platform (not when you cancel it yourself) |
+| `scanFinished` | a scan completed (with its succeeded and failed counts), failed, or was cancelled by the platform (not when someone cancels it) |
 | `scanPaused` | the platform paused a scan, for example the circuit breaker |
 | `scanProblem` | an error condition was raised: `crashLoop`, `imagePullFailed`, `topologyFailed`, `brokerAlarm` |
 | `revisionBuilt` | a revision is ready or its build failed |
@@ -325,7 +327,9 @@ notified about, then subscribe to `<server>/<topic>` in the ntfy app. **Send tes
 | `scriptRunFailed` | a script run failed: its build, its script or the platform (not when it was cancelled) |
 | `nodeAvailability` | admins only: a node went offline or came back |
 
-Settings that were never saved notify about `scanFinished`, `scanPaused` and `scanProblem`; select the
+Notifications cover your personal space and every group you are a member of: a scan, revision or
+script run of a group notifies every current member by their own settings, and its title starts with the group's
+name. Settings that were never saved notify about `scanFinished`, `scanPaused` and `scanProblem`; select the
 other triggers yourself. Each notification links to the scan, revision, script run or node page. The server is chosen by the instance's
 operator; on the public ntfy.sh anyone who knows a topic's name can read it, so pick a hard-to-guess topic
 (**Generate** creates one) or use a protected topic with an access token. When a delivery fails, the

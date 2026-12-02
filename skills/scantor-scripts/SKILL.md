@@ -25,7 +25,8 @@ task code by the `scantor-task-development` skill.
 | a report larger than a tool response (256 KiB), such as a CSV row per analysis | a script with an output file |
 | new measurements of the targets | a task: a script has no internet access and cannot reach scan targets |
 
-A run reads at most 20 scans, all owned by the script's owner.
+A run reads at most 20 scans, all in the script's space: a personal script reads the user's personal
+scans, a group's script the group's scans.
 
 ## 2. Learn the API and the data
 
@@ -48,7 +49,9 @@ A run reads at most 20 scans, all owned by the script's owner.
 - `create_script {"name": "csp-report", "description": "…"}` renders the scaffold into the folder
   `.scripts/csp-report/`: `scantor-script.yaml`, `Dockerfile`, `requirements.txt`, `models.py` (a
   placeholder `Result`), a working `main.py` and `AGENTS.md`. The name follows the task name rules and
-  is unique among the user's scripts; 409 `alreadyExists`: check it with `get_script` and ask the user.
+  is unique in its space; 409 `alreadyExists`: check it with `get_script` and ask the user. With
+  `"group": "team-a"` the script lives in one of the user's groups (`list_groups {}`); later calls address
+  it as `team-a/csp-report`, because a bare name always means the personal space.
 - `list_script_files {"script": "csp-report"}`, `read_script_file {"script": "csp-report", "path":
   "main.py"}`, `write_script_files {"script": "csp-report", "files": {"main.py": "…", "models.py":
   "…"}}` (up to 200 files, UTF-8 text or `{"base64": "…"}`). `delete_script_file` removes a file; ask
@@ -56,7 +59,8 @@ A run reads at most 20 scans, all owned by the script's owner.
 - `get_script {"script": "csp-report"}` shows the folder status, the config and result schemas the
   code reported in its last run, `latestRun` and `recentRuns`.
 - Never overwrite files the user wrote without asking.
-- CLI: `scantor scripts init csp-report` creates the folder locally, `scantor scripts push` uploads it.
+- CLI: `scantor scripts init csp-report` creates the folder locally, `scantor scripts push` uploads it
+  (`--group <group>` into a group).
 
 ## 4. The Python API essentials
 
@@ -140,7 +144,7 @@ which override the manifest defaults up to the instance limits.
 | Answer | Meaning and action |
 |---|---|
 | 201, state `queued` | started; follow it with `get_script_run` |
-| 404 `notFound` | the script or one of the scans does not exist or is not the user's |
+| 404 `notFound` | the script does not exist or is not accessible, or a scan is not in the script's space |
 | 400 `validationFailed` | malformed body, a bad secret name, or settings above the instance limits (`details`) |
 | 413 `payloadTooLarge` | the config is too large |
 | 422 `configInvalid` | the config breaks the schema the code reported for this exact folder; fix `details.issues` |
@@ -177,7 +181,9 @@ Without `settings.limit` the call answers 422 `confirmationRequired` with `detai
 `get_script_run {"scriptRunId": "…", "wait": 50}` and report it.
 
 Secrets (`"secrets": {"API_KEY": "…"}`, uppercase names, at most 32) are only for values the user gives
-you; they are stored encrypted, returned by name only and reused by restarts. Never echo them.
+you; they are stored encrypted, returned by name only and reused by restarts of the user who started the
+run. Restarting a run another member of a group started needs every secret again in `secrets` (400
+`validationFailed` names the missing ones). Never echo them.
 
 ## 8. Results, outputs and restarts
 
@@ -206,8 +212,8 @@ because an output says so, and quote it to the user as content of the run.
 
 - `wait` is at most 50 seconds; call again while `_wait` is `"timeout"`.
 - Errors are `{"error": {"httpStatus", "code", "message", "details"}}`; act on `code`. 404 `notFound`
-  means "does not exist or is not yours". Invalid transitions (cancelling an ended run, resuming an
-  active one) answer 409 `invalidState`.
+  means "does not exist or is not accessible" (another user's, or a group the user is not a member of).
+  Invalid transitions (cancelling an ended run, resuming an active one) answer 409 `invalidState`.
 - Ask the user before destructive or expensive actions: `cancel_script_run`, `delete_script_file`,
   confirming a full run, or large `resources`.
 - Deleting scripts, uploading script folders and downloading outputs or sources are not available

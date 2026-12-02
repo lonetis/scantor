@@ -391,7 +391,9 @@ The ingestor treats bodies as untrusted input from the worker of one scan:
 4. Documents are built field by field from validated values. The body is never spread into a document or used
    as an update document; values such as `result` and `config` are stored as nested values only (MongoDB 9.0
    accepts `$`-prefixed and dotted keys inside nested values; verified).
-5. `userId` comes from the scan document, never from the message. `workerId`/`nodeId` are informational and
+5. `userId` comes from the scan document (the scan's creator, which never changes), never from the message.
+   Analyses carry no space fields: access to them goes through their scan, so moving a scan to another space
+   rewrites none of its analyses ([data model](data-model.md) §2.2). `workerId`/`nodeId` are informational and
    stored only when they are uuids.
 6. File keys are recomputed by the ingestor (`files/<scanId>/<seq>/<executionId>/<fileId>/<safeName>`,
    [data model](data-model.md) §9) with the same function the presign route uses; a key is never read from a
@@ -663,7 +665,7 @@ taken from the broker-set header `x-first-death-queue`.
 |---|---|---|
 | `scantor.scan.<id>` | `delivery_limit` | The analysis repeatedly killed the containers processing it. Validate: routing key = `<id>` (enforced at the original publish by topic permissions), `user_id` absent, `scan-<id>` or the admin user, body a valid analysis message of scan `<id>`. Scan state checks as §6.2 checks 4–5. Write the failed-result upsert of §6.5 with `config` from the body, `attempt` from the body, no files, no log tail, and `error = {type: "crash", phase: "run", retryable: false, attempt, at: now, message: "every worker that received this analysis died while processing it (delivered <x-delivery-count> times, delivery limit <SCANTOR_DELIVERY_LIMIT>)", details: {deathReason, deathQueue, deliveryCount, acquiredCount}}` (values from the `x-first-death-reason`, `x-first-death-queue`, `x-delivery-count` and `x-acquired-count` headers). Counts as a failure for the breaker and the hints. |
 | `scantor.scan.<id>` | any other (`rejected` from a misbehaving runtime) | as above with `type: "platform"`, `phase: "platform"`, message "dead-lettered (<reason>)" |
-| `scantor.results.ingest` | `rejected` | A message the result consumer rejected (§6.2 checks 1–3). Re-run those checks to obtain the reason and write event `security.ingestRejected` `{reason, routingKey, userIdProperty}` with `userId: null` (admin-only), at most one event per (routing key, reason) per 60 s; always increment `scantor_dead_letters_total`. Nothing else is written. |
+| `scantor.results.ingest` | `rejected` | A message the result consumer rejected (§6.2 checks 1–3). Re-run those checks to obtain the reason and write event `security.ingestRejected` `{reason, routingKey, userIdProperty}` with `userId`, `spaceId` and `groupId` null (admin-only), at most one event per (routing key, reason) per 60 s; always increment `scantor_dead_letters_total`. Nothing else is written. |
 | `scantor.results.ingest` | `delivery_limit` | The result was delivered 4 times without being acked (repeated orchestrator crashes while it was in flight). Process it alone through the normal path (§6.2–§6.6) as a batch of one; if that fails with anything other than a transient MongoDB error, record the minimal failed document when the identity is valid, otherwise log and drop. |
 | anything else | – | log at `error`, ack |
 
@@ -843,6 +845,6 @@ Made in this document and flagged for lead review:
 | STS S3 credentials, multipart > 5 GiB | no broker change; messages already carry only FileRefs. |
 | `ctx.memo`, `ctx.expectTotal` | handled over HTTP (`scheduler/resolved`); no message change. |
 | Streams for audit or replay | a RabbitMQ stream bound to `scantor.results` could keep a replayable history without touching the ingest path. |
-| Per-tenant broker isolation | a vhost per tenant would only change the vhost name in bootstrap and in the reconciler; permissions are already per user. |
+| Per-space broker isolation | a vhost per space (a user's personal space or a group) would only change the vhost name in bootstrap and in the reconciler; permissions are already per scan user. Moves of scans between spaces would then have to be refused while the scan has a queue. |
 | Federation / multiple brokers | `user_id` must be preserved across links (`trust-user-id`); identity rules would otherwise need signed bodies. |
 | Larger fleets | quorum queues can be spread over a RabbitMQ cluster (`x-quorum-initial-group-size`); nothing in the message contract assumes a single node. |

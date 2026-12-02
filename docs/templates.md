@@ -128,7 +128,8 @@ helpers `IssuesError`, `ErrorPath` and `ErrorIssues` that build and read them, s
    `/maxAnalyses`). The estimate drives `confirmationRequired` (`SCANTOR_SCAN_CONFIRM_THRESHOLD`) and
    `scanTooLarge` (`SCANTOR_MAX_ANALYSES_PER_SCAN`); `stats.expectedTotal` starts as the estimate.
 2. **Scheduler bootstrap**: `scheduler.resolved` (stored resolutions by key), `scheduler.uploads`
-   (presigned GET per referenced upload) and `scheduler.dataSources` ([api](api.md) §8.1).
+   (presigned GET per upload of the scan's `uploadIds`, loaded by id, [runtime](runtime.md) §4.1) and
+   `scheduler.dataSources` ([api](api.md) §8.1).
 3. **Unwrapped template** (`revision.schedule.kind == "template"`): the scheduler spawns **no connector
    process**. Key `schedule`: if `resolved.schedule` exists it is used as is; otherwise Validate (defence
    in depth), Resolve, then `POST /api/runtime/scheduler/resolved {epoch, key: "schedule", template,
@@ -303,7 +304,7 @@ ScanConfig:
 | Field | Type | Default | Constraints | Meaning |
 |---|---|---|---|---|
 | `items` | string[] | `[]` | ≤ 10 000 items, each 1–4096 characters | inline items |
-| `upload` | uuid \| null | `null` | `"x-scantor": "upload"`; must be an upload of kind `list` owned by the scan owner | uploaded list |
+| `upload` | uuid \| null | `null` | `"x-scantor": "upload"`; must be an upload of kind `list` in the scan's space ([data model](data-model.md) §2.2) | uploaded list |
 | `offset` | integer | 0 | ≥ 0 | skip this many items of the combined sequence |
 | `limit` | integer \| null | `null` | ≥ 1 | at most this many analyses; null = all |
 
@@ -321,8 +322,12 @@ Semantics:
 - A line longer than 4096 bytes after trimming → `validation` (`line <n> of upload exceeds 4096 bytes`).
 - Resolve downloads the upload through its presigned URL, verifies `sha256` against the upload record,
   and counts items. Uploads are immutable (content-addressed), so `list` needs no pinning.
-- Scan start: `uploadIds` must exist and be owned (404 otherwise, [api](api.md) §5.1); `deleteUpload`
-  answers 409 `uploadInUse` while a scan references it.
+- Scan start and restart: every referenced upload must exist in the scan's space (404 otherwise, [api](api.md)
+  §5.1): that personal space for a personal scan, the group's for a group scan, never another space the caller
+  can see and never by admin power. A test run takes uploads of its task's space. The template estimate route
+  (`estimateTemplate`, which has no target space yet) accepts an upload of any space of the caller: the personal
+  space and every group the caller is a member of. `deleteUpload` answers 409 `uploadInUse` while a scan references
+  it, and `moveUpload` while a scan or an unfinished test run outside the target space does.
 
 ### 9.3 `range`
 
@@ -548,7 +553,7 @@ Accepted by the lead (round 1 rulings):
 | Tranco full list (> 1M) | `limit` maximum can grow with the `/download/<id>/full` endpoint; additive |
 | Seeded sampling inside a CrUX bucket, CIDR shuffling | new optional fields (`seed`, `shuffle`) defaulting to today's order |
 | Deduplication in `list` | an optional `dedupe` field; the hash set lives in the scheduler |
-| Global or per-user exclusion lists | an upload kind referenced by `cidr`/`list`, or an orchestrator-level list passed in bootstrap |
+| Global or per-space exclusion lists | an upload kind referenced by `cidr`/`list` (an upload of the scan's space, like the `list` upload), or an orchestrator-level list passed in bootstrap |
 | `from-scan` template (results of a previous scan) | a template whose Resolve pins a scan id and filter; data fetched through a runtime API |
 | `repeat` as a modifier of other templates | wrapping already composes templates in user code |
 | `ctx.memo` | user schedules get the same pinning mechanism through `scheduling.resolved` keys |

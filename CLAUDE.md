@@ -41,7 +41,9 @@ README. The most important terms:
 | node (built-in, remote) | a Docker host running a node daemon (`scantor node`); never "agent" or "runner" |
 | node resolver | the DNS server of a node: one host-network container `scantor-dns-<nodeId>-<hash12>` (kind `resolver`, the daemon's own image, `scantor node resolver serve`) bound only to port 53 of the worker network's gateway, resolving through zdns recursively (upstream servers) or iteratively (root servers); say "upstream servers", "root servers", "host nameservers"; never "DNS proxy" or "zdns server" |
 | daemon configuration / daemon override | what a node daemon runs with (environment or defaults with overrides applied; reported, never secrets) / an admin-set value replacing one of it in the running daemon instance until it stops; never "node settings", "runtime config", "effective configuration", "runtime override"; the persistent `Node.maxWorkers` is the "admin worker limit", never an override |
-| task | a folder: `scantor.yaml` (manifest), `Dockerfile` (`FROM ${SCANTOR_BASE}`), entry file with types and `schedule`/`run` |
+| space / personal space / group space | where a resource lives and who may access it: a user's personal space (`spaceId` = user id, `groupId` null) or a group's space (`spaceId` = `groupId`); every task, script, scan, upload and credential is in one, derived documents in their parent's; `userId` is only the immutable **creator** and authorizes nothing; "owner" means the space (its user, or the group's members); never "namespace", "tenant", "scope" |
+| group / member / group workspace / qualified name | an admin-managed set of users with identical access (no roles; `groups.memberIds`) / a user in it / the group's workspace, subpath `groups/<groupId>` of `scantor-workspaces`, mounted at `/home/coder/groups/<groupName>` in each member's editor / `<group>/<name>` for a group's task or script (`team-a/echo@3`); a bare name is always the caller's personal space; never "team", "organisation", "org" or "project" for a group; a node pool is never a group |
+| task | a folder in a space: `scantor.yaml` (manifest), `Dockerfile` (`FROM ${SCANTOR_BASE}`), entry file with types and `schedule`/`run`; name unique per space |
 | revision | an immutable numbered build of a task (`echo@3`); never "version" or "release" |
 | template | a reusable schedule implemented once in Go (`single`, `list`, `range`, `repeat`, `tranco`, `crux`, `cidr`) |
 | scan / analysis | one execution of a revision / one unit of work `<scanId>-<seq>` ending in a result or an error |
@@ -49,7 +51,7 @@ README. The most important terms:
 | scan settings | platform knobs: `workers`, `processes`, `timeoutMs`, `maxAttempts`, `backoff`, `resources`, … |
 | worker / process | a container running a revision for one scan (scheduler or runner) / one connector process inside it |
 | runtime / connector | the Go process injected into every task container / the per-language library the task code imports |
-| script / script run | a user-owned Python folder `.scripts/<name>` (`scantor-script.yaml`, `Dockerfile`, entry) that evaluates the results and files of the owner's scans, without revisions / one execution of a snapshot of it in one container `scantor-s-<id>` on the master, ending `completed`, `failed` or `cancelled`; never "notebook", "job", "plugin" or "evaluation" |
+| script / script run | a Python folder `.scripts/<name>` of a space (`scantor-script.yaml`, `Dockerfile`, entry; name unique per space) that evaluates the results and files of the scans of its space, without revisions / one execution of a snapshot of it in one container `scantor-s-<id>` on the master, in the script's space, its `userId` the starter, ending `completed`, `failed` or `cancelled`; never "notebook", "job", "plugin" or "evaluation" |
 | script runtime API / output / checkpoint | `/api/script-runtime/*`, the only API a script-run container calls (run-scoped `ssr_…` token) / a file a script run stores (never "artifact") / JSON state a restart with resume continues from |
 | bundle / bundle run | a gzip Docker image archive of one ready revision with the runtime and the revision's defaults baked in (`localhost/scantor/<task>:<n>`, file `<task>-<n>-<os>-<arch>.bundle.tar.gz`), created per revision by the `bundle` job / one `docker run` of it outside the platform in bundle mode (`scantor runtime bundle`), ending with plain result files under `/work`; never "artifact", "export", "package", "release" or "version" / never "scan", "test run", "job" or "local run" |
 
@@ -62,11 +64,11 @@ README. The most important terms:
 5. Workers run the task image; the runtime speaks NDJSON over fd 3/4 with connector processes. Templates and all retry, timeout, upload and error logic live once in Go.
 6. The scheduler streams `schedule` output into a per-scan quorum queue (confirms, backpressure, checkpoints); runners consume with prefetch 1 per process and retry through delayed delivery.
 7. The ingestor writes analyses with guarded upserts keyed `<scanId>-<seq>`; the recount is authoritative and completion is one conditional update.
-8. The orchestrator never touches workspace content; throwaway helper containers do. Every internal key derives from `SCANTOR_SECRET` (HKDF).
+8. Every resource lives in one space, a user's personal space or an admin-managed group's (D28): access, caps, quotas, notifications and purges key on `spaceId`, never on `userId` (the creator). The orchestrator never touches workspace content; throwaway helper containers do, each on one space's workspace (`<userId>` or `groups/<groupId>`). Every internal key derives from `SCANTOR_SECRET` (HKDF).
 9. MCP tools are generated from the OpenAPI document (`x-mcp`) and executed through the REST routes.
-10. A script run snapshots `.scripts/<name>`, builds a local image (never pushed) and runs one container `scantor-s-<runId>` on the master, attached only to the internal network `scantor-scripts`; the code reads the owner's scans solely through `/api/script-runtime/*`, and the run's job adopts the container after an orchestrator restart.
+10. A script run snapshots `.scripts/<name>`, builds a local image (never pushed) and runs one container `scantor-s-<runId>` on the master, attached only to the internal network `scantor-scripts`; the code reads scans of the script's space solely through `/api/script-runtime/*`, and the run's job adopts the container after an orchestrator restart.
 
-Details, flows and decisions: [docs/architecture.md](docs/architecture.md); scripts: [docs/scripts.md](docs/scripts.md).
+Details, flows and decisions: [docs/architecture.md](docs/architecture.md) (spaces, groups and moves: §11.10); scripts: [docs/scripts.md](docs/scripts.md).
 
 ## Running things
 
@@ -109,17 +111,26 @@ Run the narrowest suite first (`just test-go ./internal/taskpipe/...`, `just tes
   S3, registry) follow the node's endpoint profile ([docs/architecture.md](docs/architecture.md) §8), browsers get the
   editor from `SCANTOR_EDITOR_URL` and presigned downloads from `SCANTOR_S3_PUBLIC_URL`, and the registry token realm,
   join commands, the setup link and notification links use `SCANTOR_PUBLIC_URL`.
-- **Ownership** through `server/utils/authz.ts` only: `requireUser`/`requireAdmin`, `loadOwned`,
-  `loadOwnedScan`, `ownerFilter` (`callerFilter` for the caller-only credential and upload lists),
-  `resolveTask`, `resolveScript`, `loadOwnedScriptRun` (script-run tokens: `requireScriptRun`, `loadRunScan`).
-  Order 401 → 404 → 403; another user's resource is 404 `notFound`, never 403. `userId` comes
-  from the principal, never the body; request objects never go into Mongo filters.
+- **Ownership** (access by space, D28) through `server/utils/authz.ts` only: `requireUser`/`requireAdmin`;
+  `accessFilter` for lists (the caller's spaces, `spacesOf` = own id + fresh `groupIds`; admins everything; at most
+  one selector of `group`, `userId` = that personal space, `mine`); `referenceFilter` for the one-space credential and
+  upload lists (`group`, or `userId` = that personal space for admins); `loadOwned` (`{_id, spaceId ∈ spacesOf}`, admins `{_id}`), `loadOwnedScan`, `loadOwnedScriptRun`;
+  `resolveTask`/`resolveScript` (an id, a bare name = the caller's personal space also for admins, or
+  `<group>/<name>`); `resolveGroup` (member or admin, else 404); `resolveTargetSpace` (where a create or a move
+  lands: null = the caller's personal space); `spaceRef` (a reference in a create body must lie in the target space,
+  never by admin power); script-run tokens: `requireScriptRun`, `loadRunScan` (the run's space). Always `await`
+  `accessFilter`/`referenceFilter` and never cast them: a pending Promise used as a filter matches every document.
+  Order 401 → 404 → 403; another space's resource is 404 `notFound`, never 403, and error details carry counts, never
+  ids of other spaces. `userId` is the creator, comes from the principal, never the body, and authorizes nothing;
+  request objects never go into Mongo filters. `{task}`/`{script}` parameters allow `QUALIFIED_NAME_MAX_LENGTH`
+  (`shared/utils/slug.ts`) in the route meta and the zod schema.
 - **Routes**: one file per method (`server/api/scans/[scanId]/pause.post.ts`), bracket names equal
   OpenAPI parameter names. The first statement is `defineRouteMeta` with a static object of plain
   literals only (no negative numbers, template literals or strings with both quote kinds;
   `test/api/route-meta.test.ts`). `operationId` camelCase verb-first; `x-scantor-scope`; `x-mcp` (curated,
   no fixed tool cap); `x-admin-only` iff scope `admin`; `x-read-only` for side-effect-free POSTs. Thin
-  handlers: validate with `validateBody/Query/Params`, throw only `apiError(code)`, long work becomes a
+  handlers: validate with `validateBody/Query/Params` (params, then the resource lookup, then the body, so a
+  malformed or unknown id is 404 whatever the body), throw only `apiError(code)`, long work becomes a
   job. Checklist: [docs/development.md](docs/development.md) §9.1.
 - **No language switch** anywhere: language knowledge lives in `schemas/languages.json` and the base
   image ENV contract. Scripts too: a language supports scripts through the optional `script` object of
@@ -214,6 +225,15 @@ model, api) wins and the other doc is fixed.
 - **Event type, level or data of a notifying event** → the trigger matchers in
   `orchestrator/server/services/notifications/triggers.ts`, the trigger catalog
   `orchestrator/shared/utils/notifications.ts` and the trigger table of [docs/api.md](docs/api.md) §4.3.
+- **A document kind that belongs to a space** (new collection or derived document) → `spaceId`/`groupId` written
+  on every insert (copied from its parent; a move can run between that read and the insert, so the insert follows the
+  parent afterwards, `followTaskSpace` or `followScanSpace`, or re-checks it like script runs), the move cascade of its
+  parent (`services/{tasks,scripts,scans}/move.ts`),
+  the personal-space step of the user purge, `groupUsage` (`services/groups`) when it must block a group's deletion,
+  and [docs/data-model.md](docs/data-model.md).
+- **Something that must end when a user loses a group** (removal or group deletion) → a membership hook
+  (`registerGroupMembershipHook`, `server/utils/groups.ts`) registered from the area's plugin, plus a sweep as a
+  backstop (the editor has both).
 
 ## Gotchas
 
@@ -256,3 +276,10 @@ model, api) wins and the other doc is fixed.
 - The node resolver trusts exactly the servers of the node's environment (`trustedServers` = `SCANTOR_NODE_DNS_UPSTREAMS` and `_ROOT_SERVERS`, whatever their address); a daemon-override server in a private or special-purpose range (`resolver.AlwaysRefused`) is refused by the API (400), the UI, the CLI and the daemon, whose copies of the range list are drift-tested (`test/shared/dns-servers.test.ts`). Without a usable host nameserver, local names go to the mode's servers.
 - The node resolver's answer cache counts estimated memory, not wire bytes (`SCANTOR_NODE_DNS_CACHE_SIZE` holds fewer answers than its byte count suggests: one A answer counts about 512 bytes), and in iterative mode zdns' delegation cache is sized from it; replies of the iterative route are trimmed before zdns parses them. Its reuseport hand-over (`internal/resolver/handover.go`) assumes at most two resolvers per address.
 - The test stack's node resolvers forward to the runner's dnsmasq (`SCANTOR_NODE_DNS_UPSTREAMS=172.17.0.1` in `stack.env`, also passed to `remote-1` and throwaway DinD daemons) so `*.scantor.localhost` keeps resolving; global setup waits for `info.resolver.state` `ready` on `builtin` and `remote-1`. The fixtures server's fake DNS (`172.17.0.1:1053`) never refers, so referrals are tested only in `internal/resolver` unit tests.
+- Group memberships (`principal.groupIds`) are read fresh in `10.auth` for every user request (a failed read is 503), never from the 30 s user cache or an MCP capability snapshot, so a removal applies to the next request; a user's own `canRunPrivileged` and `maxWorkers` still come through that cache (`spacePolicy`, `server/utils/spaces.ts`), a group's are read fresh. Open long-polls and SSE streams may serve an ex-member until they end.
+- A bare task or script name is always the caller's personal space, also for admins (they address other spaces by id or `<group>/<name>`); a move with `group: null` lands in the mover's own personal space; nobody, admins included, starts a scan on another user's personal revision (404).
+- A qualified name is one path segment: `team-a/echo` travels as `team-a%2Fecho` (Go `url.PathEscape`), so a proxy in front of scantor must pass `%2F` unchanged (Traefik v3.7 does; the Go client adds a hint to a non-scantor 400/404 on such a path). The web UI never sends `%2F`: it resolves qualified names with `listTasks?group=&q=` and then works by id.
+- Group workspaces are the subpath `groups/<groupId>` of `scantor-workspaces` (a personal one stays `<userId>`; a group has no editor home). `services/helpers/space.ts` is the only TS mapping from a document to its workspace (`helperTarget(doc, actorId)`, `ensureSpaceDirs(space)` replaced `ensureUserDirs`); helper locks and the init cache are keyed by space, helper slots by the acting user. `init`/`purge --group` touch only the workspaces volume, and `purge --user` never touches `groups/`.
+- A running editor keeps the group mounts of its start, because bind mounts outlive memberships: joining a group needs an editor restart (`getEditor.restartRequired`; opening a group folder that is not mounted is 409 with `details.restartRequired`), while removal from a group or the group's deletion stops the editor synchronously through the `editor` membership hook (stop reason `groupsChanged`), with the reaper as backstop. The `/home/coder/groups` tmpfs must stay root-owned (mode 0755), so the user cannot create files or symlinks between the group mounts.
+- Task and script moves rename the folder with the hidden helper `scantor workspace move`, which mounts the whole `scantor-workspaces` volume (a rename across two subpath mounts fails with `EXDEV`) under both spaces' exclusive locks taken in sorted order. Only refusals that prove the folder did not move (409, 413, 422, 429) roll a move back; a crash or a folder move with an unknown outcome (a helper timeout) leaves the `moving` marker, and the task or script answers 409 until the tasks GC or the scripts GC takes the stale marker over (renewing `moving.at`) and finishes or rolls the move back (after `SCANTOR_HELPER_TIMEOUT` plus a margin). A scan move cascades only to documents still outside the target, so repeating it (a no-op) finishes an interrupted cascade.
+- Schema version 2 (migration `spaces`, `server/utils/mongo.ts`) backfills `spaceId`/`groupId` and drops the per-user unique indexes. There is no downgrade: an older build recreates the unique `{userId, name}` indexes, which a user's personal and group task of the same name violate, and an older component still running writes documents without space fields, which nothing backfills, so upgrade every component together.

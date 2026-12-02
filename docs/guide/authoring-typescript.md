@@ -335,7 +335,7 @@ propagate and scheduling is retried or failed accordingly.
 | `scantor validate .` | static checks, image build, describe and `tsc` exactly as on publish |
 | `scantor dev run . --limit 5` | build and run locally (schedule, then up to 5 analyses); `--task-config`, `--scan-config` and `--analysis-config` take JSON; `--remote` runs on the platform |
 | `scantor dev debug .` | start one analysis under the Node inspector on `localhost:9229`, paused before the connector starts |
-| `scantor push .` | upload and publish a revision |
+| `scantor push .` | upload and publish a revision; `--group <group>` pushes into the task of that name in one of your groups (`<group>/<name>`) |
 
 The `check` phase of a publish runs `tsc --noEmit` with your `tsconfig.json` inside the built image; a
 type error fails the publish. Tune the strictness in `tsconfig.json`, but keep `noEmit`,
@@ -346,9 +346,9 @@ numbers. In the browser editor `scantor dev run` runs on the platform.
 
 ## Docker inside a task
 
-Tasks with `defaults.privileged: true` run on Docker-in-Docker nodes and need the owner's
-`canRunPrivileged` permission. The base image contains no Docker engine; install it in the Dockerfile
-and keep the root user:
+Tasks with `defaults.privileged: true` run on Docker-in-Docker nodes and need the `canRunPrivileged`
+permission of their space: yours for a personal task, the group's for a task of a group. The base image
+contains no Docker engine; install it in the Dockerfile and keep the root user:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends docker.io && rm -rf /var/lib/apt/lists/*

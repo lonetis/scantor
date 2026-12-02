@@ -53,8 +53,10 @@ Python scripts.
   finishes, the platform pauses it, an error condition appears, a revision build ends or a script run
   completes or fails; each user picks their own topic on the account page, and admins can also follow
   node availability.
-- **Multi-user**: accounts with passkeys, API keys, per-user isolation and an admin area for users and
-  nodes.
+- **Multi-user and groups**: accounts with passkeys, API keys, per-user isolation and an admin area for
+  users, groups and nodes. Admins put users into groups whose members share tasks, scripts, scans, uploads and
+  git credentials; every member's browser editor shows the group's folders next to their own, and each of these
+  can move between a group and your personal space.
 - **Self-hosted with Docker Compose**: prebuilt images on GHCR, optional Traefik with automatic
   wildcard TLS, and an optional Cloudflare Tunnel that serves the web UI, the API and the MCP server at a
   second URL without an open port, for example for claude.ai.
@@ -253,6 +255,8 @@ without any open port.
 | **script run** | One execution of a script on up to 20 of your scans: the folder as it was at the start is built and run in one container on the master. It ends `completed` with a result and output files, `failed` or `cancelled`. |
 | **bundle** | One file that holds a ready revision as a Docker image, with the runtime and the revision's defaults. It runs with only Docker, without the platform. |
 | **bundle run** | One `docker run` of a bundle outside the platform. It ends with plain result files in the folder mounted at `/work`. |
+| **space** | Where something lives and who can use it: your personal space, or the space of a group you are a member of. Every task, script, scan, upload and git credential is in one space, and names are unique per space. |
+| **group** | A set of users that admins manage. Every member has the same access to the group's space. A group's tasks and scripts are addressed as `<group>/<name>` (`team-a/echo`, `team-a/echo@3`); a bare name always means your personal space. |
 
 A task has three config levels, each a typed object whose fields should all have defaults:
 
@@ -389,9 +393,10 @@ scantor push my-task -m "count numbers" --wait   # upload and publish a revision
 ```
 
 `dev run` prints results and logs and copies produced files to `.scantor/out/` in the task folder. `push`
-creates the task on the platform (the manifest `name` identifies it) and publishes `my-task@1`, then
-`my-task@2` and so on. In the browser editor, `scantor dev run` runs as a test run and `scantor push`
-publishes the workspace; the task page of the web UI offers the same test runs and publishing.
+creates the task on the platform (the manifest `name` identifies it in your personal space, or in a group with
+`--group`) and publishes `my-task@1`, then `my-task@2` and so on. In the browser editor, `scantor dev run` runs
+as a test run and `scantor push` publishes the workspace; the task page of the web UI offers the same test runs
+and publishing.
 
 ## Starting and managing scans
 
@@ -511,6 +516,41 @@ docker run --rm -v "$PWD:/work" localhost/scantor/my-task:3 --scan-config '{"cou
 A bundle contains the complete task image, so share it only with people who may see your code. The
 [bundles guide](docs/guide/bundles.md) covers configs, local files, settings, results, platforms and a
 hardened `docker run`.
+
+## Working in groups
+
+Everything you create lives in your personal space unless you put it into a group. Admins create groups and
+add members under **Admin → Groups**, or with the CLI:
+
+```sh
+scantor groups create team-a --member alice@example.com --member bob@example.com   # admins only
+```
+
+Every member has the same access to the group's tasks, scripts, scans, uploads and git credentials: members
+edit, publish, run, move and delete them like their own, and lose access as soon as an admin removes them.
+Whatever a member created stays with the group when that member leaves. A group's tasks and scripts are
+addressed as `<group>/<name>` and its revisions as `team-a/my-task@3`; a bare name always means your personal
+space.
+
+```sh
+scantor groups list                                  # the groups you are a member of
+scantor push my-task --group team-a --wait           # create the group's task team-a/my-task and publish team-a/my-task@1
+scantor scans start team-a/my-task@latest --scan-config '{"count": 100}'   # a scan of a group task lands in the group
+scantor scripts run team-a/csp-report --scan <scan>  # a group script reads the group's scans
+scantor tasks move my-task --group team-a            # move a personal task into the group (--personal moves it back)
+```
+
+In the web UI the create forms have a **Group** field, the task, script and scan lists filter by group, and the
+detail pages have a **Move** action; agents pass `group` to `create_task`, `create_script` and `start_scan`. A
+scan starts in its task's space unless you choose another one (`--group` or `--personal`). Moving a task takes
+its revisions, test runs and bundles along, moving a script its runs, and moving a scan its results. A task
+imported from git keeps its git credential when it moves, but pulls only with a credential of its own space: the
+first pull after a move needs `scantor tasks pull <task> --credential <id>` with a credential of the new space (or
+`--no-credential` for a public repository), and the pull stores that choice. The lists filter by space in the CLI
+too: `--group`, `--user` or `--mine` on `tasks list`, `scans list`, `scripts list`, `exports list` and `jobs list`. The browser
+editor shows the workspace of each of your groups next to your own, under `~/groups/<group>`: restart the editor
+after you join a group to see it there, and leaving a group stops your editor. Admins set each group's worker
+limit and whether it may run privileged tasks.
 
 ## Using scantor with LLM agents
 

@@ -2,8 +2,9 @@
 
 This document specifies the browser editor and the workspace helpers. On the editor side it covers the
 `scantor-editor` image (code-server, the toolchain stage shared with the devcontainer, extensions,
-machine settings, connectors at the well-known paths), the per-user editor container and its lifecycle
-(spawn on demand, idle stop, reaper), the per-user `editor` API key, and the separate editor origin with
+machine settings, connectors at the well-known paths), the per-user editor container, which mounts the user's
+personal workspace and the group workspaces of the user's groups, and its lifecycle (spawn on demand, idle stop,
+reaper, stop on leaving a group), the per-user `editor` API key, and the separate editor origin with
 its proxy (one-time-code cookie handoff, HTTP and WebSocket proxying over a unix socket, header
 stripping, `frame-ancestors`). On the helper side it covers the workspace helper containers
 (`scantor workspace …`) through which the orchestrator performs **every** workspace file operation:
@@ -27,9 +28,11 @@ source of truth, dirty detection, git import rules) are summarised in [architect
    code-server --socket /run/scantor-editor/code.sock      ◄── volume scantor-editor-sockets, subpath <userId>
    /home/coder            ◄── volume scantor-editor-home, subpath <userId>
    /home/coder/workspace  ◄── volume scantor-workspaces,  subpath <userId>   (one folder per task)
+   /home/coder/groups     ◄── tmpfs (root-owned 0755), below it one mount per group of the user:
+   /home/coder/groups/<groupName> ◄── volume scantor-workspaces, subpath groups/<groupId>   (the group workspace)
    env SCANTOR_URL=http://orchestrator:3000  SCANTOR_TOKEN=<editor key>  SCANTOR_DEV_MODE=remote
 
- orchestrator ──► throwaway helper scantor-h-<uuid> (scantor image, subpath <userId>, --network none) ◄─ stdin/stdout ─►
+ orchestrator ──► throwaway helper scantor-h-<uuid> (scantor image, subpath <userId> or groups/<groupId>, --network none) ◄─ stdin/stdout ─►
 ```
 
 - The orchestrator process **never mounts or reads** `scantor-workspaces` or `scantor-editor-home`.
@@ -38,6 +41,10 @@ source of truth, dirty detection, git import rules) are summarised in [architect
   the volume `scantor-editor-sockets`, which the orchestrator mounts whole.
 - The editor is **owner-only**. Admins never open another user's editor; they read files through the
   API (which uses helpers).
+- One editor per user shows the user's **personal workspace** and the **group workspace** of every group the user
+  was a member of when the editor started (§4, §6.5). Members share a group workspace: each member's editor mounts
+  the same `groups/<groupId>` directory. Admin power never mounts or opens a group workspace of a group the admin
+  is not a member of.
 
 ## 2. The `scantor-editor` image
 
@@ -149,7 +156,10 @@ under `/opt/scantor/schemas/` and the Python connector including `scantor.script
 runs in the terminal like task code.
 
 Workspace trust stays **on**; the `--disable-workspace-trust` flag is never passed. Folders a user opens
-start in restricted mode until the user trusts them. Together with `task.allowAutomaticTasks: off`, this
+start in restricted mode until the user trusts them. Trust is recorded per folder path, not per content: a
+multi-root window (the personal workspace with the group workspaces, §2.4) stays restricted while any of its
+folders is untrusted, and trusting the window trusts all its folders, including later changes other members make
+in a group folder (§8.10). Together with `task.allowAutomaticTasks: off`, this
 means a git-imported `.vscode/tasks.json` (`runOn: folderOpen`) never runs automatically.
 
 `chat.disableAIFeatures` hides code-server's built-in chat and its AI features (a window-scoped setting,
@@ -173,8 +183,25 @@ cp /opt/scantor/editor/machine-settings.json "$data/Machine/settings.json"
 if ! { mkdir -p "$GOMODCACHE" && cp -R --update=none /opt/scantor/gomodcache/. "$GOMODCACHE/"; }; then
   echo "scantor-editor: could not seed $GOMODCACHE; Go modules are downloaded on first use" >&2
 fi
+# group workspaces: a multi-root workspace with the personal workspace and one folder per mounted group
+workspace_file="$HOME/.local/share/scantor/scantor.code-workspace"
+groups_root="${SCANTOR_GROUP_WORKSPACES:-}"            # ignored unless it matches [A-Za-z0-9/._-]+
+folders=""
+for dir in "$groups_root"/*/; do …; done               # appends {"name": <group>, "path": <root>/<group>}
+                                                       # per directory whose name is a slug
+if [ -n "$folders" ]; then                             # (written to a temp file, then renamed)
+  printf '{"folders": [{"name": "personal workspace", "path": "%s"}%s], "settings": {}}' \
+    "$HOME/workspace" "$folders" > "$workspace_file"
+else
+  rm -f "$workspace_file"
+fi
 exec /usr/bin/code-server "$@"
 ```
+
+The workspace file is rewritten on every start, so it always lists exactly the group workspaces the container
+mounts (§4); it is removed when none are mounted. Its folders are the personal workspace (`personal workspace`, a
+name with a space, so it never equals a group name) and one folder per group named by the group's name. Group names
+are slugs; a directory with another name never reaches the JSON.
 
 The official image's `fixuid` entrypoint is not used. fixuid is a setuid helper; it does not work with
 `no-new-privileges` or a read-only rootfs, and it is not needed because the container always runs as
@@ -193,29 +220,40 @@ The orchestrator passes these arguments (`Cmd`):
 | `--user-data-dir` | `/home/coder/.local/share/code-server` | persistent per user (home volume) |
 | `--extensions-dir` | `/opt/code-server/extensions` | baked, read-only |
 | `--app-name` | `scantor (<user email>)` | the window title shows whose editor it is (§10, login CSRF) |
-| positional | `/home/coder/workspace` | default folder when the URL has no `?folder=` |
+| positional | `/home/coder/.local/share/scantor/scantor.code-workspace` when the editor mounts group workspaces, else `/home/coder/workspace` | default folder or workspace when the URL has neither `?folder=` nor `?workspace=` |
 
 The image's default `CMD` is the same set without `--app-name`, so a manually started container also
 serves only the unix socket; the orchestrator always passes its own `Cmd`.
 
 ## 3. Uid, volumes and directories
 
-- Every editor and every workspace helper (except `prepare`, §9.4) runs as **1000:1000**. Users are
-  isolated by **volume subpaths**, not by uid: a container only ever sees its own user's directories.
-  Symlinks inside a subpath resolve inside the container's own mount namespace, so they cannot reach
-  other users' directories (verified).
-- Docker requires a volume subpath to exist before mounting it. The orchestrator creates the per-user
-  directories through the `init` helper (§9.4): `scantor-workspaces/<userId>` and
-  `scantor-editor-home/<userId>`, owned by 1000:1000, mode 0700 (0755 on a shared volume, §9.4 `prepare`). It also creates
-  `scantor-editor-sockets/<userId>` directly (owned by 1000:1000, mode 0700), because the orchestrator
-  mounts that volume whole at `/run/scantor/editor-sockets`.
-- Layout inside a workspace: `<userId>/<taskName>/…` (one folder per task, the task name being a slug),
-  `<userId>/.scripts/<scriptName>/…` (one folder per script, [scripts](scripts.md) §2.1; `.scripts` fails the
-  task-name rule, so it never collides with a task folder), plus the reserved `<userId>/.scantor-staging/` (§9.6).
+- Every editor and every workspace helper (except `prepare`, §9.4) runs as **1000:1000**. Spaces are
+  isolated by **volume subpaths**, not by uid: a container only ever sees the directories of its own user and of
+  that user's groups. Symlinks inside a subpath resolve inside the container's own mount namespace, so they cannot
+  reach other users' directories (verified).
+- `scantor-workspaces` holds one **workspace per space**: `<userId>` for a personal space and `groups/<groupId>` for
+  a group space (the **group workspace**). User ids and group ids are both uuids; the `groups/` parent keeps the two
+  kinds apart, so a user purge never reaches a group workspace and a group purge never reaches a user directory. A
+  group has no `scantor-editor-home` directory.
+- Docker requires a volume subpath to exist before mounting it. The orchestrator creates the directories of a space
+  through the `init` helper (§9.4): for a user `scantor-workspaces/<userId>` and `scantor-editor-home/<userId>`, for
+  a group `scantor-workspaces/groups/<groupId>` (and the `groups/` parent), owned by 1000:1000, mode 0700 (0755 on a
+  shared volume, §9.4 `prepare`). A user's `init` also creates the empty directory
+  `scantor-editor-home/<userId>/groups`, the mountpoint of the editor's groups tmpfs (§4), so the container runtime
+  never creates it as root inside the user's home. The orchestrator creates `scantor-editor-sockets/<userId>`
+  directly (owned by 1000:1000, mode 0700), because it mounts that volume whole at `/run/scantor/editor-sockets`.
+- Layout inside a workspace (personal or group alike): `<taskName>/…` (one folder per task, the task name being a
+  slug), `.scripts/<scriptName>/…` (one folder per script, [scripts](scripts.md) §2.1; `.scripts` fails the
+  task-name rule, so it never collides with a task folder), plus the reserved `.scantor-staging/` (§9.6).
+- Inside a group workspace every member is uid 1000 as well: whatever one member puts there (code, a `.venv`, task
+  configs, sockets, FIFOs, symlinks) is usable from every other member's editor. A symlink in a group folder resolves
+  in the mount namespace of the editor that follows it, so the same link points into each viewer's own home or
+  workspace (§8.10, §10). Helpers never follow symlinks.
 
 ## 4. The editor container
 
-Engine API body of `POST /containers/create?name=scantor-editor-<userId>`:
+Engine API body of `POST /containers/create?name=scantor-editor-<userId>`, here for a user who is a member of the
+group `team-a`:
 
 ```json
 {
@@ -224,12 +262,13 @@ Engine API body of `POST /containers/create?name=scantor-editor-<userId>`:
   "Cmd": ["--socket", "/run/scantor-editor/code.sock", "--socket-mode", "600", "--auth", "none",
           "--disable-proxy", "--disable-telemetry", "--disable-update-check", "--disable-getting-started-override",
           "--user-data-dir", "/home/coder/.local/share/code-server", "--extensions-dir", "/opt/code-server/extensions",
-          "--app-name", "scantor (louis@example.com)", "/home/coder/workspace"],
+          "--app-name", "scantor (louis@example.com)", "/home/coder/.local/share/scantor/scantor.code-workspace"],
   "Env": [
     "SCANTOR_URL=http://orchestrator:3000",
     "SCANTOR_TOKEN=sk_scantor_editor_…",
     "SCANTOR_DEV_MODE=remote",
-    "SCANTOR_WORKSPACE=/home/coder/workspace"
+    "SCANTOR_WORKSPACE=/home/coder/workspace",
+    "SCANTOR_GROUP_WORKSPACES=/home/coder/groups"
   ],
   "Hostname": "editor",
   "Labels": {
@@ -256,12 +295,13 @@ Engine API body of `POST /containers/create?name=scantor-editor-<userId>`:
     "Memory": 2147483648,
     "MemorySwap": 2147483648,
     "NanoCpus": 2000000000,
-    "Tmpfs": { "/tmp": "rw,nosuid,nodev,size=536870912" },
+    "Tmpfs": { "/tmp": "rw,nosuid,nodev,size=536870912", "/home/coder/groups": "rw,nosuid,nodev,noexec,size=1048576,mode=755" },
     "LogConfig": { "Type": "local", "Config": { "max-size": "10m", "max-file": "2" } },
     "Mounts": [
       { "Type": "volume", "Source": "scantor-editor-home",    "Target": "/home/coder",           "VolumeOptions": { "Subpath": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11" } },
       { "Type": "volume", "Source": "scantor-workspaces",     "Target": "/home/coder/workspace", "VolumeOptions": { "Subpath": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11" } },
-      { "Type": "volume", "Source": "scantor-editor-sockets", "Target": "/run/scantor-editor",   "VolumeOptions": { "Subpath": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11" } }
+      { "Type": "volume", "Source": "scantor-editor-sockets", "Target": "/run/scantor-editor",   "VolumeOptions": { "Subpath": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11" } },
+      { "Type": "volume", "Source": "scantor-workspaces",     "Target": "/home/coder/groups/team-a", "VolumeOptions": { "Subpath": "groups/9d4c2a71-5e3b-4f08-b6a2-7c1e0d9f3b84" } }
     ]
   },
   "NetworkingConfig": { "EndpointsConfig": { "scantor-sandbox": {} } }
@@ -273,13 +313,19 @@ Engine API body of `POST /containers/create?name=scantor-editor-<userId>`:
 | name | `scantor-editor-<userId>` | at most one per user |
 | image | `${SCANTOR_IMAGE_PREFIX}scantor-editor:${SCANTOR_IMAGE_TAG}`, stored in `editors.image` | A running editor keeps its image until it stops; the next start uses the current one. |
 | `User` | `1000:1000` | §3 |
-| `Env` | exactly the four variables of §5 | Nothing else: no infrastructure credentials, no Docker socket, no `SCANTOR_SECRET`. |
+| `Cmd` | §2.4; the positional default is the multi-root workspace file when group workspaces are mounted | |
+| `Env` | exactly the five variables of §5 (`SCANTOR_GROUP_WORKSPACES` is set also without groups) | Nothing else: no infrastructure credentials, no Docker socket, no `SCANTOR_SECRET`. |
 | network | `scantor-sandbox` | Reaches `orchestrator:3000` (the dashboard listener, with the editor API key) and the internet (pip, npm, go modules, git). The host's egress deny list applies ([nodes](nodes.md) §9). |
-| mounts | home, workspace, socket directory (all subpath `<userId>`) | No other volume, no bind mount, **no Docker socket** |
-| hardening | `CapDrop ALL`, `no-new-privileges`, read-only rootfs, `Init`, `PidsLimit` `SCANTOR_EDITOR_PIDS_LIMIT` | Writable places: the home and workspace volumes, `/tmp` (tmpfs, `SCANTOR_EDITOR_TMPFS_SIZE`) and the socket directory |
+| mounts | home, workspace, socket directory (all subpath `<userId>`), and one mount per group: subpath `groups/<groupId>` of `scantor-workspaces` at `/home/coder/groups/<groupName>`, sorted by name | No other volume, no bind mount, **no Docker socket**. The groups are the user's memberships (groups not being deleted) read after the `starting` transition and recorded in `editors.groups` before the container is created (§6.2). Group names are slugs and immutable; they are checked again before they become mount paths. |
+| groups tmpfs | `/home/coder/groups`: `rw,nosuid,nodev,noexec`, 1 MiB, mode 0755, owned by root | uid 1000 without capabilities can create nothing there, so the only entries are the group mounts, the mountpoints never land in the home volume, and a user cannot turn one into a symlink. Docker sorts mounts by the depth of their target, so the tmpfs lies below the group mounts (verified). It is set also without groups. |
+| hardening | `CapDrop ALL`, `no-new-privileges`, read-only rootfs, `Init`, `PidsLimit` `SCANTOR_EDITOR_PIDS_LIMIT` | Writable places: the home and workspace volumes, the group workspaces, `/tmp` (tmpfs, `SCANTOR_EDITOR_TMPFS_SIZE`) and the socket directory |
 | resources | `Memory` = `MemorySwap` = `SCANTOR_EDITOR_MEMORY_LIMIT`, `NanoCpus` = `SCANTOR_EDITOR_CPUS` × 10⁹ | |
 | restart | `no` | Editors start on demand only, never after a host reboot. |
 | healthcheck | code-server's `GET /healthz` over the socket with `curl`, every 30 s (timeout 10 s, 3 retries, start period 60 s, start interval 2 s) | The probe the manager and the reaper use as well (§6.2, §6.4). `/healthz` has no heartbeat side effect, so the check never keeps an idle editor alive. Docker only reports the status; the reaper keeps its own probe. |
+
+Mounts are fixed when the container is created, and a bind mount keeps working after its user left the group.
+A membership change after the start therefore needs a new start: joining a group is reported as `restartRequired`,
+leaving one (or the group's deletion) stops the editor (§6.5).
 
 The editor runs on the master's host Docker daemon and is created by the orchestrator (dockerode, with
 the TypeScript `managedLabels()`), not by a node daemon.
@@ -292,10 +338,24 @@ the TypeScript `managedLabels()`), not by a node daemon.
 | `SCANTOR_TOKEN` | the user's current `editor` API key (§7) | the CLI's credential |
 | `SCANTOR_DEV_MODE` | `remote` | `scantor dev run` runs a platform **test run** (`POST /api/tasks/{task}/test-runs`, streamed over SSE) instead of building locally, because there is no Docker in the editor. `scantor dev debug` exits 3 ("debugging needs local Docker"), and so does `scantor validate` ("validate needs local Docker"; the scaffold's "scantor: validate" task therefore only works outside the editor). |
 | `SCANTOR_WORKSPACE` | `/home/coder/workspace` | Inside this tree, the CLI derives the task from the first path segment below it. `scantor push` then **only publishes** (`publishRevision`) instead of uploading, because the workspace already is the source of truth. |
+| `SCANTOR_GROUP_WORKSPACES` | `/home/coder/groups` | The folder of the group workspaces. Below it the first path segment is the group's name and the rest follows the rule of `SCANTOR_WORKSPACE`: `<group>/<task>` is the group's task and `<group>/.scripts/<name>` its script, both addressed by the qualified name `<group>/<name>`. |
+
+The CLI derives the task or script of the current folder as follows (`editorFolder`, `internal/cli/push.go`):
+
+- Below `SCANTOR_GROUP_WORKSPACES` (checked first): `<group>/<task>[/…]` is the task `<group>/<task>` and
+  `<group>/.scripts/<name>[/…]` the script `<group>/<name>`. The groups folder itself, a group's own folder
+  (`<group>`), `<group>/.scripts` and a first segment that is not a slug are usage errors (exit 2). A groups folder
+  that does not exist holds nothing.
+- Below `SCANTOR_WORKSPACE`: `<task>[/…]` is the personal task `<task>`, `.scripts/<name>[/…]` the personal script
+  `<name>`; the workspace root and `.scripts` are usage errors.
+- In such a folder `scantor push` only publishes (`POST /api/tasks/<group>%2F<task>/revisions` for a group task),
+  `scantor scripts push` only shows the script, `scantor dev run` runs a test run of that task and `scantor scripts
+  run` starts that script. The folder decides the space: `--group` there must name the folder's own group, by its
+  name or its id (an id is resolved with `getGroup`; exit 2 otherwise). Outside both trees the CLI uploads as everywhere else.
 
 CLI behaviour is specified with the task pipeline in [tasks](tasks.md). The CLI takes credentials only
-from `SCANTOR_URL` and `SCANTOR_TOKEN`; `SCANTOR_DEV_MODE` and `SCANTOR_WORKSPACE` only select its mode
-([architecture](architecture.md) §10). Every variable the CLI reads is listed in the CLI section of
+from `SCANTOR_URL` and `SCANTOR_TOKEN`; `SCANTOR_DEV_MODE`, `SCANTOR_WORKSPACE` and `SCANTOR_GROUP_WORKSPACES` only
+select its mode ([architecture](architecture.md) §10). Every variable the CLI reads is listed in the CLI section of
 `.env.example`.
 
 ## 6. Lifecycle
@@ -307,7 +367,9 @@ The `editors` document ([data model](data-model.md) §4.15, state machine §6.10
 cleanup runs (`starting → stopping → stopped`, with `error`), so a concurrent stop or a reaper in another
 process never tears down twice.
 `startedAt` is set on entering `starting` and binds editor cookies (§8.4). `apiKeyExpiresAt` records the
-expiry of the current editor key (backbone change request, §12).
+expiry of the current editor key (backbone change request, §12). `groups` (`[{id, name}]`) records the group
+workspaces the current start mounts: the `starting` transition removes the previous start's set, the start records
+its own before it creates the container (§6.2), and a stopped editor keeps the last set, which nothing reads.
 
 ### 6.2 Start (spawn on demand)
 
@@ -318,17 +380,19 @@ component):
 ```
 startEditor(user):
   doc := findOneAndUpdate({_id: userId, state: "stopped"} (upsert when missing),
-                          {$set: {state: "starting", startedAt: now, image, error: null}})
+                          {$set: {state: "starting", startedAt: now, image, error: null}, $unset: {groups}})
   if no transition (already starting/running) → return the current doc
   if count(editors in {starting, running}) > SCANTOR_EDITOR_MAX_RUNNING → revert to stopped, 429 tooManyRequests
-  1. helper init --user <userId>                      (§9.4; cached per user per process)
+  1. groups := the user's memberships (groups not being deleted), read now, after the transition
+     $set {groups} guarded by {state: "starting", startedAt}   (a stop in between supersedes the start)
+     helper init --user <userId>, then init --group <groupId> per group   (§9.4; cached per space per process)
   2. sockets dir /run/scantor/editor-sockets/<userId>: mkdir 0700 if missing; lstat must be a real directory
      (not a symlink); chown 1000:1000; unlink a stale code.sock
   3. delete the user's existing editor keys (configId "editor"); mint a new one (§7)
      → set apiKeyId, apiKeyExpiresAt
   4. DELETE /containers/scantor-editor-<userId>?force=true   (404 is fine; idempotent restart)
   5. ensure the image exists locally (pull when SCANTOR_IMAGE_PREFIX is not empty)
-  6. create (§4) and start
+  6. create (§4, with one mount per recorded group) and start
   7. readiness: safe-connect (§8.5) + GET /healthz → 200; poll every 250 ms for up to SCANTOR_EDITOR_START_TIMEOUT
   8. $set {state: "running", containerId, containerName, lastActivityAt: now}
   on any failure: $set {state: "stopping", error: <message>} (claims the cleanup), stop cleanup (§6.3),
@@ -338,8 +402,9 @@ startEditor(user):
 ### 6.3 Stop
 
 ```
-stopEditor(user, reason):          // reason: user | idle | keyExpired | banned | userDeleted | startFailed | orphan
-  findOneAndUpdate({_id, state ∈ {starting, running}}, {$set: {state: "stopping"}})
+stopEditor(user, reason, startedAt?):  // reason: user | idle | keyExpired | banned | userDeleted | startFailed | orphan | groupsChanged
+  findOneAndUpdate({_id, state ∈ {starting, running}, startedAt?}, {$set: {state: "stopping"}})
+                                       // with startedAt: only the start the caller judged (reaper, membership hook)
   POST /containers/scantor-editor-<userId>/stop?t=10 ; DELETE …?force=true
   delete every apikey {referenceId: userId, configId: "editor"}
   unlink the socket file; close the user's proxy agent and all open WebSockets (§8)
@@ -353,7 +418,8 @@ Stop triggers:
 | `DELETE /api/editor` (`stopEditor`) | API, immediately |
 | ban (`banUser`) | API, immediately (cookies of the user are rejected at once anyway, §8.4) |
 | user deletion (`userPurge` job) | before deleting the workspace and home (`purge`, §9.4) |
-| idle, key expiry, stuck states, orphans | reaper (§6.4) |
+| removal from a group (`removeGroupMember`), deletion of a group (`groupDelete` job) | group membership hook, synchronously in the admin request or the job, when the editor mounts the group (§6.5) |
+| idle, key expiry, stuck states, orphans, a mounted group the user left | reaper (§6.4) |
 
 ### 6.4 Idle detection and reaper
 
@@ -372,10 +438,42 @@ The reaper runs in the `reconciler` component every 60 s under the `reconciler` 
 | `running` and `apiKeyExpiresAt < now + 5 min` | stop (`keyExpired`). The user reopens and gets a fresh key. |
 | `starting` for longer than `SCANTOR_EDITOR_START_TIMEOUT` + 30 s, or `stopping` for longer than 2 min | stop again (cleanup) |
 | `running` but the container is not running or `/healthz` fails three times in a row | stop (`orphan`) |
+| `starting` or `running` with recorded `groups` that are not a subset of the user's current memberships (a group the user left, or one being deleted) | stop (`groupsChanged`); checked after the idle and key-expiry rules |
 | a container with `scantor.kind=editor` whose user has no editor in `starting`/`running` | remove the container |
 | an apikey with `configId: "editor"` whose user has no editor in `starting`/`running` | delete it |
 
+Every reaper stop is bound to the `startedAt` of the document it judged, so an editor restarted in between (which
+mounts the current memberships) is left alone. The groups rule reads memberships only for users whose live editor
+mounts at least one group (at most `SCANTOR_EDITOR_MAX_RUNNING` reads); when that read fails, the rule is skipped for
+the sweep and counted as an error.
+
 At orchestrator boot the same sweep runs once before the API serves editor sessions.
+
+### 6.5 Group memberships
+
+The mounts of an editor are the memberships of its start (§6.2), and a bind mount outlives a membership. The rules:
+
+| Change | Effect on a starting or running editor |
+|---|---|
+| the user joins a group | nothing: a running editor is never restarted. `getEditor` reports `restartRequired: true` (the recorded `groups` differ from the caller's memberships of that request), the UI offers "Restart editor", and opening a folder of that group is 409 (§8.3). The next start mounts the group. |
+| the user is removed from a group (`removeGroupMember`) | the membership hook (`registerGroupMembershipHook`, `server/plugins/70.editor.ts`, order 50) stops the editor with reason `groupsChanged` before the request answers, when the editor mounts the group or is `starting` without a recorded set (it may be about to mount it); otherwise it keeps running |
+| the group is deleted (`groupDelete` job) | the job's `editors` phase runs the same hook for every member before its `workspace` phase purges `groups/<groupId>` (§9.9) |
+| the hook did not run or failed | the reaper's groups rule (§6.4) stops the editor within 60 s; a failed hook also fails the removal or the job, and repeating it runs the hook again |
+
+A stop through the hook tears the editor down like every stop (§6.3): the container, the editor key, the socket
+file, the proxy connections, the editor's cookies (bound to `startedAt`) and its pending one-time codes. An
+ex-member's next API request is already refused (memberships are read per request), so the stop closes the last
+path, the mount. `getEditor` returns the recorded `groups` of a starting or running editor (empty otherwise and
+while a start has not recorded them) and `restartRequired`.
+
+A start that read its memberships just before a group was marked for deletion fails with 404 `group not found`:
+`init` of a group space refuses a group that is missing or being deleted, and it checks that under the space's
+exclusive lock, which the `groupDelete` purge also takes (§9.8), so it never re-creates `groups/<groupId>` after the
+purge.
+
+Known gap: a stop that runs in another process than the start (the `groupDelete` job in the reconciler stopping an
+editor the `api` component is starting) can be followed by the container create of that start; the reaper removes
+that orphan container within 60 s, and until then it has no key, cookie or session.
 
 ## 7. The editor API key
 
@@ -385,7 +483,7 @@ At orchestrator boot the same sweep runs once before the API serves editor sessi
 | lifetime | minted at every editor start, `expiresIn` = `SCANTOR_EDITOR_API_KEY_TTL`; deleted at every stop, ban and user deletion. At most one exists per user. |
 | visibility | `listApiKeys?configId=editor` shows it to its owner. It cannot be created through the API. |
 | privileges | the owner's user principal with these restrictions, enforced by the auth middleware ([auth](auth.md)): **never admin** (admin-only operations answer 403 `adminRequired`, even for admins), not accepted by `createEditorSession` (403 `forbidden`), `createApiKey` or other session-only routes, and rejected on `/api/auth/*` like every API key ([auth](auth.md) §5.2). On `/mcp` it is accepted at level `write` only, so agents inside the editor can use MCP ([mcp](mcp.md) §3.7). |
-| exposure | It is in the editor's environment, so any code the user runs in the editor (terminal, extensions, trusted workspace tasks) can read it. That is equivalent to the user's own access to their own resources, and the restrictions above cap it. |
+| exposure | It is in the editor's environment, so any code the user runs in the editor (terminal, extensions, trusted workspace tasks) can read it. That is equivalent to the user's own access to their own resources and those of their groups, and the restrictions above cap it. |
 
 ## 8. The editor origin and proxy
 
@@ -415,7 +513,7 @@ publishes it as `${SCANTOR_BIND_ADDRESS}:${SCANTOR_EDITOR_PORT}:3001`, and Traef
 
 | Route | Auth | Behaviour |
 |---|---|---|
-| `GET /_auth?code=<code>` | one-time code | Redeem the code (§8.3). Set the cookie and answer 302 to `/?folder=/home/coder/workspace[/<task>]`, with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Invalid or expired code: 401 page. More than 30 failures per minute per client IP: 429. |
+| `GET /_auth?code=<code>` | one-time code | Redeem the code (§8.3). Set the cookie and answer 302 to `/?folder=<the code's folder>` (a task or script folder, §8.3), or without a folder to `/?workspace=/home/coder/.local/share/scantor/scantor.code-workspace` when the editor mounts group workspaces and `/?folder=/home/coder/workspace` otherwise, with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Invalid or expired code: 401 page. More than 30 failures per minute per client IP: 429. |
 | everything else, HTTP | `scantor_editor` cookie | Editor `running`: proxy (§8.6). `starting`: a small HTML "Starting your editor…" page with `<meta http-equiv="refresh" content="2">` (503, `Retry-After: 2`). `stopped`/`stopping`: a 410 page linking to `SCANTOR_PUBLIC_URL`. Missing or invalid cookie: a 401 page linking to `SCANTOR_PUBLIC_URL`. |
 | everything else, WebSocket upgrade | cookie + `Origin` check | §8.7 |
 
@@ -426,9 +524,10 @@ prefix stripping and no trailing-slash redirect, and code-server's relative URLs
 
 ```
 dashboard (session or default API key)          orchestrator                         editor origin
- POST /api/editor/session {open?|openScript?} ►  ensure editor (starting/running)
+ POST /api/editor/session {open?|openScript?, group?} ►  resolve the folder; ensure editor (starting/running)
+                                               the folder's group mounted? else 409 restartRequired
                                                code := "sec_" + base64url(32 random bytes)
-                                               codes[code] = {userId, open, expiresAt: now+60s}
+                                               codes[code] = {userId, open: <absolute folder> | null, expiresAt: now+60s}
                           ◄── {url: "<SCANTOR_EDITOR_URL>/_auth?code=<code>", expiresAt, editor}
  navigate (new tab) or <iframe src=url> ─────────────────────────────────────────►  GET /_auth?code
                                                consume codes[code] (single use)
@@ -439,12 +538,22 @@ dashboard (session or default API key)          orchestrator                    
 - Codes (`sec_` + base64url of 32 random bytes, [auth](auth.md) §12) live in an in-memory map of the
   `api` component. They are single use, expire after 60 s, and are swept every minute.
 - `open` is a task name and `openScript` a script name (validated slugs, mutually exclusive, 400 when both are
-  given), looked up by name among the caller's own documents only (`resolveEditorFolder`,
-  `server/services/editor/open.ts`; never by id, never across users, not even for admins), or absent. The folder
-  is built from the name with the one (kind, name) → folder mapping, never taken from input:
-  `/home/coder/workspace/<task>`, `/home/coder/workspace/.scripts/<script>` or `/home/coder/workspace`. An unknown
-  name is 404. Opening the task folder gives each language
-  server the right project root (`pyproject.toml`, `go.mod`, `tsconfig.json`).
+  given), each either bare or qualified as `<group>/<name>` (at most 129 characters; the group part is a group
+  name, never an id), or absent. `group` (a group id or name) selects the group of a bare name; it is 400 without
+  `open`/`openScript` and together with a qualified name. The lookup (`resolveEditorFolder`,
+  `server/services/editor/open.ts`) is by name and by **membership only**: a bare name only in the caller's personal
+  space, a group name only in a group the caller is a current member of, never by id and never with admin power
+  (the editor mounts nothing else). An unknown name is 404 (`task not found`, `script not found`), and so is a
+  group the caller is not a member of, an admin included, or one being deleted (`group not found`). The folder is
+  built from the stored names with the one (kind, name) → folder mapping, never taken from input:
+  `/home/coder/workspace/<task>`, `/home/coder/workspace/.scripts/<script>`,
+  `/home/coder/groups/<group>/<task>`, `/home/coder/groups/<group>/.scripts/<script>`, or none (the landing of
+  §8.2). Opening the task folder gives each language server the right project root (`pyproject.toml`, `go.mod`,
+  `tsconfig.json`).
+- A folder of a group that the starting or running editor does not mount (the caller joined the group after the
+  start, §6.5) is 409 `invalidState` with `details: {state, restartRequired: true, group: {id, name}}` ("restart
+  the editor to open its folders"), checked after the editor was started or found running. A start that has not
+  recorded its groups yet mounts every current group, so it passes.
 
 ### 8.4 The `scantor_editor` cookie
 
@@ -572,6 +681,7 @@ Every response from the editor listener (proxied, `/_auth`, error pages) gets:
 | set cookies on the editor origin | `Set-Cookie` is stripped |
 | frame the editor on a third-party site | `frame-ancestors 'self' <dashboard origin>` |
 | use the editor API key | possible from inside the user's own editor, with that user's non-admin rights (§7) |
+| a group member plants code in a group folder (`.vscode/` settings, a `.venv`, task code, a symlink) | the folder is shared like a repository the members collaborate on: the code runs in another member's editor, with that member's editor key, once that member runs it or trusts the folder. Workspace trust stays on, but it is granted per folder path, not per content: trusting the multi-root window trusts every group folder in it, and changes another member makes there later are trusted as well. A symlink resolves in the viewer's own mount namespace (§3). Members are chosen by admins; leaving a group stops the editor (§6.5). |
 
 ## 9. Workspace helpers
 
@@ -580,8 +690,14 @@ Every response from the editor listener (proxied, `/_auth`, error pages) gets:
 - The orchestrator process never opens, reads, writes, extracts or packs workspace content, uploaded
   archives or git repositories. Every such operation is one run of `scantor workspace <op>` in a
   throwaway container ([architecture](architecture.md) D13).
-- A helper sees **one** user's workspace subpath (or no volume at all), has no network (git operations:
-  `scantor-egress` only), and holds no secret except, for git operations, the user's own git token.
+- A helper sees **one** space's workspace subpath (`<userId>` or `groups/<groupId>`), or no volume at all; only the
+  directory operations `prepare`, `init`, `purge` and `move` see whole volumes and never read content (§9.2). It has
+  no network (git operations: `scantor-egress` only), and holds no secret except, for git operations, the token of a
+  git credential of the task's own space ([tasks](tasks.md) §14).
+- Every helper call names the **space** whose workspace it acts on and, for work a user requested, the **acting
+  user** (`HelperTarget {space, actorId?}`, `server/services/helpers/space.ts`, the only TS mapping from a
+  document's `spaceId`/`groupId` to its subpath). Locks and the `init` cache are per space, slots per acting user
+  (§9.8).
 - Data moves only over stdin/stdout. No files are shared with the orchestrator.
 - Every operation is idempotent or atomic. A crash or timeout never leaves a half-replaced task folder
   (§9.6).
@@ -595,14 +711,14 @@ demultiplexed stdout and stderr; wait; remove):
 ```sh
 docker run -i --name scantor-h-<uuid> \
   --label traefik.enable=false --label com.docker.compose.project=scantor-managed --label com.docker.compose.service= \
-  --label scantor.managed=true --label scantor.kind=helper --label scantor.user=<userId> --label scantor.op=<op> \
+  --label scantor.managed=true --label scantor.kind=helper --label scantor.user=<actorId> --label scantor.op=<op> \
   --user 1000:1000 --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
   --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit ${SCANTOR_HELPER_PIDS_LIMIT} --memory ${SCANTOR_HELPER_MEMORY_LIMIT} \
   --memory-swap ${SCANTOR_HELPER_MEMORY_LIMIT} --cpus 1 \
   --network none \
   --log-driver none \
-  --mount type=volume,src=scantor-workspaces,dst=/workspace,volume-subpath=<userId> \
+  --mount type=volume,src=scantor-workspaces,dst=/workspace,volume-subpath=<userId | groups/<groupId>> \
   -e HOME=/tmp \
   --entrypoint /usr/local/bin/scantor \
   ${SCANTOR_IMAGE_PREFIX}scantor:${SCANTOR_IMAGE_TAG} workspace <op> [flags]
@@ -613,7 +729,8 @@ docker run -i --name scantor-h-<uuid> \
 | image | `${SCANTOR_IMAGE_PREFIX}scantor:${SCANTOR_IMAGE_TAG}` (static binary + git) | – |
 | user | `1000:1000` | `prepare`: `0:0` with `--cap-add CHOWN --cap-add FOWNER` |
 | network | `none` | `git-clone`, `git-pull`: `scantor-egress` |
-| mounts | `scantor-workspaces` subpath `<userId>` at `/workspace` | `list --archive`, `read --archive`: no mount. `prepare`, `init`, `purge`: whole `scantor-workspaces` at `/volumes/workspaces` and whole `scantor-editor-home` at `/volumes/editor-home`. |
+| mounts | `scantor-workspaces` subpath of the space (`<userId>` or `groups/<groupId>`) at `/workspace` (profile `space`) | `list --archive`, `read --archive`: no mount (`none`). `prepare`, `init --user`, `purge --user`: whole `scantor-workspaces` at `/volumes/workspaces` and whole `scantor-editor-home` at `/volumes/editor-home` (`volumes`). `init --group`, `purge --group`, `move`: only the whole `scantor-workspaces` at `/volumes/workspaces` (`workspacesVolume`; a rename across two subpath mounts of one volume fails with `EXDEV`, so `move` needs the volume). |
+| label `scantor.user` | the acting user | system work on a personal space (GC, purges): that space's user; system work on a group space and `prepare`: absent |
 | limits | `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_PIDS_LIMIT`, 1 CPU, wall clock `SCANTOR_HELPER_TIMEOUT` (the runner kills and removes on expiry, and when its caller is cancelled, such as the snapshot of a cancelled test run) | – |
 | logging | driver `none`; the output is read through attach | – |
 | removal | always removed explicitly after `wait`, or after the timeout kill. `AutoRemove` is not used (it races with `wait`). The boot sweep removes leftover `scantor.kind=helper` containers. | – |
@@ -662,8 +779,9 @@ copies every summary into the task's or script's `workspace` cache ([data model]
 | Op | Flags | stdin | stdout | Effect |
 |---|---|---|---|---|
 | `prepare` | – | – | `{"volumes": [{"volume": "workspaces", "shared": false}, {"volume": "editor-home", "shared": false}]}` | The only root helper (CHOWN, FOWNER). Gives the roots of both volumes to 1000:1000 with mode 0711, so `init` and `purge` run as 1000:1000. Where the filesystem refuses `chown` (NFS under rootless Docker) the root gets mode 1777 instead (sticky, like `/tmp`), the volume is `shared` and a warning is logged. The orchestrator runs it once per process, before the first `init` or `purge`, and again after a failure. Reads no content. |
-| `init` | `--user <userId>` | – | `{"created": ["workspaces/<id>", "editor-home/<id>"]}` | Creates `<id>` in both volumes if missing (1000:1000, 0700) and `<id>/.scantor-staging` (0700) in the workspace. On a shared volume (sticky root) `<id>` gets mode 0755: the rootless Docker daemon runs as the host user without DAC override there and must open the directory to mount it as a subpath. An existing entry must be a real directory; owner and mode are fixed, and `chown`/`chmod` run only when they differ. Reads no content. |
-| `purge` | `--user <userId>` | – | `{"removed": [...]}` | Removes `<id>` from both volumes (Go `os.RemoveAll`, which never follows symlinks). Running without DAC override, it gives every directory below `<id>` mode 0700 and tries again when the first attempt is refused, so directories the user locked in the editor cannot block it. Reads no content. |
+| `init` | exactly one of `--user <userId>` and `--group <groupId>` | – | `{"created": ["workspaces/<id>", "editor-home/<id>"]}`; with `--group` `{"created": ["workspaces/groups/<id>"]}` (empty when it existed) | `--user`: creates `<id>` in both volumes if missing (1000:1000, 0700), `<id>/.scantor-staging` (0700) in the workspace and the empty mountpoint `<id>/groups` in the editor home (an existing directory is kept as it is, since it may be a mountpoint the container runtime created; a non-directory is replaced; never listed in `created`). `--group`: creates `groups/` and `groups/<id>` (1000:1000, 0700) with `groups/<id>/.scantor-staging` (0700) in the workspaces volume only. On a shared volume (sticky root) `<id>` and `groups/` get mode 0755: the rootless Docker daemon runs as the host user without DAC override there and must open the directory to mount it as a subpath. An existing entry must be a real directory; owner and mode are fixed, and `chown`/`chmod` run only when they differ. Reads no content. Neither or both flags: `invalidArgument`. |
+| `purge` | exactly one of `--user <userId>` and `--group <groupId>` | – | `{"removed": [...]}` | `--user`: removes `<id>` from both volumes; `groups/` is never touched. `--group`: removes `groups/<id>` from the workspaces volume, untracked folders members created in their editors included; other groups and user directories stay. Both use Go `os.RemoveAll`, which never follows symlinks. Running without DAC override, it gives every directory below the removed one mode 0700 and tries again when the first attempt is refused, so directories locked in an editor cannot block it. Reads no content. |
+| `move` | `--from <space>`, `--to <space>` (`user:<uuid>` or `group:<uuid>`, different, both validated), `--task <name>` or `--script <name>`, `--max-workspace-bytes` | – | `{"moved": true \| false}` | Moves a task or script folder from one space's workspace into another's (moving a task or script, [tasks](tasks.md) §13.1, [scripts](scripts.md) §6.10). Mounts the whole workspaces volume and therefore never trusts a path: every component of both paths is opened with `O_NOFOLLOW \| O_DIRECTORY` relative to its checked parent directory descriptor, the target `.scripts` is created (0755) without following symlinks when needed, and the rename is `renameat2(RENAME_NOREPLACE)` between the two parent descriptors (on a filesystem that rejects the flag: check, then rename). Errors: `exists` (any entry of that name in the target, also an empty or untracked folder; never replaced), `notFound` (in neither space), `invalidPath` (a symlink or non-directory in either path, also a symlinked `.scripts`), `workspaceFull` (`details: {limit, actual}`: the target workspace without its staging plus the folder would exceed the cap), `invalidArgument`. Idempotent: the source gone and the target present is `{"moved": false}`. Measures sizes with `lstat` only and reads no content; messages never contain space ids. Linux only (the binary's other builds answer `internal`). |
 | `list` | `--task`, `--path` (default `""`), `--recursive` (default true), `--max-entries 5000` | – | `{"entries": [{path, type: "file"\|"dir"\|"symlink", size, mode}], "truncated": bool}` | Sorted by path, `lstat` only (symlinks are listed, never followed). |
 | `list --archive` | `--path`, `--recursive`, `--max-entries` | tar.gz (a revision snapshot streamed from S3) | same | for `listTaskFiles?revision=`. `--path` follows the path rules of §9.5; the snapshot's entries follow the pack's ([tasks](tasks.md) §2), so an entry deeper than 32 levels or below a folder named `.scantor-staging` is listed and never fails the request. |
 | `read` | `--task`, `--path`, `--max-bytes 1048576` | – | `{path, size, sha256, encoding: "utf8"\|"base64", content, truncated}` | `sha256` covers the whole file. The content is cut at `--max-bytes`. `utf8` when the file is valid UTF-8 without NUL, else `base64`. A symlink or directory gives `invalidPath`. |
@@ -698,7 +816,7 @@ Archive rules (`extract`, and the source tree of `commit`):
 | duplicates | a path that appears twice is rejected (`invalidPath`) |
 | ownership and modes | tar uid/gid are ignored (files are owned by 1000:1000); files get 0644, or 0755 when any executable bit is set; directories get 0755 |
 | top-level directory | if `scantor.yaml` is not at the root but every entry is under one directory that contains it (GitHub tarball style), that directory is stripped |
-| caps, counted while streaming | compressed bytes ≤ `--max-pack-bytes` (the API also caps the stream), entries (files, directories and symlinks, the unit the pack counts for `SCANTOR_TASK_MAX_FILES`) ≤ `--max-files`, uncompressed bytes ≤ `--max-bytes` (gzip-bomb safe), and the whole user workspace after the operation ≤ `--max-workspace-bytes` |
+| caps, counted while streaming | compressed bytes ≤ `--max-pack-bytes` (the API also caps the stream), entries (files, directories and symlinks, the unit the pack counts for `SCANTOR_TASK_MAX_FILES`) ≤ `--max-files`, uncompressed bytes ≤ `--max-bytes` (gzip-bomb safe), and the whole workspace of the space after the operation ≤ `--max-workspace-bytes` (each personal and each group workspace has its own cap) |
 | hard excludes | `.git/` and `.scantor/` are dropped at any depth, as the pack does ([tasks](tasks.md) §9.2) |
 | git sources | `.git/` is never copied into a task folder; a symlink in the selected subtree is `invalidPath` ("symlinks are not supported in imported tasks", `details.path` inside the task folder), also when the manifest is valid; a candidate over the caps is `payloadTooLarge` |
 
@@ -717,7 +835,7 @@ context ([tasks](tasks.md)).
                                 a helper's /tmp is a 64 MiB tmpfs), removed when the run ends
 ```
 
-`commit` (under the user's exclusive lock, §9.8):
+`commit` (under the space's exclusive lock, §9.8):
 
 ```
 src := staging/<id>/tree[/<from>]; validate src (archive rules, caps)
@@ -737,7 +855,11 @@ else:  rename /workspace/<task> → staging/<id>/old   (skipped when absent)
     exist). There is no conflict when the folder is absent or the current hash equals the uploaded hash,
     `latestRevision.packSha256` or `tasks.workspace.lastSyncSha256`; otherwise the API answers 409
     `workspaceDirty` and runs `discard` ([tasks](tasks.md) §13, [api](api.md) §5.3). With `force=true` the
-    expected value is `any`.
+    expected value is `any`. A **new** task or script uploaded into a **group** space commits with `absent`: a
+    folder of that name without a document there is most likely another member's work in progress, so it is 409
+    `workspaceDirty` (the new document is removed again) unless `force=true`. A new personal task or script keeps
+    `any` (a folder without a document there is debris of a crashed request); a new personal task commits with
+    `absent` while a task of that name is being moved out of that space (its folder is about to move).
   - git import: `absent` (a new task folder).
   - git pull: `current.packSha256` reported by `git-pull` (`absent` when `current` is null), or `any` with
     `force=true` (§9.7).
@@ -765,7 +887,7 @@ check after checkout remains).
 | environment | `HOME=/tmp`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`; with a credential: `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=http.https://<host>/.extraheader`, `GIT_CONFIG_VALUE_0=Authorization: Basic <base64(username:token)>` |
 | `-c` options | `protocol.file.allow=never`, `http.followRedirects=false`, `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `submodule.recurse=false`, `fetch.recurseSubmodules=false`, `http.curloptResolve=<host>:443:<ip>` (pins the validated address, so DNS rebinding cannot switch hosts) |
 | URL rules | `https://` only; no userinfo; no leading `-`; the host resolves only to public addresses (not loopback, private, link-local, CGNAT or ULA) unless `--allow-private` (`SCANTOR_GIT_ALLOW_PRIVATE=true`). The orchestrator applies the same rules before starting the helper: the syntax rules are `gitUrlProblem` in `orchestrator/shared/schemas/tasks.ts`, shared by the `importGitBody` request schema, the server pre-check and the UI form, which therefore rejects such URLs before sending them. |
-| credential | Only a credential whose `host` equals the URL host exactly is passed (`host[:port]` exactly as in the URL; a credential for another host fails the run with `invalidArgument`). It is decrypted by the orchestrator just before the run ([data model](data-model.md) §4.9). |
+| credential | Only a credential of the task's space (the target space of an import) whose `host` equals the URL host exactly is passed (`host[:port]` exactly as in the URL; a credential for another host fails the run with `invalidArgument`), so no member ever runs git with another member's personal token ([tasks](tasks.md) §14). It is decrypted by the orchestrator just before the run ([data model](data-model.md) §4.9). |
 | custom CA | When `SCANTOR_CA_CERT` is set on the orchestrator, it is passed to git helpers as `SCANTOR_CA_CERT`. The helper writes the system bundle followed by these certificates to `/tmp/ca-bundle.pem` and sets `GIT_SSL_CAINFO` to it, so the custom CAs are added to the system roots and never replace them (private git servers; the test stack's fixtures server). TLS verification is never disabled. |
 
 `git-clone`:
@@ -801,22 +923,35 @@ The orchestrator then decides ([api](api.md) §4.8):
 
 ### 9.8 Concurrency and locking
 
-- A per-user semaphore of `SCANTOR_HELPER_CONCURRENCY_PER_USER` helpers, taken first. A request waits up
-  to 30 s for one of its user's slots, then fails with 429 `tooManyRequests` (`details.limit`). One user's
-  slow uploads or git clones therefore never hold every global slot.
+- A per-user semaphore of `SCANTOR_HELPER_CONCURRENCY_PER_USER` helpers, taken first and keyed by the **acting
+  user** (`user:<actorId>`), so a user's personal and group work share one cap and two members working in one group
+  each have their own; system work without an actor uses the space's key (`slotKeyOf`). A request waits up to 30 s
+  for one of its slots, then fails with 429 `tooManyRequests` (`details.limit`). One user's slow uploads or git
+  clones therefore never hold every global slot.
 - A global semaphore of `SCANTOR_HELPER_CONCURRENCY` helpers. A request waits up to 30 s for a slot,
   then fails with 503 `unavailable`.
 - `uploadTask` streams the request body into `extract`, which holds its slots while it reads. A body that
   sends nothing for 30 s while none of it is buffered (a stalled client, not a helper still waiting for its
   slot) ends the helper's input and fails the upload with 400 `badRequest`.
-- A per-user read/write lock in the `api` component:
-  - exclusive: `write-files`, `delete-files`, `commit`, `scaffold`, `init`, `purge`;
+- A read/write lock per **space** (`user:<userId>` or `group:<groupId>`, `spaceKey`) in the `api` component, so two
+  members writing one group workspace are serialised like one user's requests:
+  - exclusive: `write-files`, `delete-files`, `commit`, `scaffold`, `init`, `purge`, `move`;
   - shared: `list`, `read`, `snapshot`, `extract`, `git-clone`, `git-pull`, `discard`.
 
-  Editors write concurrently with helpers. A snapshot taken while the user is saving captures whatever
+  Editors write concurrently with helpers. A snapshot taken while a member is saving captures whatever
   is on disk, and the pack hash makes such races visible.
-- `init` runs once per user per orchestrator process (cached), before the first helper of that user and
-  before every editor start.
+- `move` (`executeMove`) first runs `init` of the target space, then takes the exclusive locks of **both** spaces
+  in sorted key order (two opposite moves never deadlock; in-flight snapshots of either space finish first and
+  writers of both wait), then one slot of the actor and a global slot.
+- `init` runs once per space per orchestrator process (cached by space key), before the first helper of that
+  space and, for the user and each mounted group, before every editor start. `init` of a group space first checks,
+  under the space's exclusive lock, that the group exists and has no `deletingAt`, and otherwise answers 404 `group
+  not found`. So a move into a group that is being deleted fails before any folder is renamed, an editor start that
+  raced the deletion mounts nothing, and a `discard` on a deleted group's workspace is a no-op (the purge removed
+  its staging directories). A `purge` of a space forgets its
+  entry. The first `init`, `purge` or `move` of a process runs `prepare` first. The cache is per process: a group
+  purged by the `groupDelete` job in the reconciler stays marked in the `api` process, which is harmless once the
+  group is gone.
 
 ### 9.9 API operations and their helpers
 
@@ -839,8 +974,13 @@ The orchestrator then decides ([api](api.md) §4.8):
 | `downloadScriptWorkspace` | `snapshot --script` (streamed as `application/gzip`) |
 | `startScriptRun`, `restartScriptRun` | `snapshot --script` at request time → S3 `script-runs/<runId>/source.tar.gz` (through `tmp/snapshots/`), before the run is inserted; the `scriptRun` job builds that object, never the live folder ([scripts](scripts.md) §5) |
 | `deleteScript` (`scriptDelete` job) | `delete-files --script <name> --path "" --recursive` |
-| `deleteUser` (`userPurge` job) | stop the editor (§6.3) → `purge` |
-| editor start | `init` |
+| `moveTask`, `moveScript` | `init` of the target space → `move --from <space> --to <space> --task <name>` (or `--script <name>`) under both spaces' locks ([tasks](tasks.md) §13.1, [scripts](scripts.md) §6.10); `notFound` (no folder in either workspace) moves the document alone, `exists`, `workspaceFull` and `invalidPath` roll the document back; the tasks and scripts GC repeat the idempotent `move` for a move interrupted by a crash |
+| `deleteUser` (`userPurge` job) | stop the editor (§6.3) → `purge --user` (group workspaces stay) |
+| `deleteGroup` (`groupDelete` job) | membership hooks stop every member's editor that mounts the group (§6.5) → `purge --group` |
+| editor start | `init --user`, then `init --group` per mounted group |
+
+Every operation runs on the workspace of the document's **current** space (`spaceId`/`groupId`, read when the
+request or the job runs), on behalf of the requesting user; jobs act for the user who requested them (`job.userId`).
 
 ## 10. Security summary
 
@@ -856,7 +996,10 @@ The orchestrator then decides ([api](api.md) §4.8):
 | login CSRF (a victim redeems the attacker's code) | codes are single use and valid for 60 s; the window title shows the owner (`--app-name`); opening the editor from the dashboard always issues a new cookie. Accepted residual risk. |
 | tar slip, symlink, hardlink, device entries, zip bombs | helper archive rules (§9.5) inside a sandbox with only the user's subpath and no network |
 | git clone-time RCE (CVE-2024-32002 class), SSRF | git runs only in helpers; no submodules, hooks disabled, https only, no redirects, private addresses rejected and pinned; `scantor-egress` has inter-container traffic disabled; the egress deny list applies |
-| cross-user file access | volume subpaths; `init`/`purge` run as 1000:1000 without capabilities, touch only a validated uuid directory and never read content; only `prepare` runs as root, and it changes nothing but the owner and mode of the two volume roots |
+| cross-user file access | volume subpaths per space; `init`/`purge` run as 1000:1000 without capabilities, touch only a validated uuid directory (`<userId>` or `groups/<groupId>`) and never read content; only `prepare` runs as root, and it changes nothing but the owner and mode of the two volume roots |
+| access to a group workspace by a non-member or an ex-member | an editor mounts only the groups of the user's memberships at its start (§4); the groups tmpfs is root-owned, so nothing else appears under `/home/coder/groups`; a removal from a group or the group's deletion stops the editor synchronously, the reaper is the backstop (§6.5); open targets resolve by membership only, never with admin power (§8.3); API access follows current membership per request |
+| a move that a planted symlink redirects into a third space | `move` mounts the whole workspaces volume but opens every path component through directory descriptors with `O_NOFOLLOW`, renames with `RENAME_NOREPLACE`, validates both space ids, never replaces an existing target and reads no content (§9.4) |
+| a group member's code runs in another member's editor | accepted, like collaborators on a shared repository: the code runs only when the other member runs it or trusts its folder, with that member's editor key (non-admin, bounded TTL, §7); see §8.10 |
 | privilege escalation in the editor | read-only rootfs, `CapDrop ALL`, `no-new-privileges`, no Docker socket, no fixuid |
 | disk exhaustion through the editor | not hard-limited in v1 (Docker volumes have no quotas). Helper operations refuse to grow a workspace beyond `SCANTOR_WORKSPACE_MAX_BYTES`, and `getTaskWorkspace` reports sizes. See future extensions. |
 
@@ -892,6 +1035,26 @@ Decisions 1, 3, 4, 5, 6 and 7 are approved by the lead. The rest are flagged for
 13. **`SCANTOR_EDITOR_MAX_RUNNING`** caps concurrent editors (429 `tooManyRequests`).
 14. **Git pull** uses a fresh `--filter=tree:0` fetch plus `merge-base --is-ancestor`, instead of a
     `.git` directory in the workspace. Workspaces never contain the imported repository's `.git`.
+15. **One editor per user mounts every group workspace of the user**, instead of one editor per group: the editor,
+    its key and its cookie stay personal, a user works on personal and group tasks side by side, and the editor
+    API key keeps the user's own rights. Group workspaces are mounted at their group's **name**
+    (`/home/coder/groups/<groupName>`), which is a slug and immutable, so paths are readable and stable and the CLI
+    can map a folder to the qualified name `<group>/<name>` without an API call.
+16. **A root-owned tmpfs under the group mounts.** Without it Docker would create the mountpoints inside the user's
+    home volume, and the user could replace one with a symlink between two starts; the tmpfs makes the user unable
+    to create anything there.
+17. **Memberships are read after the `starting` transition and recorded before the container exists**, and the
+    transition clears the previous set. A removal therefore either precedes the read (the group is not mounted) or
+    finds the group recorded or the start unrecorded, and the membership hook stops the editor synchronously in both
+    cases; the reaper's groups rule is the level-triggered backstop. Joining never restarts an editor
+    (`restartRequired` instead), because a restart would close the user's open work.
+18. **A whole-volume `move` helper** for moving tasks and scripts between spaces: `rename(2)` across two subpath
+    mounts fails with `EXDEV`, and a copy would not be atomic. The wider mount is answered with descriptor-based
+    no-follow traversal and `RENAME_NOREPLACE`.
+19. **Locks and the `init` cache per space, slots per acting user.** Members writing one group workspace are
+    serialised; one user's cap covers personal and group work alike.
+20. **New folders in a group space never replace an untracked folder** (`commit --expect absent` for a new task or
+    script uploaded into a group, unless `force`): there it is most likely another member's work in progress.
 
 ## 12. Backbone change requests (written here as if applied)
 
@@ -915,14 +1078,19 @@ Decisions 1, 3, 4, 5, 6 and 7 are approved by the lead. The rest are flagged for
   `list --archive`/`read --archive` helpers (never in-process).
 - [api](api.md) §4.18 `createEditorSession`: `openScript` beside `open`; [architecture](architecture.md) §4.2:
   folder operations take `--task` or `--script` ([scripts](scripts.md)).
+- Groups: [architecture](architecture.md) §4.2 adds the helper operation `move` and `--user | --group` on `init` and
+  `purge`; [data model](data-model.md) §4.15 adds `editors.groups` (`[{id, name}]`, *internal*) and the stop reason
+  `groupsChanged`; [api](api.md) §4.18: `getEditor` returns `groups` and `restartRequired`, `createEditorSession`
+  takes qualified names and `group` (§8.3) and answers 409 `invalidState` with `details.restartRequired`.
 
 ## 13. Future extensions
 
 | Extension | How the design accommodates it |
 |---|---|
 | User-installed extensions | Add a per-user extensions directory in `scantor-editor-home`, seeded from the baked set at start. The home volume already persists per user. |
-| Workspace and home quotas | Per-user volumes or XFS project quotas on the `<userId>` directories. Helpers already measure sizes; the reaper could stop editors above a quota. |
-| Shared or team workspaces | Volume subpaths are keyed by the owner id; a future `ownerRef` (organisation) maps to a subpath of its own, and the cookie and editor document would carry the owner reference. |
+| Workspace and home quotas | Per-user volumes or XFS project quotas on the `<userId>` and `groups/<groupId>` directories. Helpers already measure sizes; the reaper could stop editors above a quota. |
+| Membership changes without a manual restart | Docker cannot add a mount to a running container. `restartRequired` already tells when the mounts are outdated; the manager could recreate the container at the next idle moment, since code-server restores its state from the home volume. |
+| Read-only group members | Each group workspace is its own mount, so a read-only member's editor could mount it with `ReadOnly: true`; the API helpers already decide access per space in one place. |
 | Multi-replica orchestrator | Move one-time codes and editor activity to MongoDB. Editor proxies must run on the host that mounts `scantor-editor-sockets`; route the editor origin to that replica. |
 | Other editor types (JupyterLab, plain terminal) | The proxy speaks HTTP and WebSocket over a unix socket and is application-agnostic; an `editors.kind` field would select image and flags. |
 | Collaborative or admin read-only view | A separate read-only container mounting the subpath `:ro`, with its own cookie scope. The editor itself stays owner-only. |

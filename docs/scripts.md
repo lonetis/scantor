@@ -1,8 +1,8 @@
 # Scripts
 
 This document is the authoritative specification of scripts and script runs as implemented: the script folder
-and its manifest, the scaffold, the script pipeline, the start checks, the run lifecycle (build, container,
-adoption, cancellation, timeout, garbage collection, deletion cascades), the run log, outputs, the script runtime
+and its manifest, its space, the scaffold, the script pipeline, the start checks, the run lifecycle (build, container,
+adoption, cancellation, timeout, garbage collection, deletion cascades, moves), the run log, outputs, the script runtime
 API the container calls, the injected runtime's script mode and the Python SDK. The backbone documents carry the
 summaries: glossary, components and flow in [architecture](architecture.md) §2, §4 and §11.7, collections in
 [data model](data-model.md) §4.18–§4.20, routes and representations in [api](api.md) §2 and §4.19–§4.22, the
@@ -11,11 +11,13 @@ document disagree, the backbone wins and this document is fixed.
 
 ## 1. Concept
 
-A **script** is a user-owned Python folder in the workspace (`<userId>/.scripts/<name>/`) with a manifest
-`scantor-script.yaml`, a `Dockerfile` (`FROM ${SCANTOR_BASE}`) and an entry file (default `main.py`) that defines
-`script = scantor.script.Script(run=…)`. It evaluates the results and files of the owner's scans **on the
-master**. Scripts have no revisions: editing is instant, and a **script run** executes the code the folder held
-when the run was started.
+A **script** is a Python folder in the workspace of a **space** with a manifest `scantor-script.yaml`, a
+`Dockerfile` (`FROM ${SCANTOR_BASE}`) and an entry file (default `main.py`) that defines
+`script = scantor.script.Script(run=…)`: `<userId>/.scripts/<name>/` in a user's **personal space**, or
+`groups/<groupId>/.scripts/<name>/` in a **group space**, where every member of the group sees, edits, runs, moves
+and deletes it. It evaluates the results and files of the **scans of its space** **on the master**. Scripts have no
+revisions: editing is instant, and a **script run** executes the code the folder held when the run was started. A
+run lives in its script's space; its `userId` is the user who started it.
 
 A run snapshots the folder into S3, builds it into a local image `scripts/<scriptId>:<packSha256>` (never pushed,
 no registry), and runs one container `scantor-s-<scriptRunId>` on the master. The container reaches only the
@@ -26,7 +28,7 @@ optional JSON result) or `failed`. Runs can last days, survive orchestrator rest
 running container), and can be restarted with `resume` to continue from the original's checkpoint and outputs.
 
 ```
- create / upload ─► <userId>/.scripts/<name>/ ─► startScriptRun ─► snapshot (S3) ─► scriptRun job
+ create / upload ─► <space>/.scripts/<name>/  ─► startScriptRun ─► snapshot (S3) ─► scriptRun job
        ▲ editor / MCP file tools / CLI push             │                               │
        └──────────────── edit (instant) ◄──────────────┘     build scripts/<id>:<pack> ◄┘
                                                                  │
@@ -43,17 +45,36 @@ called a job or an execution, an output never an artifact.
 
 ### 2.1 Location and names
 
-- Folder `<userId>/.scripts/<scriptName>/` in the volume `scantor-workspaces`. The leading dot fails the task-name
-  rule, so `.scripts` never collides with a task folder; it is visible in the editor (not in `files.exclude`).
+- Folder `.scripts/<scriptName>/` in the workspace of the script's space in the volume `scantor-workspaces`:
+  `<userId>/.scripts/<scriptName>/` for a personal script, `groups/<groupId>/.scripts/<scriptName>/` for a group
+  script ([editor](editor.md) §3; members' editors show it at `/home/coder/groups/<group>/.scripts/<scriptName>`).
+  The leading dot fails the task-name rule, so `.scripts` never collides with a task folder; it is visible in the
+  editor (not in `files.exclude`).
+- Space: `scripts.spaceId`/`groupId` ([data model](data-model.md) §2.2) decide access: the user of a personal space,
+  every current member of a group (admins: every space). `userId` is the immutable creator and authorises nothing;
+  an ex-member gets 404 also for a script they created. `createScript` (body `group`) and `uploadScript` (query
+  `?group=`, resolved before the body is read) take a group id or name, or nothing/null for the caller's personal
+  space (a group the caller is a member of, admins any group; otherwise 404 `group not found`); a create into a
+  group that begins to be deleted meanwhile is rolled back (404). An upload of a new script whose name a script that
+  is being moved out of the target space still holds never replaces that folder, not even with `force`: while the
+  folder is still there, the answer is 409 `invalidState` ("a script named <name> is being moved out of this space;
+  retry when the move finished").
 - One mapping turns (kind, name) into a folder: Go `internal/workspace/folder.go` (`Folder{Kind, Name}`, `Rel()` →
   `<name>` or `.scripts/<name>`, every path component `lstat`-checked and opened through `os.Root`; `.scripts` is
   created without following symlinks) and its TS twin `workspaceFolderPath(kind, name)` in
   `server/services/editor/open.ts`. Helper operations take `--task <name>` or `--script <name>` (exactly one).
 - Names follow the task-name rules unchanged (TS `shared/utils/slug.ts`, Go `workspace.ValidateTaskName` shared
   through `ValidateScriptName`): a slug of 1–64 characters, not uuid-shaped, not `upload`, `import-git`, `new`,
-  `latest`. A name is unique per owner among scripts (`{userId, name}` unique index); a task and a script may share
-  a name because their folders differ. Names are immutable (rule S6).
-- Caps: the workspace cap `SCANTOR_WORKSPACE_MAX_BYTES` covers script folders; per-folder caps reuse
+  `latest`. A name is unique per space among scripts (`{spaceId, name}` unique index), so a name may exist once in a
+  personal space and once in each group; a task and a script may share a name because their folders differ. Names
+  are immutable (rule S6).
+- References (`{script}`, at most 129 characters): a script id (any accessible space), `<group>/<name>` (the
+  group's immutable name, sent as `%2F` in a path segment; a group the caller is a member of, admins any group), or
+  a bare name, which always means the caller's personal space, admins included. A group the caller cannot see gives
+  the same 404 `script not found` as an unknown name. Representations carry `ref`, the name that addresses the
+  script (`team-a/files-report` for a group script).
+- Caps: the workspace cap `SCANTOR_WORKSPACE_MAX_BYTES` covers script folders (each personal and each group
+  workspace has its own cap); per-folder caps reuse
   `SCANTOR_TASK_MAX_FILES`, `SCANTOR_TASK_MAX_BYTES` and `SCANTOR_TASK_MAX_PACK_BYTES`.
 - Required files: `scantor-script.yaml`, `Dockerfile` and the entry. Extra files are allowed.
 
@@ -179,20 +200,25 @@ use too) and never uses dockerode for builds.
 
 `startScriptRun` and `restartScriptRun` (`server/services/script-runs/start.ts`) check synchronously, in this order:
 
-1. **Script**: resolved by the route (`resolveScript`: id, or name among the caller's own scripts; a script being
-   deleted is 404). The run's owner is always `script.userId`, also when an admin starts it.
-2. **Scans**: ids deduplicated in request order (1–20); `scans.find({_id: {$in}, userId: script.userId, state ∉
-   {deleting, deleted}})` (`loadScansForScriptRun`); any missing or foreign id is 404 `notFound`. `loadOwnedScan`
-   is never used here, so an admin cannot bind another user's scan to a run. A non-terminal scan is allowed: the
-   run reads a moving target, and the build writes one `system` log line per such scan.
+1. **Script**: resolved by the route (`resolveScript`: an id, `<group>/<name>`, or a bare name in the caller's
+   personal space, §2.1; a script being deleted is 404, one being moved is 409 `invalidState`). The run lives in the
+   **script's space** (`spaceId`/`groupId` copied from the script) and its `userId` is the **starter**, the caller,
+   also when an admin starts another user's script (that run lives in the owner's personal space).
+2. **Scans**: ids deduplicated in request order (1–20); `scans.find({_id: {$in}, spaceId: script.spaceId, state ∉
+   {deleting, deleted}})` (`loadScansForScriptRun`): live scans of the **script's space**, whoever of its members
+   created them; any missing id or a scan of another space is 404 `notFound`. `loadOwnedScan` is never used here,
+   so neither an admin nor a member of several spaces can bind a scan of another space to a run (a personal scan
+   to a group script, or the reverse). A non-terminal scan is allowed: the run reads a moving target, and the build
+   writes one `system` log line per such scan.
 3. **Config** a JSON object of at most `SCANTOR_MAX_SCAN_CONFIG_BYTES` (413 `payloadTooLarge`); **settings** within
    the instance caps (400 `validationFailed`, `details.issues` at `/settings/…`): `timeoutMs ≤
    SCANTOR_SCRIPT_RUN_TIMEOUT`, `cpus ≤ SCANTOR_SCRIPT_RUN_MAX_CPUS`, `memoryMiB · MiB ≤
    SCANTOR_SCRIPT_RUN_MAX_MEMORY`. The request schema also bounds secrets (≤ 32, names `^[A-Z][A-Z0-9_]{0,63}$`,
    values ≤ 8 KiB) and the static setting ranges (400).
-4. **Snapshot now**, like a revision publish: helper `snapshot --script <name>` streams the pack into a temporary
-   S3 object (`snapshotToTmp`, the helper hash verified); it is promoted to `script-runs/<runId>/source.tar.gz`
-   only after steps 5 and 6 passed, and discarded on any refusal. Its summary refreshes the script's `workspace`
+4. **Snapshot now**, like a revision publish: helper `snapshot --script <name>` of the workspace of the script's
+   space, acting as the starter, streams the pack into a temporary S3 object (`snapshotToTmp`, the helper hash
+   verified); it is promoted to `script-runs/<runId>/source.tar.gz` only after steps 5 and 6 passed, and
+   discarded on any refusal. Its summary refreshes the script's `workspace`
    cache (a failed refresh is only logged), so `workspace.packSha256` names the content this run builds.
 5. **Config schema**: when `script.describe.packSha256` equals the snapshot's pack hash and a `configSchema` exists,
    the config is validated with ajv (`useDefaults`) → 422 `configInvalid` with `details.issues`. Otherwise it is
@@ -201,20 +227,35 @@ use too) and never uses dockerode for builds.
    422 `confirmationRequired` with `details {scans: [{id, name, analyses}], packSha256}` (`analyses` = the scan's
    status-count total). The agent asks the user and repeats with `confirm: true` ([security](security.md) MCP-3, [mcp](mcp.md) §7).
 7. **Insert** the run `queued` (secrets sealed for this run, §9.6), then `scripts.latestRun`, then its `scriptRun`
-   job: the pointer exists before the job's first state change. A failed job insert deletes the run again and moves
-   a pointer that still names it back to the newest remaining run. A deletion that began meanwhile (the script got
-   `deletingAt`) cancels the new run at once and answers 404.
+   job (`userId` = the starter, the script's `spaceId`/`groupId`): the pointer exists before the job's first state
+   change. A failed job insert deletes the run again and moves a pointer that still names it back to the newest
+   remaining run.
+8. **Re-check** after the insert: a deletion that began meanwhile (the script got `deletingAt`) cancels the new run
+   at once and answers 404; a move that began meanwhile (a marker, or another space than the run's) cancels it with
+   `error {type: 'platform', message: 'the script was moved'}` and answers 409 `invalidState`. The scans are
+   checked again too: a scan that left the script's space or began to be deleted meanwhile cancels the run (`error
+   'a scan of the run was moved or deleted'`) and the request answers 404 `scan not found`. `moveScan` counts the
+   unfinished runs of a scan again after it changed the scan's space, so of a move and a run created at the same time
+   one always sees the other ([data model](data-model.md) §5).
 
 The route reserves its `wait` slot before step 1 (429 `tooManyRequests` means nothing was created) and, with
 `?wait`, returns once the run is terminal ([api](api.md) §1.9).
 
 **Restart** (`restartScriptRun`) creates a new run of the script's **current** folder with the original's scans,
-config, secrets (unsealed and sealed again with the new run's AAD) and settings; `config` and each setting can be
+config, secrets and settings, started by the caller (the new run's `userId`); `config` and each setting can be
 overridden (`settings.limit: null` removes a limit). The original's settings are the merged effective settings once
 it was built, so a changed manifest default does not reach the restart. `resume: true` requires a terminal original
 (409 `invalidState`); every restart records `restartedFrom {id, resume}`, and only `resume: true` hands the
-original's checkpoint and stored outputs to the new run's bootstrap. The script must still exist and not be being
-deleted (404). Steps 2–7 apply unchanged.
+original's checkpoint and stored outputs to the new run's bootstrap, whoever started the original. The script must
+still exist and not be being deleted (404) or moved (409 `invalidState`). Steps 2–8 apply unchanged, so the
+original's scans must still be live scans of the script's space (404 for a scan that was moved away).
+
+**Restart secrets** (`restartSecrets`): `secrets` in the restart body replace the original's, for any restarter.
+Without them, the original's secrets are unsealed and sealed again with the new run's AAD **only when the restarter
+is the original's starter** (`original.userId`). Anyone else (another member, an admin) must pass every secret name
+of the original again: otherwise 400 `validationFailed` with one issue per missing name (path `secrets.<NAME>`, the
+dot paths of every other `validationFailed`) and nothing is created; extra names are allowed. The code a restart runs is the script's current folder, which every
+member of a group can change, so the secrets one user gave never reach code another user started.
 
 ## 6. Run lifecycle
 
@@ -231,13 +272,16 @@ transition is one conditional update on the expected state(s); the terminal upda
 `expiresAt` (`finishedAt + SCANTOR_SCRIPT_RUN_RETENTION_DAYS` days, null when the variable is 0) and refreshes the
 script's `latestRun` pointer (only while the run is still the script's newest). `completed` and `failed` write the
 events `scriptRun.completed` (info) and `scriptRun.failed` (error) through `writeEvent`, so push notifications see
-them; a cancelled run writes none.
+them; a cancelled run writes none. The events carry the run's space and its starter as `userId`, so they notify the
+users of the space: the user of a personal space, every current member for a group run, each under their own
+trigger settings ([api](api.md) §4.3).
 
 ### 6.2 The `scriptRun` job
 
 Job kind `scriptRun` (`server/services/script-runs/job.ts`): component `api`, concurrency
-`SCANTOR_SCRIPT_RUN_CONCURRENCY` per orchestrator process, per-user concurrency
-`SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`, `maxAttempts: 10`, backoff 5 s … 30 s, no `onRequeued`,
+`SCANTOR_SCRIPT_RUN_CONCURRENCY` per orchestrator process, concurrency per space
+`SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` (keyed by the job's `spaceId`, the script's space: the runs of a group
+share one cap, whoever started them), `maxAttempts: 10`, backoff 5 s … 30 s, no `onRequeued`,
 `refundAttemptOnStop: true`, and `onFailed` → the run fails with a `platform` error, pending outputs are aborted and
 the container is removed by id (`failScriptRun`).
 
@@ -371,7 +415,8 @@ or `failed` is 409 `invalidState`; `cancelScriptRunState` in `server/services/sc
 `requestCancellation` aborts the run's execution at once when this process runs it; a job in another process
 notices within `CANCEL_POLL_MS` (5 s), when it re-reads the run. A run cancelled by a cascade carries `error {type:
 'platform', message: <reason>}` (`a scan of the run was deleted`, `the script was deleted`, `the user was locked
-out`, `the user was deleted`); a user's cancel leaves `error` null. Outputs stored before the cancel are kept; an
+out`, `the user was deleted`; the last two only for runs of that user's personal space); a user's cancel leaves
+`error` null. Outputs stored before the cancel are kept; an
 output open in `ctx.outputs.open` is completed as `<name>.partial` by the SDK when its SIGTERM handler runs (§11.5).
 
 ### 6.8 Garbage collection
@@ -386,6 +431,7 @@ output open in `ctx.outputs.open` is completed as `<name>.partial` by the SDK wh
 | stale runs | an active run without an active `scriptRun` job whose job ended (or, without a job, that was created) more than 5 minutes ago fails (`platform`, "the script run was interrupted; restart it"): container removed, pending outputs aborted. The run's own writes (progress, checkpoint) do not count as activity |
 | orphan containers | containers with the managed labels of kind `scriptRun`, the prefix and a `scantor.script-run` label whose run is terminal or missing are removed by id |
 | old images | local images matching `^scripts/<uuid>:<sha256 hex>$` older than `SCANTOR_DRAFT_IMAGE_RETENTION` that no active run uses are removed |
+| stale moves | a script whose move marker is older than `SCANTOR_HELPER_TIMEOUT` + 10 minutes (100 per sweep): the move is settled (§6.10) |
 | expired runs | terminal runs with `expiresAt < now` (100 per sweep), except the original of an active run restarted with `resume` (its bootstrap handed out that run's checkpoint and outputs): S3 prefix `script-runs/<id>/`, log chunks, document, in that order; a `latestRun` pointer that named the run moves to the script's newest remaining run, or null |
 
 Retention is this sweep, never a TTL index, because S3 objects and log chunks must go first.
@@ -394,12 +440,57 @@ Retention is this sweep, never a TTL index, because S3 objects and log chunks mu
 
 | Trigger | Effect |
 |---|---|
-| `deleteScript` | `deletingAt` set at once (name lookups, starts, restarts and the editor no longer find the script), then job `scriptDelete` (reconciler, concurrency 2, cursor `{phase}`): **stop** (cancel active runs; defer 20 s after cancelling, re-check every 5 s while a `scriptRun` job of the script is active, via `JobDeferredError` so the wait holds no slot) → **runs** (S3 prefixes, log chunks, documents of terminal runs) → **images** `scripts/<scriptId>:*` → **workspace** (helper `delete-files --script <name> --path "" --recursive`) → **script** (a run inserted after the stop phase sends the job back to stop; then the document) |
+| `deleteScript` | refused with 409 `invalidState` while the script is being moved; otherwise `deletingAt` set at once (name lookups, starts, restarts and the editor no longer find the script), then job `scriptDelete` (reconciler, concurrency 2, cursor `{phase}`; `userId` = the requester, the script's space): **stop** (cancel active runs; defer 20 s after cancelling, re-check every 5 s while a `scriptRun` job of the script is active, via `JobDeferredError` so the wait holds no slot) → **runs** (S3 prefixes, log chunks, documents of terminal runs) → **images** `scripts/<scriptId>:*` → **workspace** (helper `delete-files --script <name> --path "" --recursive` in the workspace of the script's space as read at job time, acting as the requester) → **script** (a run inserted after the stop phase sends the job back to stop; then the document) |
 | `deleteScan` | the first phase `scriptRuns` of `scanDelete` cancels active runs whose `scanIds` contain the scan; terminal runs keep the id (the scan's name disappears from their representation) |
-| user lockout (ban, delete) | hook `cancelScriptRuns` (order 55) cancels the user's active runs, whether or not the admin chose `cancelScans`; token validation refuses a banned owner at once (§9.2) |
-| user purge | step 15 `cancel-script-runs` cancels active runs; step 65 `scripts` cancels again for a racing start, defers while a run job is active, then deletes the runs' data, the scripts' images and the script documents; step 80 (workspace) removes the folders |
+| user lockout (ban, delete) | hook `cancelScriptRuns` (order 55) cancels the active runs of the user's **personal space**, whether or not the admin chose `cancelScans`; token validation refuses the runs of a banned user's personal space at once (§9.2). Group runs the user started keep running. |
+| user purge | only the **personal space** (`{spaceId: userId, groupId: null}`): step 15 `cancel-script-runs` cancels its active runs; step 65 `scripts` cancels again for a racing start, defers while a run job of the space is active, then deletes the runs' data, the scripts' images and the script documents of the space; step 80 (workspace) removes the folders of `<userId>`. Group scripts the user created and group runs the user started stay. |
 
 Every step is idempotent and resumes after a lease expiry.
+
+### 6.10 Moving a script
+
+`moveScript` (`POST /api/scripts/{script}/move {group}`, `server/services/scripts/move.ts`; CLI `scantor scripts move
+<script> --group <g> | --personal`; UI "Move script"; not an MCP tool) moves a script into a group the caller is a
+member of (admins: any group) or, with `group: null`, into the **caller's** personal space (admins included). It is
+synchronous and answers 200 with the script in its new space (with `recentRuns`, like `getScript`); a target equal
+to the current space is a no-op. The script keeps its id, name and creator, and every run keeps its starter.
+
+1. **Preconditions**: not being moved (409 `invalidState`, `details {state: 'moving'}`); no run of the script with
+   an active `scriptRun` job (409 `invalidState`, `details {activeRuns}`): a running run's token, scans and secrets
+   belong to the space it started in, and a stopping run still writes its last outputs.
+2. **Mark**: one conditional update (old `spaceId`, not being deleted, no marker) sets the new `spaceId`/`groupId`
+   and `moving: {from, to, at}`; the unique `{spaceId, name}` index reserves the name in the target (409
+   `alreadyExists`, "a script named <name> already exists in group <g>" or "… in your personal space").
+3. **Re-check**: active run jobs again, and for a group target that the group is not being deleted; a run that
+   started, or a deletion that began, before the marker was visible rolls the move back (409, 404).
+4. **Folder**: helper `move` renames `.scripts/<name>/` into the target workspace under both spaces' locks, acting as
+   the mover ([editor](editor.md) §9.4). An existing target folder (409 `alreadyExists`, "a folder .scripts/<name>
+   already exists in the workspace of the target space"), a full target workspace (413), a rejected path (422) and
+   a 429 from the mover's helper slots roll the document back, and the runs and jobs with it (they may have followed
+   the target meanwhile). No folder in either workspace (deleted in the editor) moves the document alone. Any other
+   failure (a helper timeout, lost helper output, Docker failing after the start) may have come after the rename: the
+   marker stays, the request answers with that error (a 5xx), and the script answers 409 `invalidState` until the
+   scripts GC settles the move.
+5. **Cascade**: every run of the script and the jobs of the script and of its runs get the new `spaceId`/`groupId`
+   (batches of 1000 run ids); then the marker is removed and the event `script.moved` (`data: {from: {groupId}, to:
+   {groupId}, by}`) is written into the new space. Existing `scriptRun.*` events stay in the old space.
+
+The runs follow the script with their results, logs, checkpoints and outputs: moving a personal script into a group
+shows those runs, including what they derived from personal scans, to every member, and moving a group script out
+hides them from the group. A run's `scans[].name` is null for a scan that is not in the run's space (any more).
+While the marker is set, starts, restarts, uploads, file writes and deletes, deletion and further moves answer 409
+`invalidState`; reads (the script, its files, its runs, the workspace archive) work. An upload of a new script of that
+name into the old space never takes over the folder that is moving out (§2.1).
+
+Recovery: the scripts GC (§6.8) settles a marker older than `SCANTOR_HELPER_TIMEOUT` + 10 minutes
+(`settleStaleScriptMove`). It first takes the marker over: one conditional update sets `moving.at` to the takeover
+time, so the request that set the marker can neither finish nor roll back the move any more. Then it repeats the
+idempotent helper move without an actor; done or no folder finishes the move (`script.moved` with `by: null`), a
+refused move (an existing target folder, a full workspace, an invalid path) rolls it back (runs and jobs included),
+and any other failure leaves the renewed marker, which the GC retries only once it is stale again. A request or GC
+run that finds the marker no longer its own makes the runs and jobs follow the script's current space and writes no
+`script.moved` event. A rollback whose name was taken in the source space meanwhile keeps failing on the unique index
+and is logged at every sweep until one of the two scripts is deleted.
 
 ## 7. Logs
 
@@ -463,7 +554,7 @@ the server only.
 | Step | Route | Rules |
 |---|---|---|
 | create | `scriptRuntimeCreateOutput` `{name, contentType?}` | name 1–255 characters without NUL, `/`, `\`; content type a MIME type (default `application/octet-stream`); CreateMultipartUpload, then one conditional `$push` (no duplicate name, below `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS`, run running) → 201 `{output: {id, name, contentType}, partBytes}`. Idempotent on the name: the pending output of the same name and type is returned with 200; a stored one, or a pending one of another type, is 409 `alreadyExists`; one more than the limit is 400 `validationFailed` |
-| parts | `scriptRuntimeCreateOutputPart` `{partNumber 1–10000, size 1 B–5 GiB}` | the run's stored and reserved output bytes plus `size` must fit `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES` (413), checked in the same conditional write that does `reservedBytes += size`, so concurrent presigns never pass the cap together; then `reserveStorage` against the owner's quota (403 `quotaExceeded`, which takes the run's reservation back) → `{url, method: 'PUT', headers: {Content-Length}, expiresAt}`: a presigned UploadPart of `SCANTOR_S3_INTERNAL_URL` with the Content-Length signed, valid `SCANTOR_UPLOAD_TIMEOUT` |
+| parts | `scriptRuntimeCreateOutputPart` `{partNumber 1–10000, size 1 B–5 GiB}` | the run's stored and reserved output bytes plus `size` must fit `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES` (413), checked in the same conditional write that does `reservedBytes += size`, so concurrent presigns never pass the cap together; then `reserveStorage` against the quota of the run's space (403 `quotaExceeded`, which takes the run's reservation back) → `{url, method: 'PUT', headers: {Content-Length}, expiresAt}`: a presigned UploadPart of `SCANTOR_S3_INTERNAL_URL` with the Content-Length signed, valid `SCANTOR_UPLOAD_TIMEOUT` |
 | complete | `scriptRuntimeCompleteOutput` `{parts: [{partNumber, etag}], sha256, name?}` | idempotent (a stored output is returned); `name` renames on completion (the SDK's `<name>.partial`; 409 `alreadyExists` when taken); CompleteMultipartUpload (S3 part errors → 400; `NoSuchUpload` → 409 `invalidState` unless a concurrent complete stored it), HEAD for the size (more than reserved → deleted, 400; unreachable while Content-Length is signed), then `stored` with the size and the SHA-256 **as reported by the script** (not verified by the server); reservation cleared → `{output: {id, name, size, sha256, contentType, createdAt}}` |
 | read back | `scriptRuntimeOutputUrl` | a presigned internal GET (1 h) of a stored output of this run, or of the run it continues when restarted with `resume` |
 | end | finish, cancel, failure | `abortPendingOutputs` aborts and drops every output still `pending`; the bucket's abort-incomplete-multipart rule removes uploads whose abort failed |
@@ -472,8 +563,9 @@ Users read stored outputs with `getScriptRunOutputDownload` (a public presigned 
 rules, `?redirect=true` → 302) and `readScriptRunOutput` (the shared `FileContent` service, [api](api.md) §4.15).
 Pending outputs never appear in representations.
 
-**Quota**: `measureUsage` ([data model](data-model.md) §8) adds the sizes of stored outputs and the `reservedBytes`
-of pending outputs of all the owner's run documents. Known gap: part reservations are not idempotent per
+**Quota**: `SCANTOR_USER_STORAGE_QUOTA_BYTES` applies per space: a run of a group script is charged to the group's
+space, a run of a personal script to that personal space, whoever started it. `measureUsage` ([data model](data-model.md)
+§8) adds the sizes of stored outputs and the `reservedBytes` of pending outputs of all run documents of the space. Known gap: part reservations are not idempotent per
 (outputId, partNumber), so a re-presign after an expired URL counts the bytes twice against the per-run cap and the
 quota until the output is stored (fails closed).
 
@@ -482,9 +574,11 @@ quota until the output is stored (fails closed).
 ### 9.1 Principal and scope
 
 Scope `scriptRun` (`x-scantor-scope`), tag `script-runtime`, prefix `/api/script-runtime/`, MCP no. The principal is
-`{kind: 'scriptRun', scriptRun: {id, userId, scriptId, scanIds, limit}}`: it acts for the run's owner, on the run's
-scans only. `requireScriptRun(event)` is the only accessor; routes load scans with `loadRunScan` and analyses with
-`loadRunAnalysis` (`server/utils/authz.ts`). The OpenAPI lint pins the scope to the `scriptRuntime*` operationIds
+`{kind: 'scriptRun', scriptRun: {id, userId, spaceId, groupId, scriptId, scanIds, limit}}`: it acts in the run's
+space (`userId` is the starter), on the run's scans only. `requireScriptRun(event)` is the only accessor; routes load
+scans with `loadRunScan` and analyses with `loadRunAnalysis` (`server/utils/authz.ts`): the scan must be one of
+`scanIds` **and** still a live scan of the run's space (404 otherwise, for example after `moveScan` moved it out;
+moving a scan is refused while a script run that is not finished reads it). The OpenAPI lint pins the scope to the `scriptRuntime*` operationIds
 (`MACHINE_NAMESPACES.scriptRun`).
 
 ### 9.2 Token
@@ -493,10 +587,14 @@ scans only. `requireScriptRun(event)` is the only accessor; routes load scans wi
 "\n" + userId))` (43 characters), pattern `^ssr_([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$`. It is minted when the
 container is created, passed only in the container's environment and never stored. Every request
 (`resolveScriptRunToken`, `server/utils/script-run-tokens.ts`) parses it, loads the run (no cache), requires
-`running`, recomputes the MAC and compares it with `timingSafeEqual`, and requires the owner to exist and not be
-banned (the user cache, ≤ 30 s); anything else is 401 `unauthorized`, except a failed run or owner lookup, which is
-503 `unavailable` (the SDK retries it). A token therefore dies with its run's state,
-and handlers that reload the run require `running` again (401 when it ended meanwhile). The script SDK sends no
+`running`, recomputes the MAC (`userId` is the starter) and compares it with `timingSafeEqual`, and requires the
+run's **space** to be allowed to run code (`isScriptRunSpaceAllowed`): for a personal space its user exists and is
+not banned (the user cache, ≤ 30 s; the space's user, not the starter: they differ when an admin started the
+run), for a group space the group exists and is not being deleted. A run without `spaceId`, or with a `groupId`
+other than null or its `spaceId`, is refused. A group run continues when its starter is banned or deleted.
+Anything else is 401 `unauthorized`, except a failed run, user or group lookup, which is 503 `unavailable` (the SDK
+retries it). A token therefore dies with its run's state, and handlers that reload the run require `running` again
+(401 when it ended meanwhile). The script SDK sends no
 `X-Scantor-Version`, so there is no version check. Shared vectors: `tests/corpora/keys-vectors.json`
 (`scriptRunToken`).
 
@@ -524,7 +622,7 @@ Bodies: 1 MiB, except `finish` and `checkpoint`: `max(1 MiB, SCANTOR_MAX_RESULT_
 the credential like every cap ([api](api.md) §1.5). Fixed limits (`server/services/script-runtime/limits.ts`, handed
 to the script by bootstrap): presigned GETs of files and outputs valid 1 h, output part size 16 MiB, at most 4
 concurrent analysis streams and aggregations per run in one orchestrator process (429 `tooManyRequests` beyond; they
-never take the owner's `SCANTOR_USER_MAX_CONCURRENT_QUERIES` slots), progress written at most once per second,
+never take a user's `SCANTOR_USER_MAX_CONCURRENT_QUERIES` slots), progress written at most once per second,
 checkpoints at most once per 10 s, keep-alive checkpoint lines every 10 s, checkpoint state ≤ 1 MiB of JSON,
 stored checkpoints and results nested ≤ 64 levels without keys that start with `$` or contain NUL (400
 `validationFailed`).
@@ -539,7 +637,7 @@ stored checkpoints and results nested ≤ 64 levels without keys that start with
 | `GET /analyses/{analysisId}/files/{fileId}` | `scriptRuntimeFileUrl` | – | `{url, expiresAt, name, size, sha256, contentType}`: a fresh presigned internal GET (1 h) of a stored file; 404 for unknown or unstored files |
 | `POST /progress` | `scriptRuntimeProgress` | `{done ≥ 0, total?: number \| null, message?: string ≤ 256 \| null}` | `{state: "running"}`; the message is stored masked (§7.1) |
 | `PUT /checkpoint` | `scriptRuntimeCheckpoint` | `{state: <any JSON>}` | `{savedAt}`; 413 above 1 MiB of JSON; 400 unstorable |
-| `POST /describe` | `scriptRuntimeDescribe` | `{configSchema: object \| null, resultSchema: object \| null}` (each ≤ 256 KiB) | `{packSha256, at}`: stored on the script as `describe {packSha256 = run.source.packSha256, configSchema, resultSchema, at}` (the last report wins); 404 when the script is gone |
+| `POST /describe` | `scriptRuntimeDescribe` | `{configSchema: object \| null, resultSchema: object \| null}` (each ≤ 256 KiB) | `{packSha256, at}`: stored on the script as `describe {packSha256 = run.source.packSha256, configSchema, resultSchema, at}` (the last report wins); 404 when the script is gone or no longer in the run's space |
 | `POST /outputs` | `scriptRuntimeCreateOutput` | §8 | 201 / 200 `{output, partBytes}` |
 | `POST /outputs/{outputId}/parts` | `scriptRuntimeCreateOutputPart` | §8 | `{url, method, headers, expiresAt}` |
 | `POST /outputs/{outputId}/complete` | `scriptRuntimeCompleteOutput` | §8 | `{output}` |
@@ -585,14 +683,16 @@ no longer opens (after a `SCANTOR_SECRET` change) makes bootstrap answer 500 `in
 }
 ```
 
-- `scans` keeps the request order; a scan deleted meanwhile makes bootstrap 404 (deleting a scan cancels the run
-  anyway). `maxSeq` comes from the `{scanId, seq}` index (null without analyses). `counts` are exact (`hint: false`)
+- `scans` keeps the request order and holds only live scans of the run's space (`{_id ∈ scanIds, spaceId:
+  run.spaceId}`), created by any member; a scan deleted or moved out meanwhile makes bootstrap 404 (deleting a scan
+  cancels the run anyway). `maxSeq` comes from the `{scanId, seq}` index (null without analyses). `counts` are exact (`hint: false`)
   only for a terminal scan recounted at or after its end ([queue](queue.md) §6.9), otherwise the scan's hint
   counters. `secretPaths` hold only the analysis config and result paths of the scan.
 - `cpus` = `max(1, floor(resources.cpus))`, the number of processes for CPU-bound work. `deadline` =
   `startedAt + timeoutMs`.
 - `resume` (restart with `resume`): `{runId, checkpoint: <state> | null, outputs: [{id, name, size, sha256,
-  contentType}]}` of the original's stored outputs.
+  contentType}]}` of the original's stored outputs. The original is loaded by `{_id: restartedFrom.id, scriptId}`,
+  so another member's run of the same script can be resumed, a run of another script never.
 - `s3Origin` is the origin of `SCANTOR_S3_INTERNAL_URL`; the SDK refuses file URLs of any other origin.
 
 ### 9.8 Analysis stream
@@ -615,8 +715,11 @@ read ([api](api.md) §1.6), with backpressure (`Readable.from` + `sendStream`) a
 | `{"end": {"afterSeq": N, "count": n, "limited": bool}}` | exactly once on success; `limited: true` when `settings.limit` analysis lines were sent |
 | `{"error": {"code", "message", "retryable": bool}}` | instead of `end` on a failure, then the stream closes |
 
-- Before every further window the run must still be `running`, the scan the owner's and not being deleted, and the
-  owner not banned; otherwise an error line `unauthorized` or `notFound` (not retryable) ends the stream.
+- Before every further window the run must still be `running` (`{_id, scriptId}`), the scan still in the run's
+  space and not being deleted, and the run's space still allowed to run code (§9.2); otherwise an error line ends
+  the stream (not retryable): `unauthorized` "the script run is no longer running", `notFound` "the scan no longer
+  exists", `unauthorized` "the owner of the script run is not allowed to sign in" (personal) or "the group of the
+  script run is being deleted" (group).
 - Retryable error lines: a lost cursor (`CursorNotFound`), a transient database error (`unavailable`), and the
   orchestrator stopping (`shutdownSignal()`: the best checkpoint line, then `unavailable`; a client that does not read
   them within 5 s is disconnected). The client resumes after `max(last seq, last checkpoint)`.
@@ -740,16 +843,19 @@ the `files-report` fixture, the guide excerpts and the scaffold (also resumed); 
 
 | Surface | Scripts |
 |---|---|
-| REST | tags `scripts`, `script-files`, `script-runs` ([api](api.md) §4.19–§4.21) |
-| MCP | 13 tools: `list_scripts`, `create_script`, `get_script`, `list_script_files`, `read_script_file`, `write_script_files`, `delete_script_file`, `start_script_run`, `get_script_run`, `cancel_script_run`, `restart_script_run`, `get_script_run_logs`, `read_script_run_output` ([mcp](mcp.md) §5); skill `skills/scantor-scripts/SKILL.md` |
-| CLI | `scantor scripts list \| get \| create \| delete \| init \| push \| run \| files … \| runs …`; `scantor push` uploads a folder with `scantor-script.yaml` as a script (both manifests: usage error) ([docs/guide/cli.md](guide/cli.md)) |
-| UI | `/scripts`, `/scripts/new`, `/scripts/:scriptId` (tabs overview, files, runs), `/scripts/:scriptId/runs/:runId`, "Run script" on the scan page ([ui](ui.md) §4) |
-| Editor | script folders under `.scripts/`; `createEditorSession {openScript}`; the manifest schema binding ([editor](editor.md)) |
+| REST | tags `scripts`, `script-files`, `script-runs` ([api](api.md) §4.19–§4.21): `createScript` (body `group`), `uploadScript` (`?group=`), `listScripts` (`group`, `userId` = that user's personal space, `mine`; at most one), `moveScript` (§6.10), `restartScriptRun` (body `secrets`, §5); `{script}` takes qualified names (§2.1). `Script` carries `groupId`, `group`, `ownerId` and `ref`; `ScriptRun` carries `groupId`, `group`, `ownerId` and `scriptRef`, with `userId` = the starter |
+| MCP | 13 tools: `list_scripts`, `create_script`, `get_script`, `list_script_files`, `read_script_file`, `write_script_files`, `delete_script_file`, `start_script_run`, `get_script_run`, `cancel_script_run`, `restart_script_run`, `get_script_run_logs`, `read_script_run_output` ([mcp](mcp.md) §5); `create_script` takes `group`, `list_scripts` `group` and `mine`, `restart_script_run` `secrets`, and every `script` parameter a qualified name; `moveScript` is not a tool; skill `skills/scantor-scripts/SKILL.md` |
+| CLI | `scantor scripts list \| get \| create \| delete \| move \| init \| push \| run \| files … \| runs …`; `--group` on `create`, `push` and `run <dir>`, `--group`/`--user`/`--mine` on `list`, `move --group <g> \| --personal`, `runs restart --secret`; `scantor push` uploads a folder with `scantor-script.yaml` as a script (both manifests: usage error) ([docs/guide/cli.md](guide/cli.md)) |
+| UI | `/scripts` (group filter), `/scripts/new` (group selector), `/scripts/:scriptId` (tabs overview, files, runs; "Move script"), `/scripts/:scriptId/runs/:runId` ("Run again" and "Resume" ask for the secrets when the caller did not start the run), "Run script" on the scan page (the scripts of the scan's space) ([ui](ui.md) §4) |
+| Editor | script folders under `.scripts/` of the personal workspace and of each group workspace (`/home/coder/groups/<group>/.scripts/<name>`); `createEditorSession {openScript, group?}` with a bare or qualified name; the manifest schema binding ([editor](editor.md) §5, §8.3) |
 
 CLI specifics: `scripts run [<script>|dir] --scan <id>… [--config] [--secret NAME=VALUE|NAME=@file]… [--limit N]
-[--timeout] [--cpus] [--memory] [--follow] [--yes]` pushes a folder argument (or the current folder with
-`scantor-script.yaml`) first, never with force, and uses the name directly inside the editor (`SCANTOR_WORKSPACE`,
-`.scripts/<name>`). `--follow` polls `getScriptRunLogs` (`afterLine`) and `getScriptRun` until terminal, retrying
+[--timeout] [--cpus] [--memory] [--follow] [--yes] [--group <g>]` pushes a folder argument (or the current folder
+with `scantor-script.yaml`) first, never with force (`--group` uploads it into that group), then starts the run on
+the uploaded script **by its id**; inside the editor it uses the folder's script directly (`.scripts/<name>` below
+`SCANTOR_WORKSPACE`, or the group's `<group>/<name>` below `SCANTOR_GROUP_WORKSPACES`). An argument that is an
+existing directory is always a folder; otherwise a bare name or id, or `<group>/<name>`, is a script reference (a
+local directory of that shape without `scantor-script.yaml` is a usage error naming the shadowed script). `--follow` polls `getScriptRunLogs` (`afterLine`) and `getScriptRun` until terminal, retrying
 temporary errors for up to 2 minutes; **Ctrl-C detaches** (prints the run id and the `scripts runs logs <id> --follow`
 / `scripts runs cancel <id>` hints, exit 3) unless `--cancel-on-interrupt`. `--yes` sends `confirm: true`. Exit codes
 with `--follow`/`--wait`: 0 completed, 1 failed or cancelled, 3 platform failure, network error or interrupt. Log text
@@ -765,7 +871,7 @@ Configuration (defaults only in `.env.example`, section BUILDS & TASK PIPELINE �
 | Variable | Governs |
 |---|---|
 | `SCANTOR_SCRIPT_RUN_CONCURRENCY` | concurrent script runs per orchestrator process (`scriptRun` job slots) |
-| `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` | concurrent script runs per user |
+| `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` | concurrent script runs per space (a user's personal space, or a group); the name predates groups |
 | `SCANTOR_SCRIPT_RUN_TIMEOUT` | maximum and fallback total duration of a run (bounded to 365 days) |
 | `SCANTOR_SCRIPT_RUN_MAX_CPUS` | maximum CPUs of a script-run container |
 | `SCANTOR_SCRIPT_RUN_MAX_MEMORY` | maximum memory of a script-run container (the container gets 256 MiB on top) |
@@ -778,7 +884,8 @@ Reused: `SCANTOR_TASK_MAX_FILES`, `SCANTOR_TASK_MAX_BYTES`, `SCANTOR_TASK_MAX_PA
 `SCANTOR_WORKSPACE_MAX_BYTES`, `SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_BUILD_TIMEOUT`, `SCANTOR_MAX_IMAGE_BYTES`,
 `SCANTOR_BUILD_CACHE_MAX_BYTES`, `SCANTOR_DRAFT_IMAGE_RETENTION` (draft and script images),
 `SCANTOR_MAX_SCAN_CONFIG_BYTES` (run config), `SCANTOR_MAX_RESULT_BYTES` (run result), `SCANTOR_UPLOAD_TIMEOUT`
-(part URLs), `SCANTOR_USER_STORAGE_QUOTA_BYTES` (outputs), `SCANTOR_QUERY_MAX_TIME`, `SCANTOR_QUERY_MAX_DOCS`,
+(part URLs), `SCANTOR_USER_STORAGE_QUOTA_BYTES` (outputs, per space), `SCANTOR_HELPER_TIMEOUT` (stale moves, §6.10),
+`SCANTOR_QUERY_MAX_TIME`, `SCANTOR_QUERY_MAX_DOCS`,
 `SCANTOR_MAX_CONCURRENT_WAITS`, `SCANTOR_INTERNAL_URL`, `SCANTOR_S3_INTERNAL_URL`, `SCANTOR_TRUST_PROXY`.
 
 Internal contract (set by scantor for its children, never configuration): `SCANTOR_SCRIPT_TOKEN` and `SCANTOR_URL`
@@ -791,7 +898,7 @@ in the container, `SCANTOR_SCRIPT_CMD` in the base image. The test stack sets sh
 |---|---|
 | Go | `internal/manifest/script.go`, `internal/taskpipe` (`CheckScriptStatic`, `BuildScript`, `ScriptResult`, `EventOf[R]`), `internal/cli/script_build.go`, `internal/runtime/script`, `internal/workspace/folder.go`, `script_scaffold.go`, `internal/cli/workspace.go` (`--script`, `extract --kind`), `internal/cli/scripts.go`, `scripts_runs.go`, `push.go`, `internal/api/types_scripts.go`, `user_scripts.go`, `internal/keys` (`script-run-token`), `internal/redact` (`ssr_`), `internal/container` (`KindScriptRun`), `internal/languages` |
 | Schemas | `schemas/script-manifest.schema.json`, `languages.json` (`script` object), `managed-labels.json` (kind `scriptRun`) |
-| Orchestrator | `server/plugins/35.scripts.ts`; `server/services/scripts/` (store, mappers, index, upload, files, delete, purge, gc, register), `server/services/script-runs/` (start, job, container, logs, cleanup, live, pointer, events, mappers, index, register), `server/services/script-runtime/` (bootstrap, stream, reads, state, outputs, describe, finish, secrets, limiter, limits, run, schemas, register), `server/services/pipeline/script-build.ts`, `server/services/editor/open.ts`, `server/utils/script-network.ts`, `script-run-tokens.ts`; routes `server/api/scripts/`, `server/api/script-runs/`, `server/api/script-runtime/`; `shared/schemas/scripts.ts`, `shared/types/scripts.ts` |
+| Orchestrator | `server/plugins/35.scripts.ts`; `server/services/scripts/` (store, mappers, index, upload, files, delete, move, purge, gc, register), `server/services/script-runs/` (start, job, container, logs, cleanup, live, pointer, events, mappers, index, register), `server/services/script-runtime/` (bootstrap, stream, reads, state, outputs, describe, finish, secrets, limiter, limits, run, schemas, register), `server/services/pipeline/script-build.ts`, `server/services/editor/open.ts`, `server/utils/script-network.ts`, `script-run-tokens.ts`; routes `server/api/scripts/`, `server/api/script-runs/`, `server/api/script-runtime/`; `shared/schemas/scripts.ts`, `shared/types/scripts.ts` |
 | UI | `app/pages/scripts/`, `app/components/Script*.vue`, `RunScriptModal.vue`, `FilesBrowser.vue`, `app/composables/useScripts.ts`, `useScriptRuns.ts` |
 | Python | `connectors/python/src/scantor/script/`, `scantor/_entry.py`, `scaffolds/python-script/` |
 | Tests | [testing](testing.md) §4 and §8 |
@@ -808,7 +915,7 @@ in the container, `SCANTOR_SCRIPT_CMD` in the base image. The test stack sets sh
    its image; no registry repository, token grant or registry GC is involved. D5 forbids `scripts/` references.
 4. **A dedicated internal network and a run-scoped API.** The container reaches only the orchestrator and RustFS on
    `scantor-scripts` (`internal: true`): no internet, RabbitMQ, workers or editors. Its only credential is a
-   derived token that dies with the run's state, bound to the owner's scans by `loadRunScan`; the API also refuses
+   derived token that dies with the run's state, bound to the scans of the run's space by `loadRunScan`; the API also refuses
    peers outside the network.
 5. **NDJSON stream with checkpoints instead of pages.** Seq windows of the export reader keep MongoDB work bounded,
    checkpoint lines make every interruption resumable, and the stream needs no server-side cursor state.
@@ -819,8 +926,11 @@ in the container, `SCANTOR_SCRIPT_CMD` in the base image. The test stack sets sh
    timestamp cursor; attempts are refunded at a stop, so restarts never use up a days-long run.
 8. **The job decides the final state from the exit code.** `finish` only stores the reported outcome; exit code,
    OOM and timeout are facts the platform observes, so a script cannot claim success and crash.
-9. **Run owner = script owner, always.** Admins can address another user's script and runs by id, but a run reads
-   only its owner's scans; `loadScansForScriptRun` never uses the admin bypass.
+9. **Run space = script space; run `userId` = the starter.** A run reads only scans of its script's space, whoever
+   of the space's members created them; `loadScansForScriptRun` never uses the admin bypass, so neither an admin
+   nor a member of several spaces can mix scans of two spaces in one run. The starter is recorded (and bound into
+   the token's MAC) but authorises nothing: the token check asks whether the run's space may still run code, so a
+   group run survives a banned starter and a personal run stops when that space's user is banned.
 10. **Head + tail log retention and a rate limit.** A days-long run's log keeps its start and its newest lines within
     `SCANTOR_SCRIPT_RUN_MAX_LOG_BYTES`; the rate limit keeps one run from flooding MongoDB.
 11. **Outputs as multipart uploads by the script.** Bytes never pass through the orchestrator; parts are presigned
@@ -828,6 +938,14 @@ in the container, `SCANTOR_SCRIPT_CMD` in the base image. The test stack sets sh
 12. **Retention by sweep, not TTL.** A run owns S3 objects and log chunks, which must go before its document.
 13. **The dev-stack peer check is advisory.** `nuxt dev` hides the socket peer behind its worker proxy; using
     `X-Forwarded-For` only in dev keeps the dev stack usable without weakening production builds.
+14. **A restart reuses the original's secrets only for its starter** (§5). Group code is shared, so a secret one
+    member gave must never reach code another member starts; the other member passes the secrets again (400
+    `validationFailed` names the missing ones).
+15. **Runs follow a moved script, and a move waits for active runs** (§6.10). A run's results belong to the script
+    that produced them; a running run's token, scans and secrets belong to the space it started in, so moving under
+    it is refused instead of re-binding it.
+16. **Purges and lockouts touch only the personal space.** Group scripts and runs outlive their creator and their
+    starter; only the group's deletion (which requires an empty space) removes them.
 
 ## 16. Future extensions
 
@@ -836,7 +954,7 @@ in the container, `SCANTOR_SCRIPT_CMD` in the base image. The test stack sets sh
 | Config schemas before the first run | `describe` is per pack hash; a describe-only container mode (like the task pipeline's describe) could fill it at save time. |
 | Local runs (`scantor scripts run --local`) | The SDK reads only `SCANTOR_URL` and `SCANTOR_SCRIPT_TOKEN`; a local fake of the runtime API over a user API key would serve it. |
 | Scheduled scripts | A run is created by one service function (`startScriptRun`); a schedule document would call it like the UI. |
-| Admin cross-user scripts | The principal carries `userId` and `scanIds`; a separate admin binding would relax `loadScansForScriptRun` deliberately. |
+| Cross-space scripts | The principal carries `spaceId` and `scanIds`; an explicit binding (a scan shared into another space, or an admin binding) would relax `loadScansForScriptRun` and `loadRunScan` deliberately. |
 | More languages | `languages.json` `script` object + a base image with `SCANTOR_SCRIPT_CMD` + an SDK speaking §9; no switch in Go or TS. |
 | Free-threaded Python | `ctx.map` already separates threads and processes; a free-threaded base image would make `processes` optional. |
 | Opt-in runtime egress | A run setting attaching `scantor-egress` beside `scantor-scripts`, gated by an instance flag. |

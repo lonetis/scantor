@@ -17,7 +17,9 @@ code is covered by the `scantor-task-development` skill, evaluating results with
 
 1. Find the revision: `list_tasks {}`, then
    `get_revision {"task": "http-title", "revision": "latest"}`. Only a `ready` revision can run; without
-   one, publish first (task development skill).
+   one, publish first (task development skill). A group's task is addressed as `<group>/<name>`
+   (`team-a/http-title`, `team-a/http-title@latest`); `list_groups {}` lists the user's groups and
+   `list_tasks {"group": "team-a"}` a group's tasks.
 2. Read the revision's describe output: the JSON Schemas of the task config and the scan config, and the
    settings defaults from the manifest. For a task that uses a template unwrapped, the scan config is
    exactly the template's (`list_templates {}` shows its fields and an example).
@@ -41,6 +43,10 @@ start_scan {"revision": "http-title@latest", "name": "top 1k",
 (`pool`, `labels`). A scan runs up to `workers × processes` analyses at once. Network-bound tasks suit
 many small processes; CPU- or memory-heavy tasks need larger `resources` and fewer processes.
 
+The scan lands in the space of the revision's task: a group task gives a group scan, which every member of
+the group sees and controls. `"group": null` keeps it in the user's personal space, `"group": "<group>"`
+puts it into another of the user's groups. Uploads must be in the scan's space.
+
 | Answer | Meaning and action |
 |---|---|
 | 201, state `creating` | started; monitor it (section 3) |
@@ -49,7 +55,8 @@ many small processes; CPU- or memory-heavy tasks need larger `resources` and few
 | 422 `scanTooLarge` | above the instance maximum: reduce the scan config (for example `limit`) |
 | 400 `validationFailed` | malformed body or settings above the instance limits |
 | 409 `revisionNotReady` | the revision is still building or failed |
-| 403 `privilegedNotAllowed` | a privileged revision needs the `canRunPrivileged` permission |
+| 403 `privilegedNotAllowed` | a privileged revision needs the `canRunPrivileged` permission of the scan's space (the user's, or the group's) |
+| 404 `notFound` | an unknown revision, group or upload, a group the user is not a member of, or an upload of another space |
 | 503 `brokerAlarm`, `unavailable` | the platform is overloaded or starting; retry later |
 
 Ask the user before starting large scans or many workers.
@@ -73,7 +80,7 @@ state filter is one comma-separated string.
 
 | Condition | Action |
 |---|---|
-| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `insufficientCapacity`, `selectorMismatch`, `userMaxWorkers`, `dindUnavailable`, …): wait, lower `workers` or `resources`, or fix `nodeSelector` |
+| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `insufficientCapacity`, `selectorMismatch`, `userMaxWorkers`, `groupMaxWorkers`, `dindUnavailable`, …): wait, lower `workers` or `resources`, or fix `nodeSelector` |
 | `crashLoop` | a worker container keeps exiting: read the log tail; raise memory if `oomKilled` |
 | `breakerTripped` | almost every recent attempt failed: find the cause (section 5), then `resume_scan` |
 | `schedulerRestarting`, `schedulingFailed` | the schedule failed: read the error; fix the scan config or the task and start a new scan |
@@ -179,6 +186,7 @@ get_export {"exportId": "…", "wait": 50}      # repeat until state is ready or
 
 - `wait` is at most 50 seconds; call again while `_wait` is `"timeout"`.
 - Errors are `{"error": {"httpStatus", "code", "message", "details"}}`, sometimes with
-  `retryAfterSeconds`; act on `code`. 404 `notFound` means "does not exist or is not yours".
+  `retryAfterSeconds`; act on `code`. 404 `notFound` means "does not exist or is not accessible" (another
+  user's, or a group the user is not a member of).
 - Ask the user before destructive or expensive actions: `cancel_scan`, `delete_scan`, confirming a large
   scan, or many workers.

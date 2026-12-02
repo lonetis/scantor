@@ -414,15 +414,18 @@ forwarding its requests to `orchestrator:3000`.
 | `scantor-registry-auth` | compose | orchestrator (rw), registry (ro) | `jwks.json`, `http-secret` (derived; regenerated at boot) | no | — |
 | `scantor-editor-sockets` | compose | orchestrator (whole), editors (subpath `<userId>`) | code-server unix sockets | no | — |
 | `scantor-traefik-acme` | compose | traefik | `acme.json` (certificates, ACME account) | optional | `SCANTOR_TRAEFIK_ACME_DATA` |
-| `scantor-workspaces` | orchestrator boot (`VolumeCreate`, idempotent) | editors and workspace helpers (subpath `<userId>`); `init`/`purge` helpers (whole) | user workspaces | **yes** | `SCANTOR_WORKSPACES_DATA` |
-| `scantor-editor-home` | orchestrator boot | editors (subpath `<userId>`); `init`/`purge` helpers (whole) | per-user editor home (settings, shell history, caches) | yes | `SCANTOR_EDITOR_HOME_DATA` |
+| `scantor-workspaces` | orchestrator boot (`VolumeCreate`, idempotent) | editors (subpath `<userId>`, plus `groups/<groupId>` for each group of the user) and workspace helpers (the subpath of one space: `<userId>` or `groups/<groupId>`); `prepare` and the `init`/`purge` helpers of a user (whole); `move` and the `init`/`purge` helpers of a group (only this volume, whole) | personal workspaces (`<userId>/`) and group workspaces (`groups/<groupId>/`) | **yes** | `SCANTOR_WORKSPACES_DATA` |
+| `scantor-editor-home` | orchestrator boot | editors (subpath `<userId>`); `prepare` and the `init`/`purge` helpers of a user (whole) | per-user editor home (settings, shell history, caches); groups have none | yes | `SCANTOR_EDITOR_HOME_DATA` |
 | `scantor-orchestrator-node-modules` | compose (dev only) | dev orchestrator | Linux `node_modules` kept off the host | no | — |
 | `scantor-test-runner-docker` | compose (tests only) | test runner | the DinD daemon's `/var/lib/docker` | no | — |
 | `scantor-test-runner-node-modules` | compose (tests only) | test runner | the runner's `node_modules` | no | — |
 
 Docker volume subpaths must exist before a container can mount them (verified: `cannot access path …
-no such file or directory`). The orchestrator creates `<userId>` directories through the `init` helper
-([editor](editor.md) §9.4) and creates the socket directories directly in `scantor-editor-sockets`.
+no such file or directory`). The orchestrator creates the `<userId>` directories of both volumes and the
+`groups/<groupId>` directories of `scantor-workspaces` through the `init` helper ([editor](editor.md) §9.4), and the
+socket directories directly in `scantor-editor-sockets`. Deleting a group removes its `groups/<groupId>` directory
+(the `groupDelete` job's `purge` helper); deleting a user removes only the user's own `<userId>` directories, never a
+group workspace.
 `docker compose down -v` removes the compose-created volumes, including the database. It never removes
 `scantor-workspaces` or `scantor-editor-home`, because compose did not create them, nor any data in a host directory (§5.1).
 
@@ -436,7 +439,7 @@ host path stores that service's data in the directory instead, set per service: 
 | Volumes | Mechanism | The directory |
 |---|---|---|
 | compose volumes (mongo, rabbitmq, rustfs, registry, traefik) | the variable is the mount source (`${SCANTOR_MONGO_DATA}:/data/db`): a volume name mounts the declared volume, a path is a bind mount; `lint-compose` keeps every persistent mount of these services on its variable ([testing](testing.md) §11) | is created by Docker when missing (owned by root) |
-| `scantor-workspaces`, `scantor-editor-home` | the orchestrator creates the volume at boot (step `docker-objects`), bound to the directory (local driver, `type=none`, `o=bind`, `device=<path>`), because editors and helpers mount volume subpaths, which bind mounts cannot do | must exist before the orchestrator starts (`sudo mkdir -p <path>`); the root `prepare` helper gives it to uid 1000 (mode 0711), or makes it sticky and writable for everyone (1777) where the filesystem refuses `chown`, and the `init` helper creates its `<userId>` directories ([editor](editor.md) §9.4) |
+| `scantor-workspaces`, `scantor-editor-home` | the orchestrator creates the volume at boot (step `docker-objects`), bound to the directory (local driver, `type=none`, `o=bind`, `device=<path>`), because editors and helpers mount volume subpaths, which bind mounts cannot do | must exist before the orchestrator starts (`sudo mkdir -p <path>`); the root `prepare` helper gives it to uid 1000 (mode 0711), or makes it sticky and writable for everyone (1777) where the filesystem refuses `chown`, and the `init` helper creates its `<userId>` directories and, in `scantor-workspaces`, the `groups/<groupId>` directories ([editor](editor.md) §9.4) |
 
 Ownership: mongo and RabbitMQ run as uid 999 and RustFS as uid 10001; the one-shot `data-init` (§4.9) gives
 their directories to those uids before they start, or makes a directory world-writable where the filesystem
@@ -1403,12 +1406,12 @@ restart ([auth](auth.md)).
 | MongoDB cache | `SCANTOR_MONGO_CACHE_GB` | WiredTiger cache (it otherwise sizes itself from host RAM) |
 | MongoDB / orchestrator memory | `SCANTOR_MONGO_MEMORY_LIMIT`, `SCANTOR_ORCHESTRATOR_MEMORY_LIMIT` | hard caps |
 | workers on the master | `SCANTOR_BUILTIN_NODE_MAX_WORKERS` | at most N workers share the master with the infrastructure |
-| builds | `SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_BUILD_TIMEOUT`, `SCANTOR_MAX_IMAGE_BYTES`, `SCANTOR_BUILD_CACHE_MAX_BYTES` | [tasks](tasks.md); bundle jobs share the build slots, one per user ([tasks](tasks.md) §9.11) |
+| builds | `SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_BUILD_TIMEOUT`, `SCANTOR_MAX_IMAGE_BYTES`, `SCANTOR_BUILD_CACHE_MAX_BYTES` | [tasks](tasks.md); bundle jobs share the build slots, one per space (a user's personal space or a group, [tasks](tasks.md) §9.11) |
 | bundles | `SCANTOR_BUNDLE_RETENTION_DAYS` | archives in RustFS under `bundles/` (one per revision, the whole task image gzip-compressed) expire by the TTL index and the `bundles/` lifecycle rule ([data model](data-model.md) §4.21, §9); they do not count toward `SCANTOR_USER_STORAGE_QUOTA_BYTES` |
 | test runs | `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_TEST_RUN_TIMEOUT` | [tasks](tasks.md) |
-| script runs | `SCANTOR_SCRIPT_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`, `SCANTOR_SCRIPT_RUN_TIMEOUT`, `SCANTOR_SCRIPT_RUN_MAX_CPUS`, `SCANTOR_SCRIPT_RUN_MAX_MEMORY`, `SCANTOR_SCRIPT_RUN_MAX_LOG_BYTES`, `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS`, `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES`, `SCANTOR_SCRIPT_RUN_RETENTION_DAYS` | [scripts](scripts.md) §13 |
+| script runs | `SCANTOR_SCRIPT_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`, `SCANTOR_SCRIPT_RUN_TIMEOUT`, `SCANTOR_SCRIPT_RUN_MAX_CPUS`, `SCANTOR_SCRIPT_RUN_MAX_MEMORY`, `SCANTOR_SCRIPT_RUN_MAX_LOG_BYTES`, `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS`, `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES`, `SCANTOR_SCRIPT_RUN_RETENTION_DAYS` | [scripts](scripts.md) §13; `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` caps the runs of one space (a user's personal space or a group), whoever started them |
 | editors | `SCANTOR_EDITOR_MAX_RUNNING`, `SCANTOR_EDITOR_MEMORY_LIMIT`, `SCANTOR_EDITOR_CPUS`, `SCANTOR_EDITOR_PIDS_LIMIT`, `SCANTOR_EDITOR_IDLE_TIMEOUT` | [editor](editor.md) |
-| workspace helpers | `SCANTOR_HELPER_CONCURRENCY`, `SCANTOR_HELPER_CONCURRENCY_PER_USER`, `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_PIDS_LIMIT`, `SCANTOR_HELPER_TIMEOUT`, `SCANTOR_WORKSPACE_MAX_BYTES` | [editor](editor.md) §9 |
+| workspace helpers | `SCANTOR_HELPER_CONCURRENCY`, `SCANTOR_HELPER_CONCURRENCY_PER_USER`, `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_PIDS_LIMIT`, `SCANTOR_HELPER_TIMEOUT`, `SCANTOR_WORKSPACE_MAX_BYTES` | [editor](editor.md) §9; the per-user cap counts the helpers of one acting user across their personal and group workspaces, and the size cap applies to each workspace (every group workspace has its own) |
 | placement on full disks | `SCANTOR_NODE_MIN_FREE_DISK` | no new workers on a node below it; emergency image GC on the node |
 | node resolver memory and threads | `SCANTOR_NODE_DNS_CACHE_SIZE` | the resolver container's memory limit is 2 × the cache + 768 MiB (with `GOMEMLIMIT` at 80 % of it): one cache size for the answer cache and one for zdns' delegation cache in mode `iterative`, which is sized from it; `PidsLimit 1024`, `GOMAXPROCS` ≤ 16; on the master it comes on top of the infrastructure ([nodes](nodes.md) §6.11.2). The answer cache counts the estimated memory of its answers, not their wire size (a single A answer about 512 bytes), so a size holds fewer answers than its byte count suggests ([nodes](nodes.md) §6.11.7) |
 | node resolver lookups | `SCANTOR_NODE_DNS_MAX_LOOKUPS`, `SCANTOR_NODE_DNS_UPSTREAM_QPS`, `SCANTOR_NODE_DNS_AUTHORITATIVE_QPS` | lookups in flight per node (one client address starts at most a quarter of them and waits for at most half), queries per second to each upstream or authoritative server, and 64 queries per lookup; beyond them a query gets SERVFAIL at once instead of piling up. One client address holds at most 32 of the resolver's 1024 client TCP connections ([nodes](nodes.md) §6.11.7) |
@@ -1422,7 +1425,7 @@ memory. Script containers have no disk quota: a run can fill the master disk thr
 container until the run ends. Script images (`scripts/<scriptId>:<packSha256>`) stay on the master until
 `SCANTOR_DRAFT_IMAGE_RETENTION`; finished runs, their S3 sources and outputs and their log chunks are deleted
 after `SCANTOR_SCRIPT_RUN_RETENTION_DAYS` (0 keeps them forever).
-| per-user workers and storage | `user.maxWorkers` (default `SCANTOR_USER_MAX_WORKERS`), `SCANTOR_USER_STORAGE_QUOTA_BYTES` | [nodes](nodes.md) §12, [api](api.md) |
+| workers and storage per space | `maxWorkers` of the user for a personal space and of the group for a group space (both default to `SCANTOR_USER_MAX_WORKERS` when created), `SCANTOR_USER_STORAGE_QUOTA_BYTES` (measured per space: each user's personal space and each group space has the whole quota) | [nodes](nodes.md) §12.8, [api](api.md) |
 | service logs | `x-logging` (local driver, 20 MiB × 5 per service) | bounded |
 | worker logs | `SCANTOR_NODE_WORKER_LOG_MAX_SIZE` × `SCANTOR_NODE_WORKER_LOG_MAX_FILES` | bounded per worker |
 
@@ -1463,7 +1466,10 @@ docker compose up -d
 ```
 
 - Data model migrations run at orchestrator boot under the `migrations` lock
-  ([data model](data-model.md) §1).
+  ([data model](data-model.md) §1). Some have no way back: schema version 2 (`spaces`, introduced with groups) gives
+  every document its space and replaces the per-user unique indexes with per-space ones, so after it neither a
+  rollback nor a component of an older build may run against the database (an older build writes documents
+  without space fields, which nothing backfills).
 - Running workers keep running. The built-in node daemon restarts and adopts them, while their injected
   runtime stays the old one until they are recreated. The orchestrator restart marks no node offline:
   after its start, offline detection waits until every daemon had the time to report again
@@ -1503,7 +1509,7 @@ configure:
 | client addresses | the default port driver (`builtin`) of RootlessKit makes every connection come from one internal address, so all users share the per-IP authentication rate limits and logs show no client IP. The `slirp4netns` port driver (or the `pasta` network driver) keeps source addresses: `DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns` in the environment of the user's `docker.service` |
 | egress deny list | the egress helper finds no `DOCKER-USER` chain in the daemon's network namespace, so `egressDenyApplied` stays `false` ([nodes](nodes.md) §9); block the cloud metadata ranges in the host's firewall |
 | node resolver | current `dockerd-rootless.sh` starts RootlessKit with `--detach-netns`: host-network containers then join dockerd's own namespace, which does not hold the worker bridges, so the built-in node's resolver cannot bind the `scantor-sandbox` gateway (`failed`, `bindUnavailable`) and workers keep Docker's DNS. To use the resolver, set `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` in the environment of the user's `docker.service` (as for the port driver above) and restart it; host-network containers then share RootlessKit's namespace with the bridges. Otherwise set `SCANTOR_NODE_DNS_MODE=disabled` to skip it ([nodes](nodes.md) §6.11.1) |
-| data on NFS | the network filesystem refuses `chown` from rootless containers: `data-init` (§4.9) makes the MongoDB, RabbitMQ and RustFS directories world-writable, and the `prepare` helper does the same for the roots of workspaces and editor homes, whose user directories then get mode 0755 ([editor](editor.md) §9.4). Keep every such directory below a parent that only the deploying user can enter (`chmod 700`), or keep the data in named volumes, which live in the user's Docker data root (`~/.local/share/docker`). MongoDB and RabbitMQ are not meant for network filesystems anyway (§5.1). |
+| data on NFS | the network filesystem refuses `chown` from rootless containers: `data-init` (§4.9) makes the MongoDB, RabbitMQ and RustFS directories world-writable, and the `prepare` helper does the same for the roots of workspaces and editor homes, whose user and group directories then get mode 0755 ([editor](editor.md) §9.4). Keep every such directory below a parent that only the deploying user can enter (`chmod 700`), or keep the data in named volumes, which live in the user's Docker data root (`~/.local/share/docker`). MongoDB and RabbitMQ are not meant for network filesystems anyway (§5.1). |
 
 ### 10.2 Cloudflare Tunnel
 
@@ -1627,7 +1633,7 @@ Plaintext is accepted automatically only for loopback, RFC 1918, CGNAT and ULA a
 | MongoDB | **yes** | `(umask 077; docker exec scantor-mongo sh -c 'exec mongodump --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --oplog --archive --gzip' > mongo-$(date +%F).archive.gz)` (consistent while running; the credentials are the container's own environment, which compose sets from `SCANTOR_MONGO_USER`/`SCANTOR_MONGO_PASSWORD`: the host shell does not have them) |
 | RustFS (`scantor-rustfs-data`, or the directory of `SCANTOR_RUSTFS_DATA`, §5.1; includes script-run sources and outputs, and bundles, which can be created again) | **yes** | stop `rustfs`, then `docker run --rm -v scantor-rustfs-data:/data:ro -v "$PWD:/backup" alpine:3.24 tar -czf /backup/rustfs.tgz -C /data .` (with a host directory, mount it instead of the volume) (the justfile's pinned `alpine_image`, [development](development.md) §3), then start it again; or mirror the bucket to external S3 with `rustfs/rc` (`rc mirror`) while it runs |
 | registry (`scantor-registry-data`) | **yes**: without it, ready revisions cannot be pulled again and must be republished | volume tar while no build is pushing (stop the orchestrator briefly, or accept a crash-consistent copy) |
-| workspaces (`scantor-workspaces`, including the script folders under `.scripts/`), editor homes (`scantor-editor-home`) | **yes** / optional | volume tar; stop editors first for consistency (`DELETE /api/editor` per user, or stop all editor containers) |
+| workspaces (`scantor-workspaces`: personal workspaces `<userId>/` and group workspaces `groups/<groupId>/`, including the script folders under `.scripts/`), editor homes (`scantor-editor-home`) | **yes** / optional | volume tar; stop editors first for consistency (`DELETE /api/editor` per user, or stop all editor containers): every member's editor writes into its groups' workspaces |
 | RabbitMQ | no | It holds only in-flight messages. After a restore with an empty broker, the reconciler recreates the topology. Analyses that were queued are detected by stall detection and recorded as `lost`. |
 | Traefik ACME (`scantor-traefik-acme`) | optional | certificates are reissued automatically (watch the Let's Encrypt rate limits) |
 
@@ -1876,6 +1882,11 @@ fixed subdomains of 14, are flagged for lead review:
     `SCANTOR_BUILTIN_NODE_*` alias): the master needs no other default than remote nodes, and the compose files pass
     each as a plain `${VAR}` to the `node` service. The resolver itself needs no compose service: the daemon runs it
     as a managed container ([nodes](nodes.md) §6.11), so `docker compose down` leaves it running like the workers.
+18. **Group workspaces live in `scantor-workspaces`** (subpath `groups/<groupId>`, next to the personal `<userId>`
+    directories) instead of in a volume per group: no new volume, data-location variable or backup step, the
+    subpath mounts of editors and helpers work unchanged, and moving a task or script between spaces is one
+    `rename` inside one volume, done by the `move` helper, which mounts the whole volume ([editor](editor.md) §9.4).
+    Groups have no editor home: the editor and its home stay per user.
 
 ## 17. Backbone change requests (written here as if applied)
 
@@ -1900,6 +1911,6 @@ fixed subdomains of 14, are flagged for lead review:
 | Multi-node MongoDB / RabbitMQ clusters | The keyFile would be derived from a secret instead of random; the RabbitMQ topology is already quorum-queue based. |
 | Hot standby / point-in-time restore | MongoDB already runs as a replica set (`--oplog` dumps); add a second member. |
 | Revision retention (prune old revision images) | The registry GC already exists; a retention job would delete manifests of revisions no scan references. |
-| Quotas for workspace volumes | XFS project quotas or per-user volumes; helpers already measure workspace size. |
+| Quotas for workspace volumes | XFS project quotas or a volume per space; helpers already measure the size of each workspace (personal or group). |
 | Kubernetes deployment | Every component is a stateless container plus the stateful services above; nodes already connect outbound, so a Helm chart maps one-to-one. |
 | Cloudflare Access on the tunnel URL | The orchestrator would verify the `Cf-Access-Jwt-Assertion` of tunnel requests against the team's keys; tunnel requests are already classified per request ([auth](auth.md) §4.5), so the check would join that classification. |

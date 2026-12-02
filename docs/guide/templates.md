@@ -197,7 +197,7 @@ see exactly the same data; when the data changed upstream since, scheduling fail
 
 **Local runs and test runs.** `scantor dev run --scan-config '{"limit": 3}' --limit 3` and test runs
 fetch template data (Tranco, CrUX) from inside their container, exactly like a scan. Test runs can use
-uploaded lists; `scantor dev run` cannot (use `scantor dev run --remote`).
+uploaded lists of the task's space; `scantor dev run` cannot (use `scantor dev run --remote`).
 
 ## Template reference
 
@@ -221,7 +221,7 @@ One analysis per item of an inline list and/or an uploaded newline-separated fil
 | Scan config field | Type | Default | Constraints |
 |---|---|---|---|
 | `items` | string[] | `[]` | ≤ 10 000 items of 1–4096 characters |
-| `upload` | upload id or `null` | `null` | an upload of your own |
+| `upload` | upload id or `null` | `null` | an upload in the scan's space: yours for a personal scan, the group's for a scan of a group |
 | `offset` | integer | `0` | ≥ 0: skip this many items of the combined sequence |
 | `limit` | integer or `null` | `null` | ≥ 1: at most this many analyses; `null` = all |
 
@@ -236,9 +236,10 @@ Analysis config: `{item: string, index: integer}`.
   `{"item": "example.net", "index": 1}`.
 
 Uploading a file: `scantor uploads create domains.txt` prints the upload id (in the web UI, the scan
-form's upload field does the same), then start the scan with `--scan-config '{"upload": "<id>"}'`.
-Uploads are content-addressed: uploading the same content again returns the same id. An upload cannot be
-deleted while a scan references it.
+form's upload field does the same), then start the scan with `--scan-config '{"upload": "<id>"}'`. For a
+scan of a group, upload into that group: `scantor uploads create domains.txt --group team-a`.
+Uploads are content-addressed within their space: uploading the same content into the same space again
+returns the same id. An upload cannot be deleted while a scan references it.
 
 ### `range`
 

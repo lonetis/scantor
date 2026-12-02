@@ -61,10 +61,14 @@ template's scan config is exactly the template's: to add a field, wrap it.
 renders a scaffold into the task's workspace. `template` is a template name or `custom`.
 
 - The name is a slug (lowercase letters, digits, inner hyphens, 1–64 characters, not a uuid and not
-  `upload`, `import-git`, `new` or `latest`). It is unique per user and can never change.
+  `upload`, `import-git`, `new` or `latest`). It is unique in its space and can never change.
+- A task lives in the user's personal space unless `"group": "team-a"` creates it in one of the user's
+  groups (`list_groups {}` lists them), whose members share it. Every later call addresses a group task by
+  its qualified name `team-a/http-title`; a bare name always means the personal space.
 - 409 `alreadyExists`: check the existing task with `get_task` and `list_task_files` and ask the user
   whether to change it or to pick another name.
-- CLI: `scantor init <dir> --language <language> --template <template>` creates the same folder locally.
+- CLI: `scantor init <dir> --language <language> --template <template>` creates the same folder locally;
+  `scantor push <dir> --group <group>` uploads it into a group.
 
 The scaffold publishes unchanged. Start from it and change as little as necessary; keep its
 `.dockerignore`, its type-check configuration and its Dockerfile shape.
@@ -125,8 +129,9 @@ cancellation signal (TypeScript `ctx.signal`, Go `ctx`) to clients.
   `tasks/` repository.
 - `CMD`, `ENTRYPOINT` and `HEALTHCHECK` are ignored: the runtime starts the code.
 
-**Privileged tasks.** `defaults.privileged: true` (Docker inside the task) needs the user's
-`canRunPrivileged` permission; test runs never run privileged.
+**Privileged tasks.** `defaults.privileged: true` (Docker inside the task) needs the `canRunPrivileged`
+permission of the task's space (the user's for a personal task, the group's for a group task); test runs
+never run privileged.
 
 ## 6. Test without publishing
 
@@ -210,7 +215,8 @@ complete task image, so it is shared only with people who may see the code. Deta
 
 - `wait` is at most 50 seconds; call again while `_wait` is `"timeout"`.
 - Errors are `{"error": {"httpStatus", "code", "message", "details"}}`; act on `code`. 404 `notFound`
-  means "does not exist or is not yours".
-- Address tasks by name and revisions as `name@latest` or `name@<number>`.
+  means "does not exist or is not accessible" (another user's, or a group the user is not a member of).
+- Address tasks by name and revisions as `name@latest` or `name@<number>`; a group's task as
+  `<group>/<name>` (`team-a/http-title@latest`).
 - Uploads of task folders, git imports and credentials are not available through MCP; the user does
   them in the web UI or with the CLI.

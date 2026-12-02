@@ -224,7 +224,8 @@ address) and re-applies them every 10 minutes.
 ## Docker-in-Docker
 
 Tasks with `defaults.privileged: true` in their [manifest](manifest.md) run Docker inside their
-workers. They need the owner's `canRunPrivileged` permission and a node with Docker-in-Docker enabled:
+workers. They need the `canRunPrivileged` permission of their space (the user's for personal tasks and scans,
+the group's for those of a group; admins grant both) and a node with Docker-in-Docker enabled:
 
 | `SCANTOR_NODE_DIND` | Workers | Requirements | Trust |
 |---|---|---|---|
@@ -234,7 +235,8 @@ workers. They need the owner's `canRunPrivileged` permission and a node with Doc
 
 If Sysbox is missing, the node reports Docker-in-Docker as disabled and logs an error. Privileged scans
 wait with `workersPending` (reason `dindUnavailable`) until a matching node is online. Keep the
-built-in node `disabled`: enabling it makes every user with `canRunPrivileged` root on the master.
+built-in node `disabled`: enabling it makes every user with `canRunPrivileged`, and every member of a group with
+it, root on the master.
 
 ## Name resolution
 
@@ -356,7 +358,7 @@ its health to decide whether new workers use it and restarts it when it stays un
 | the daemon log shows `nodeInstanceConflict` or says it is standing by | a second daemon runs with the same token, on this host or another: stop one of them |
 | the daemon log says the worker network is not usable | a network named `scantor-workers` exists that scantor did not create as an isolated network (the log names what differs): remove it with `docker network rm scantor-workers` and the daemon creates it again |
 | scans show `imagePullFailed` | the node host's Docker cannot reach or trust the registry or the master's API URL: check DNS and firewall from the host, the CA in `/etc/docker/certs.d/` and the host trust store, or `insecure-registries` |
-| scans show `workersPending` | read the reason: `selectorMismatch` (pool or labels), `archMismatch` (no node with the image's architecture), `insufficientCapacity`, `dindUnavailable`, `diskLow` |
+| scans show `workersPending` | read the reason: `selectorMismatch` (pool or labels), `archMismatch` (no node with the image's architecture), `insufficientCapacity`, `dindUnavailable`, `diskLow`; `userMaxWorkers` and `groupMaxWorkers` are the worker limits of a user's personal space and of a group, not of a node |
 | workers cannot reach the broker on port 443 | the broker is routed by TLS server name: the URL must use the hostname `amqp.<domain>`, never an IP address |
 | large uploads from workers fail | a proxy or CDN in front of `s3.<domain>` re-chunks requests (disable proxying for that host), or uploads take longer than Traefik's read timeout (`SCANTOR_TRAEFIK_READ_TIMEOUT` on the master) |
 | the node page warns about the clock | the node's clock is off by more than 2 s: enable NTP on the host |

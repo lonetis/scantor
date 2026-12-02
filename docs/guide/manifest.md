@@ -53,7 +53,7 @@ also map the schema to `scantor.yaml` offline. The schema itself must never be r
 | Field | Required | Default | Rules | Meaning |
 |---|---|---|---|---|
 | `scantor` | yes | – | always `1` | manifest format version |
-| `name` | yes | – | lowercase letters, digits and inner hyphens, 1–64 characters; not a uuid and not `upload`, `import-git`, `new` or `latest` | the task name, unique among your tasks; it can never change |
+| `name` | yes | – | lowercase letters, digits and inner hyphens, 1–64 characters; not a uuid and not `upload`, `import-git`, `new` or `latest` | the task name, unique within its space (your personal tasks, or the tasks of one group); it can never change |
 | `language` | yes | – | `python`, `typescript`, `javascript` or `go` | selects the base image and the default entry |
 | `description` | no | none | ≤ 500 characters | shown in the web UI, the CLI and to MCP clients |
 | `entry` | no | `main.py`, `main.ts`, `main.js`, or `/task/task` for Go | relative path of a file in the folder with the language's extension (`.py`; `.ts`, `.mts`; `.js`, `.mjs`); for Go the path of the binary your Dockerfile builds | the module that defines the task |
@@ -62,6 +62,12 @@ also map the schema to `scantor.yaml` offline. The schema itself must never be r
 There is no `template` key: whether a task uses a template is decided by its code (see
 [templates](templates.md)). The name in the manifest is the task name on the platform: `scantor push`
 creates or updates the task of that name, and a task that exists keeps its name forever.
+
+There is no group key either: where the task lives is chosen when it is pushed. `scantor push` uses your
+personal space; `scantor push --group team-a` uses the group `team-a`, and in the browser editor a folder
+below `~/groups/team-a/` belongs to that group. A group's task is addressed by its qualified name
+`team-a/echo` (revision `team-a/echo@3`), a bare `echo` always means your personal task, and the same name can
+exist once in your personal space and once in each group.
 
 ## `defaults`
 
@@ -78,7 +84,7 @@ creates or updates the task of that name, and a task that exists keeps its name 
 | `resources.cpus` | 1 | 0.1 … 64 | CPUs **per process** |
 | `resources.memory` | `512MiB` | `64MiB` … `64GiB`, whole MiB | memory **per process** |
 | `maxAnalysesPerProcess` | 1000 | 1 … 1 000 000 | replace a connector process after this many analyses (limits leaks) |
-| `privileged` | `false` | needs the `canRunPrivileged` permission | run workers with Docker-in-Docker on nodes that support it |
+| `privileged` | `false` | needs the `canRunPrivileged` permission of the task's space (yours, or the group's) | run workers with Docker-in-Docker on nodes that support it |
 
 Value syntax:
 
@@ -149,7 +155,8 @@ Other rules: the manifest is at most 64 KiB, anchors and aliases may expand it t
 values, 1 MiB of text and 4 MiB of key paths, its root is a mapping, and for Python, TypeScript and
 JavaScript the entry must exist in the folder as a regular file (`./` and `..` are not allowed in the
 path). For Go the entry binary must exist in the built image, which describe checks. A local
-`scantor validate` accepts `privileged: true`; the permission is checked when you publish.
+`scantor validate` accepts `privileged: true`; the permission of the task's space is checked when you publish,
+and that of the scan's space when a scan starts.
 
 ## Changing the manifest
 

@@ -1,7 +1,8 @@
 # Scripts
 
 A script evaluates the results and files of your scans. It is a small Python folder that you edit in the
-browser editor, push with the CLI or write through MCP. Each **script run** builds the folder as it is
+browser editor, push with the CLI or write through MCP. A script is yours, or belongs to one of your groups and
+then evaluates the group's scans ([scripts in groups](#scripts-in-groups)). Each **script run** builds the folder as it is
 at that moment, starts one container on the master and calls your `run(ctx, config)` with the scans you
 selected. The run streams their analyses with typed results, reads their files, stores output files
 (CSV, JSON, anything) and returns a JSON summary. A run can take days: it reports progress, saves
@@ -30,7 +31,8 @@ tool `create_script`, or locally with `scantor scripts init files-report`. The s
 example: it counts the succeeded analyses of the first scan in worker processes, reports progress,
 checkpoints, writes a CSV output and returns a summary. It also adds a `.gitignore` and an `AGENTS.md`
 with notes for coding agents. In the browser editor, your scripts are the folders under `.scripts/` of
-your workspace, next to your tasks. A script and a task may have the same name.
+your workspace, next to your tasks, and a group's scripts are under `~/groups/<group>/.scripts/`. A script
+and a task may have the same name.
 
 The `Dockerfile` follows the rules of task Dockerfiles: `ARG SCANTOR_BASE` and a final stage
 `FROM ${SCANTOR_BASE}`, here the Python base image with pydantic and the connector (including
@@ -66,7 +68,7 @@ defaults:
 | Field | Meaning |
 |---|---|
 | `scantor` | always `1` |
-| `name` | the script name: lowercase letters, digits and `-`, unique among your scripts, equal to the folder name |
+| `name` | the script name: lowercase letters, digits and `-`, unique among your scripts (or among the group's scripts, for a group script), equal to the folder name |
 | `language` | `python` |
 | `description` | shown in the UI, the CLI and MCP (at most 1024 characters) |
 | `entry` | the file that defines `script`, default `main.py` |
@@ -408,15 +410,16 @@ unique within a run; an output is never empty. Without `content_type`, the name'
 
 Outputs are listed on the run page with download links; the CLI downloads them with
 `scantor scripts runs outputs get <run-id> <output-id>`, and agents read them with
-`read_script_run_output`. Their size counts toward your storage quota; `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS`
-and `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES` limit a run.
+`read_script_run_output`. Their size counts toward your storage quota, or the group's for a group script;
+`SCANTOR_SCRIPT_RUN_MAX_OUTPUTS` and `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES` limit a run.
 
 ## Secrets
 
 Give a run secrets when you start it: the key/value fields of the run form, `--secret API_KEY=value` or
 `--secret API_KEY=@file` in the CLI, or `"secrets": {"API_KEY": "…"}` in MCP. Names are uppercase
-(`API_KEY`), at most 32 per run with values of up to 8 KiB. They are stored encrypted, reused by
-restarts, never shown again (the run lists their names only), and reach your code only as
+(`API_KEY`), at most 32 per run with values of up to 8 KiB. They are stored encrypted, reused when
+you restart your own run (anyone else who restarts it must give them again), never shown again (the run
+lists their names only), and reach your code only as
 `ctx.secrets["API_KEY"]`. The run log, the run's error and its progress message replace a secret value
 of six or more characters with `***`; still, do not print secrets or anything derived from them.
 
@@ -464,11 +467,12 @@ the platform: the instance limits how many run at once, and a further run waits 
 
 ## Running scripts
 
-**Web UI.** The Scripts page lists your scripts. A script's page has the files (with "Open in editor"),
+**Web UI.** The Scripts page lists your scripts and those of your groups. A script's page has the files (with "Open in editor"),
 the run form (scans, config, secrets, timeout, CPUs and memory; "Try on 100 analyses" or "Run on all")
 and the history of its runs. A run's page shows its state, progress, log, result, outputs and errors,
-with "Cancel script run", "Run again" and "Resume". On a scan's page, "Run script" picks one of your
-scripts and opens its run form with that scan selected.
+with "Cancel script run", "Run again" and "Resume". On a scan's page, "Run script" picks one of the
+scripts of the scan's space (yours for a personal scan, the group's for a group scan) and opens its run
+form with that scan selected.
 
 **CLI.** `scantor push` and `scantor scripts push` upload a script folder (one with
 `scantor-script.yaml`); `scantor scripts run` pushes a folder and starts a run:
@@ -487,7 +491,7 @@ scantor scripts runs cancel <run-id>
 
 The argument of `scantor scripts run` is a script folder (a directory with `scantor-script.yaml`, or
 the current directory when no argument is given), which is uploaded first, or else a script name or
-id. `--follow` prints the log until the run ends and exits 0 when it completed, 1 when it failed or was
+id, or `<group>/<name>` for a group's script. `--follow` prints the log until the run ends and exits 0 when it completed, 1 when it failed or was
 cancelled, 3 when it failed for a platform reason. Ctrl-C stops following, not the run (exit 3;
 `--cancel-on-interrupt` cancels the run instead). `--yes` confirms a run that needs a confirmation. In
 the editor's terminal, inside `.scripts/<name>/`, `scantor scripts run --scan <scan-id>` runs the folder
@@ -510,4 +514,56 @@ the resource `scantor://guide/scripts`:
 
 **Notifications.** To get a push notification when a run completes or fails, select "Script run
 completed" and "Script run failed" (`scriptRunCompleted`, `scriptRunFailed`) in the Notifications
-section of your account page ([push notifications](errors-and-retries.md#push-notifications)).
+section of your account page ([push notifications](errors-and-retries.md#push-notifications)). You are
+notified of the runs of your scripts and of your groups' scripts, whoever started them.
+
+## Scripts in groups
+
+An admin can make you a member of a group. The members of a group share its scripts, tasks and scans: every
+member sees, edits, runs, moves and deletes the group's scripts and sees all their runs, with their logs,
+results and outputs. A group script is addressed as `<group>/<name>`, for example `team-a/files-report`; a
+name without a group always means your own script.
+
+- **Create** a group script with the group selector of "New script", with the CLI, or with
+  `create_script {"name": "files-report", "group": "team-a", "description": "…"}` in MCP:
+
+  ```bash
+  scantor scripts create files-report --group team-a
+  scantor scripts push --group team-a              # upload a script folder into the group
+  ```
+
+- **Edit** it in the browser editor under `~/groups/team-a/.scripts/files-report`, next to your own
+  workspace. There, `scantor scripts run --scan <scan-id>` runs that folder as the group's script. When you
+  join a group while your editor runs, restart the editor to see the group's folders.
+- **Run** it on the group's scans: a group script reads only scans of the group (created by any member), and
+  your own script reads only your own scans. To evaluate a scan of another space, move the scan or the
+  script. In MCP, pass the qualified name:
+  `start_script_run {"script": "team-a/files-report", "scans": ["<scan-id>"], "settings": {"limit": 100}}`.
+
+  ```bash
+  scantor scripts run team-a/files-report --scan <scan-id> --limit 100 --follow
+  ```
+
+- **Restart** a run that another member started with "Run again" or "Resume" and give its secrets again:
+  they are reused only for the member who started the run. Resume continues from that run's checkpoint and
+  outputs as usual. In MCP, pass `"secrets"` to `restart_script_run`.
+
+  ```bash
+  scantor scripts runs restart <run-id> --resume --secret API_KEY=@key.txt
+  ```
+
+- **Move** a script into a group, or back into your own space, with "Move script" on its page or the CLI.
+  Its runs move with it, so their results and outputs become visible to the members of the new space and
+  hidden from the old one. A script with an active run cannot be moved: wait for the run or cancel it. While
+  a move runs, the script answers "is being moved" (409) to runs, edits and pushes, and `scantor scripts push`
+  of a new script with the same name into the space it leaves fails until the move finished, also with
+  `--force`: it never replaces the folder that is moving out.
+
+  ```bash
+  scantor scripts move files-report --group team-a
+  scantor scripts move team-a/files-report --personal
+  ```
+
+A group script's outputs count toward the group's storage quota, and the instance limits how many runs of
+one space run at once. Group scripts stay when the member who created them leaves the group or is deleted,
+and a group run keeps running when the member who started it is locked out.

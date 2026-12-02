@@ -439,7 +439,7 @@ runs and `scantor dev run` skip the check, so run `scantor validate .` before pu
 | `scantor validate .` | static checks, image build, describe and basedpyright exactly as on publish |
 | `scantor dev run . --limit 5` | build and run locally (schedule, then up to 5 analyses); `--task-config`, `--scan-config` and `--analysis-config` take JSON; files land in `.scantor/out/`; `--remote` runs on the platform |
 | `scantor dev debug .` | start one analysis under debugpy on `localhost:5678`, waiting for the debugger before your module is imported |
-| `scantor push .` | upload and publish a revision |
+| `scantor push .` | upload and publish a revision; `--group <group>` pushes into the task of that name in one of your groups (`<group>/<name>`) |
 
 For example, `scantor dev run tasks/echo --task-config '{"text": "hi"}'` runs the one analysis of
 `echo`, whose result is `{"echo": "hi"}`. In the browser editor `scantor dev run` runs on the platform.
@@ -453,9 +453,9 @@ your requirements and the interpreter (`/usr/local/bin/python`) resolve exactly 
 
 ## Docker inside a task
 
-Tasks with `defaults.privileged: true` run on Docker-in-Docker nodes and need the owner's
-`canRunPrivileged` permission. The base image contains no Docker engine; install it in the Dockerfile
-and keep the root user:
+Tasks with `defaults.privileged: true` run on Docker-in-Docker nodes and need the `canRunPrivileged`
+permission of their space: yours for a personal task, the group's for a task of a group. The base image
+contains no Docker engine; install it in the Dockerfile and keep the root user:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends docker.io && rm -rf /var/lib/apt/lists/*

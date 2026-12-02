@@ -1,11 +1,11 @@
 # Data model
 
-This document defines every piece of persistent state in scantor: each MongoDB collection (fields,
-types, meaning, example document, exact indexes and ownership rules), the state machines stored in those
-documents and who may move them, the invariants and limits that implementations must uphold, the S3
-bucket layout, and a summary of the RabbitMQ objects. The REST representation of these documents is
-defined in [api](api.md); the message formats on the broker are defined in [queue](queue.md); the
-system context is in [architecture](architecture.md).
+This document defines every piece of persistent state in scantor: the spaces documents live in, each MongoDB
+collection (fields, types, meaning, example document, exact indexes and ownership rules), the state machines stored
+in those documents and who may move them, the invariants and limits that implementations must uphold, the S3 bucket
+layout, and a summary of the RabbitMQ objects. The REST representation of these documents is defined in
+[api](api.md); the message formats on the broker are defined in [queue](queue.md); the system context is in
+[architecture](architecture.md).
 
 ## 1. Conventions
 
@@ -17,39 +17,152 @@ system context is in [architecture](architecture.md).
 | Field and enum casing | camelCase for field names and for enum string values (`taskError`, `workersPending`). Event types are dotted camelCase (`scan.stateChanged`). |
 | Timestamps | BSON `Date` in MongoDB, ISO 8601 UTC strings with milliseconds in the REST API. Every scantor document has `createdAt` and `updatedAt` unless stated otherwise. |
 | Units | Durations are integer milliseconds with suffix `Ms`; memory is integer MiB with suffix `MiB`; byte counts are integers with suffix `Bytes` or the field name `bytes`/`size`. |
-| Ownership | Every user-owned document has `userId` (string, the better-auth `user._id`). It is set from the principal at creation, or copied from the parent document for derived documents, and never changes. A request never supplies `userId`. |
-| Representation | The API maps `_id` → `id`, omits fields marked *internal* below, and masks secrets. |
+| Spaces and creators | Every task, script, scan, upload and credential lives in one space (§2.1): `spaceId` (*internal*; the user id of a personal space, the group id of a group space) and `groupId` (`spaceId` for a group space, else null). Documents derived from them copy their parent's space and follow it when it moves (§2.2). `userId` (string, the better-auth `user._id`) is the **creator**: the user whose request created the document, set from the principal, or copied from the parent for documents the system derives (analyses, workers, events); it never changes. Access, caps, quotas, job concurrency, notifications and purges key on the space, never on `userId`. A request never supplies `spaceId`, `groupId` or `userId`; it names a target group, which the server resolves. |
+| Representation | The API maps `_id` → `id`, omits fields marked *internal* below (among them `spaceId`), adds `group` (`{id, name}` or null) and `ownerId` (the user of a personal space, else null) next to `groupId` on the representations of documents of a space (§2.2; workers and events carry none, [api](api.md) §2), and masks secrets. |
 | Encrypted values | Format `enc:v1:<base64url(iv, 12 bytes)>:<base64url(ciphertext ‖ tag)>`, AES-256-GCM with an HKDF key ([architecture](architecture.md) §9), AAD = `<collection>:<_id>:<field or JSON pointer>`. Used for git credentials, ntfy access tokens, `writeOnly` config values and script-run secrets. |
-| Index management | The orchestrator creates every index at boot with `createIndexes` (idempotent). TTL durations that come from env are applied with `collMod` when they differ. Boot step 3 creates the indexes better-auth declares (field `unique`/`index` attributes and table indexes of `$context.tables`; unique only for required fields) under better-auth's own index names, because the MongoDB adapter creates only the table-level ones, lazily and by name (§3, [auth](auth.md) §2.1). |
-| Schema version | `meta` document `schema` holds the data-model version (1). Migrations run at boot under the `migrations` lock. |
+| Index management | The orchestrator creates every index at boot with `createIndexes` (idempotent) and never drops one: a migration that supersedes an index drops it by key pattern (§2.3). TTL durations that come from env are applied with `collMod` when they differ. Boot step 3 creates the indexes better-auth declares (field `unique`/`index` attributes and table indexes of `$context.tables`; unique only for required fields) under better-auth's own index names, because the MongoDB adapter creates only the table-level ones, lazily and by name (§3, [auth](auth.md) §2.1). |
+| Schema version | `meta` document `schema` holds the data-model version (2, §2.3). Migrations run at boot under the `migrations` lock, before the indexes are ensured. |
 | Writes to better-auth data | Only through better-auth (`auth.api.*`, `ctx.internalAdapter`, `ctx.adapter`). Scantor reads `user` and `apikey` directly only for listings. |
 
 ## 2. Collection overview
 
-| Collection | Owner field | Purpose | Retention |
+| Collection | Space (§2.2) | Purpose | Retention |
 |---|---|---|---|
-| better-auth (`user`, `session`, `account`, `verification`, `passkey`, `jwks`, `apikey`, `oauth*`) | various | identities, sessions, API keys, OAuth/MCP | better-auth |
-| `tasks` | `userId` | task identity, workspace cache, revision pointers | until task delete |
-| `revisions` | `userId` | immutable numbered builds of a task | until task delete |
-| `testRuns` | `userId` | test-run state and summary | TTL `expiresAt` |
-| `testRunAnalyses` | `userId` | per-analysis output of test runs | TTL `expiresAt` |
-| `scans` | `userId` | scan intent, effective configs, settings, scheduling, stats, conditions | tombstone TTL `purgeAfter` |
-| `analyses` | `userId` (not indexed) | one doc per analysis | deleted with the scan |
-| `workers` | `userId` | desired and actual worker containers | TTL `expiresAt` after stop |
+| better-auth (`user`, `session`, `account`, `verification`, `passkey`, `jwks`, `apikey`, `oauth*`) | – (per user) | identities, sessions, API keys, OAuth/MCP | better-auth |
+| `tasks` | own, chosen at create | task identity, workspace cache, revision pointers | until task delete |
+| `revisions` | the task's | immutable numbered builds of a task | until task delete |
+| `testRuns` | the task's | test-run state and summary | TTL `expiresAt` |
+| `testRunAnalyses` | – (via `testRunId`) | per-analysis output of test runs | TTL `expiresAt` |
+| `scans` | own, chosen at start | scan intent, effective configs, settings, scheduling, stats, conditions | tombstone TTL `purgeAfter` |
+| `analyses` | – (via `scanId`) | one doc per analysis | deleted with the scan |
+| `workers` | the scan's | desired and actual worker containers | TTL `expiresAt` after stop |
 | `nodes` | – (admin) | node identity, token hash, capacity, liveness | until node delete |
-| `credentials` | `userId` | encrypted git credentials | until deleted |
-| `uploads` | `userId` | uploaded list files for templates | until deleted |
-| `events` | `userId` (nullable) | timeline of scans, workers, nodes, revisions | TTL `at` |
-| `jobs` | `userId` (nullable) | resumable background work | TTL `expiresAt` after finish |
+| `credentials` | own, chosen at create | encrypted git credentials | until deleted |
+| `uploads` | own, chosen at create | uploaded list files for templates | until deleted |
+| `events` | the subject's (nullable) | timeline of scans, workers, nodes, revisions, moves | TTL `at` |
+| `jobs` | the subject's (nullable) | resumable background work | TTL `expiresAt` after finish |
 | `locks` | – | lease locks for singleton loops | renewed leases |
-| `exports` | `userId` | background export results | TTL `expiresAt` |
-| `editors` | `_id` = userId | per-user editor container state | permanent (small) |
-| `notificationSettings` | `_id` = userId | per-user push notification channels (ntfy) | until the user is purged |
-| `scripts` | `userId` | script identity, workspace cache, describe, latest run | until script delete |
-| `scriptRuns` | `userId` | one doc per script run: input, sealed secrets, source, image, container, outcome, outputs, log state | `scripts-gc` sweep after `expiresAt` |
+| `exports` | the scan's | background export results | TTL `expiresAt` |
+| `editors` | – (`_id` = userId) | per-user editor container state | permanent (small) |
+| `notificationSettings` | – (`_id` = userId) | per-user push notification channels (ntfy) | until the user is purged |
+| `scripts` | own, chosen at create | script identity, workspace cache, describe, latest run | until script delete |
+| `scriptRuns` | the script's | one doc per script run: input, sealed secrets, source, image, container, outcome, outputs, log state | `scripts-gc` sweep after `expiresAt` |
 | `scriptRunLogs` | – (via `scriptRunId`) | log chunks of script runs | deleted with the run |
-| `bundles` | `userId` | one bundle per revision: state, image name, platform, archive key, size and hash | TTL `expiresAt` |
+| `bundles` | the task's | one bundle per revision: state, image name, platform, archive key, size and hash | TTL `expiresAt` |
+| `groups` | – (admin; it defines a group space) | admin-managed sets of users that share a group space | until group delete |
 | `meta` | – | schema version | permanent |
+
+### 2.1 Spaces and groups
+
+Every task, script, scan, upload and credential lives in exactly one **space**: the **personal space** of one user
+or the **group space** of a **group** (§4.22), an admin-managed set of users (its **members**, without roles). The
+space decides who may access a document (the user of a personal space or the current members of a group, plus
+admins), which limits apply to it (§2.2) and in which workspace its folder lies: a personal workspace is the subpath
+`<userId>` of the volume `scantor-workspaces`, the **group workspace** of a group space is `groups/<groupId>`
+([editor](editor.md) §3). A group's task or script is addressed by its **qualified name** `<group>/<name>`
+(`team-a/echo`, `team-a/echo@3`); a bare name always means the caller's personal space. "Owner" in the ownership
+rules (§5) and in the ownership helpers ([auth](auth.md) §9) means the space. Account-level documents have no space
+and stay per user: API keys, the editor (`editors`), notification settings.
+
+### 2.2 Space fields
+
+Every document of the collections below has both fields, always written explicitly (never missing after the
+migration of §2.3):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `spaceId` | uuid (nullable only on `jobs` and `events`) | *internal*; the user id of a personal space or the group id of a group space; null only for events and jobs without a space (node and security events, system jobs migrated without a user) |
+| `groupId` | uuid \| null | `spaceId` when the space is a group, else null. Invariant: `groupId ∈ {null, spaceId}` |
+
+| Collection | Space | Changed by |
+|---|---|---|
+| `tasks`, `scripts`, `uploads`, `credentials` | chosen at create: the caller's personal space, or the request's `group` (a group the caller is a member of; admins any group) | `moveTask`, `moveScript`, `moveUpload`, `moveCredential` |
+| `scans` | chosen at start: omitted `group` = the group of the revision's task (the caller's personal space for a personal task), null = the caller's personal space, a group = that group; a restart clone stays in the original's space | `moveScan` |
+| `revisions`, `testRuns`, `bundles` | copied from the task at create, then following the task right after the insert (`followTaskSpace`) | cascade of a task move |
+| `scriptRuns` | copied from the script at start | cascade of a script move |
+| `workers`, `exports` | copied from the scan at insert, then following the scan right after the insert (`followScanSpace`); placement also realigns every worker whose space differs from its scan's in each pass, and the export job aligns the export with the scan's space before marking it ready | cascade of a scan move |
+| `jobs` | copied from the subject (`userPurge`: the purged user's personal space; `notification`: the recipient's personal space; `groupDelete`: the group); the jobs of revisions, test runs, bundles, scans and exports follow their subject like it | cascade of a move of the subject or its parent |
+| `events` | copied from the subject (null for node and security events) | cascade of a scan move (events with that `scanId`) |
+
+`analyses`, `testRunAnalyses` and `scriptRunLogs` have no space fields: they are reached only through their scan,
+test run or script run. The cascades are not transactional; each touches only documents that are still elsewhere, so
+repeating it finishes one an earlier call left behind, and the move marker of tasks and scripts (§6.14) lets the GC
+finish an interrupted one.
+
+A derived document is inserted from a parent read a moment earlier, so a move that cascades between that read and the
+insert would leave it in the old space. Every such insert therefore follows its parent afterwards: it writes the
+parent's current space onto the new document (and its job) and reads the parent again until the space it wrote is
+still the parent's (`followTaskSpace` in `services/tasks/follow.ts` for revisions, test runs and bundles,
+`followScanSpace` in `services/scans/follow.ts` for workers, exports and the jobs of a scan and its exports). Moves
+and their rollbacks update the parent first and cascade after, so the parent document is authoritative: a move whose
+cascade a concurrent move overtakes cascades again to the parent's current space, and a rolled-back move cascades the
+derived documents back.
+
+`userId` names the **creator**, not the space: the acting user of the request that created the document (the creator
+of a task, script, upload or credential, the starter of a scan or test run, the restarter of a restart clone, the
+publisher of a revision, the starter of a script run, the requester of an export, bundle or job). Documents the system
+derives from a parent copy the parent's `userId` (analyses and workers from the scan, test-run analyses from the test
+run, events from their subject). It never changes, also not when the document moves, and it may name a user who was
+deleted meanwhile (group resources outlive their creator). Analyses keep `userId = scan.userId`, so the analysis query
+scope `{scanId, userId: scan.userId}` ([api](api.md) §5.2) holds across moves.
+
+What keys on the space:
+
+| Concern | Per space |
+|---|---|
+| access | members of the space and admins ([auth](auth.md) §9); a user's list covers every space the user can access, an admin's every space, unless the request selects one (`group`, `userId` = that user's personal space, or `mine` = the caller's personal space and groups) |
+| uniqueness | task, script and credential names, upload content hashes (unique indexes `{spaceId, …}`) |
+| privileged revisions | the space's flag: `user.canRunPrivileged` (never while the user is banned) or `group.canRunPrivileged` ([auth](auth.md) §6.2) |
+| worker cap | active workers of the space (counted by the space of each worker's scan, which `workers.spaceId` follows) against `user.maxWorkers` or `group.maxWorkers`; pending reasons `userMaxWorkers` / `groupMaxWorkers` ([nodes](nodes.md) §12.8). A purged user's space and a missing or deleting group are not placeable |
+| storage quota | `SCANTOR_USER_STORAGE_QUOTA_BYTES` per space: files of the space's scans, stored test-run files and script-run outputs |
+| workspace size | `SCANTOR_WORKSPACE_MAX_BYTES` per workspace (personal or group) |
+| job concurrency | `perUserConcurrency` of a job kind counts per `jobs.spaceId` (exports, script runs, bundles), whoever started the jobs |
+| notifications | the subject's space: its user, or every current member of the group, each under their own settings |
+| lockout and purge | a ban or a deletion stops only the scans and script runs of the user's personal space, and a deletion deletes only that space (§5) |
+
+Two concerns stay per acting user: helper slots (`SCANTOR_HELPER_CONCURRENCY_PER_USER`) and query slots
+(`SCANTOR_USER_MAX_CONCURRENT_QUERIES` for queries, aggregations and inline exports).
+
+### 2.3 Schema version 2: the `spaces` migration
+
+Migration `{version: 2, name: "spaces"}` (`orchestrator/server/utils/mongo.ts`) introduced the space fields. It is
+idempotent and runs once under the `migrations` lock:
+
+1. Backfill: in `tasks`, `revisions`, `testRuns`, `bundles`, `scans`, `workers`, `exports`, `uploads`,
+   `credentials`, `scripts`, `scriptRuns`, `jobs` and `events`, every document without `spaceId` gets the personal
+   space of its creator: `updateMany({spaceId: {$exists: false}}, [{$set: {spaceId: {$ifNull: ["$userId", null]},
+   groupId: null}}])`. Jobs and events without a user (null or absent `userId`) get `spaceId: null`.
+2. Index drops: `ensureIndexes` never drops an index, so the migration drops the superseded `userId` indexes itself,
+   found by key pattern (their names may differ): `tasks {userId, name}` (unique) and `{userId, createdAt, _id}`,
+   `scripts {userId, name}` (unique) and `{userId, createdAt, _id}`, `credentials {userId, name}` (unique),
+   `uploads {userId, sha256}` (unique) and `{userId, createdAt}`, `revisions`, `testRuns`, `jobs`, `exports`,
+   `bundles` and `scriptRuns` `{userId, createdAt}`, `scans {userId, createdAt, _id}`, `workers {userId, state}`,
+   `events {userId, at}`. A unique `{userId, name}` would otherwise refuse a personal and a group task of the same
+   name by the same creator.
+3. `ensureIndexes` then creates the space indexes of §4: unique `{spaceId, name}` on `tasks`, `scripts` and
+   `credentials`, unique `{spaceId, sha256}` on `uploads`, `{spaceId, createdAt: -1, …}` list indexes, `workers
+   {spaceId, state}` (placement caps), `events {spaceId, at}`, `jobs {"subject.id"}` (move cascades), `testRuns
+   {uploadIds}` and `tasks {"source.git.credentialId"}` (the checks of `moveUpload` and `moveCredential`), the
+   partial move-marker indexes `{"moving.from.spaceId"}` and `{"moving.at"}` on `tasks` and `scripts` (only
+   documents being moved are indexed: the deletion count of a group, a name still held by a folder moving out, the
+   GC's stale moves), and the `groups` indexes (§4.22).
+
+S3 keys are not rewritten: uploads and exports created before the migration keep their stored `key`
+(`uploads/<userId>/<sha256>`, `exports/<userId>/<exportId>.<format>`), new ones are keyed per document (§9).
+
+There is no downgrade: an older build would recreate the unique `{userId, name}` indexes, which a creator's personal
+and group task of the same name violate. Every component of a deployment is upgraded together, because a document an
+older component writes after the migration has no space fields and nothing backfills it later.
+
+### 2.4 Memberships and freshness
+
+The membership of a user is `groups.memberIds` (§4.22), read fresh for every user request: the auth middleware loads
+the ids of the live groups (`deletingAt: null`) the user is a member of (index `{memberIds: 1}`) and puts them on the
+principal (`groupIds`, [auth](auth.md) §5.5). They never come from the 30 s user cache or from the snapshot of an MCP
+capability; a failing lookup answers 503 `unavailable`, never 401. A removed member therefore loses access with the
+next request. Bounded windows remain: a long-poll (`wait`) or stream already in flight may still serve an ex-member
+until it ends, and an editor that mounts the group stops synchronously through the membership hook, with the reaper as
+backstop ([editor](editor.md) §6.5). Notification deliveries re-check the recipient's access when they run.
 
 ## 3. better-auth collections
 
@@ -74,8 +187,8 @@ Scantor additional user fields (declared with `input: false`, so only server cod
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `canRunPrivileged` | boolean | `false` | admin-set; required to publish or start privileged (DinD) tasks |
-| `maxWorkers` | integer ≥ 0 | `SCANTOR_USER_MAX_WORKERS` at user creation | admin-set cap on the user's active workers across all scans; `0` = unlimited |
+| `canRunPrivileged` | boolean | `false` | admin-set; the privileged flag of the user's personal space: required to publish or start privileged (DinD) tasks there (never honoured while the user is banned); group spaces use `groups.canRunPrivileged` |
+| `maxWorkers` | integer ≥ 0 | `SCANTOR_USER_MAX_WORKERS` at user creation | admin-set cap on the active workers of the user's personal space across all its scans; `0` = unlimited; group spaces use `groups.maxWorkers` |
 
 ```json
 {
@@ -95,19 +208,21 @@ Scantor additional user fields (declared with `input: false`, so only server cod
 ## 4. Scantor collections
 
 Field tables use: **Req** ✓ = always present; – = optional or nullable. *internal* = never returned by the
-API.
+API. The examples are documents of a personal space (`spaceId` = `userId`, `groupId` null) unless they show a group
+space.
 
 ### 4.1 `tasks`
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
 | `_id` | uuid | ✓ | task id |
-| `userId` | uuid | ✓ | owner |
-| `name` | slug | ✓ | `^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`, must not match the uuid pattern or a reserved name (`upload`, `import-git`, `new`, `latest`), unique per owner, immutable. Workspace folder name. At publish, manifest `name` must equal it. |
+| `userId` | uuid | ✓ | creator (§2.2) |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the task's space (§2.2): chosen at create, changed only by `moveTask`; `spaceId` *internal* |
+| `name` | slug | ✓ | `^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`, must not match the uuid pattern or a reserved name (`upload`, `import-git`, `new`, `latest`), unique per space (also against tasks being deleted or moved in), immutable. Workspace folder name (`<name>/` in the space's workspace); a group task's qualified name is `<group>/<name>`. At publish, manifest `name` must equal it. |
 | `language` | `python`\|`typescript`\|`javascript`\|`go` | ✓ | from the creating request or manifest; updated from the manifest of every successful publish |
 | `description` | string ≤ 500 | – | from the manifest |
 | `source` | object | ✓ | `{kind: "scaffold"\|"upload"\|"git", template?: string, git?: GitSource}` — how the workspace was created |
-| `source.git` | GitSource | – | `{url, ref, path, credentialId?, commit, packSha256, pulledAt}`; `packSha256` = workspace pack hash right after the last import/pull (local-change detection for pull) |
+| `source.git` | GitSource | – | `{url, ref, path, credentialId?, commit, packSha256, pulledAt}`; `packSha256` = workspace pack hash right after the last import/pull (local-change detection for pull); `credentialId` names a credential of the task's space at import and is kept by a move, but a pull uses it only while it is in the task's current space |
 | `workspace` | object | ✓ | cache, updated whenever a helper computes a summary: `{packSha256: string\|null, fileCount, bytes, checkedAt, lastSyncSha256: string\|null}` |
 | `workspace.lastSyncSha256` | string \| null | ✓ | workspace pack hash right after the last upload, git import or git pull (set by those operations only; editor and file-route writes never set it); lets repeated uploads of the same folder pass the conflict check ([tasks](tasks.md) §13) |
 | `revisionSeq` | int ≥ 0 | ✓ | last allocated revision number; incremented atomically by publish |
@@ -115,6 +230,7 @@ API.
 | `latestReadyRevision` | RevisionPointer \| null | ✓ | highest-numbered `ready` revision; target of `@latest` |
 | `privileged` | boolean | ✓ | `settingsDefaults.privileged` of `latestReadyRevision` |
 | `deletingAt` | Date \| null | – | set by `deleteTask` before it checks for scans (rolled back on 409 `taskInUse`) and before its `taskDelete` job is created; the task then behaves as not found, and so do its revisions, also when a create body addresses one by id |
+| `moving` | MoveMarker \| null | – | *internal*; `{from: {spaceId, groupId}, to: {spaceId, groupId}, at}` while `moveTask` runs (§6.14): set together with the new `spaceId`/`groupId` before the folder moves, null again once the folder and the derived documents followed. While it is set, deletion, an upload into the task, file writes, publishes and another move are refused (409 `invalidState`), and a new task of the same name in the source space never takes over the folder ([tasks](tasks.md) §13.1 "Moving a task") |
 | `createdAt`, `updatedAt` | Date | ✓ | |
 
 Derived (API only): `workspace.dirty = workspace.packSha256 != latestRevision.packSha256` (the last
@@ -125,6 +241,8 @@ SHA-256 of the uncompressed deterministic tar ([tasks](tasks.md) §9.2).
 {
   "_id": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "name": "echo",
   "language": "python",
   "description": "Echo a greeting",
@@ -134,6 +252,8 @@ SHA-256 of the uncompressed deterministic tar ([tasks](tasks.md) §9.2).
   "latestRevision": { "id": "c1d2…", "number": 3, "state": "ready", "packSha256": "a3f1…9c", "createdAt": { "$date": "2026-10-21T09:01:00.000Z" } },
   "latestReadyRevision": { "id": "c1d2…", "number": 3, "state": "ready", "packSha256": "a3f1…9c", "createdAt": { "$date": "2026-10-21T09:01:00.000Z" } },
   "privileged": false,
+  "deletingAt": null,
+  "moving": null,
   "createdAt": { "$date": "2026-10-21T08:30:00.000Z" },
   "updatedAt": { "$date": "2026-10-21T09:02:10.000Z" }
 }
@@ -143,16 +263,20 @@ Indexes:
 
 | Keys | Options | Serves |
 |---|---|---|
-| `{userId: 1, name: 1}` | unique | name lookup, uniqueness |
-| `{userId: 1, createdAt: -1, _id: -1}` | | list |
+| `{spaceId: 1, name: 1}` | unique | name lookup (bare and qualified names), uniqueness per space |
+| `{spaceId: 1, createdAt: -1, _id: -1}` | | list |
+| `{"moving.from.spaceId": 1}` | `partialFilterExpression: {"moving.from.spaceId": {$exists: true}}` | tasks moving out of a space: the usage count of `deleteGroup`, a name still held by a folder moving out |
+| `{"moving.at": 1}` | `partialFilterExpression: {"moving.at": {$exists: true}}` | stale moves (tasks GC) |
+| `{"source.git.credentialId": 1}` | `partialFilterExpression: {"source.git.credentialId": {$type: "string"}}` | `moveCredential`: tasks of other spaces that pull with the credential |
 
 ### 4.2 `revisions`
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
 | `_id` | uuid | ✓ | revision id; also the image tag |
-| `userId` | uuid | ✓ | copied from the task |
-| `taskId`, `taskName` | uuid, slug | ✓ | parent task (name denormalised for `name@N` display) |
+| `userId` | uuid | ✓ | creator: the publisher (the acting user of `publishRevision` or `uploadTask`) |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the task's space, copied at create and cascaded by a task move; `spaceId` *internal* |
+| `taskId`, `taskName` | uuid, slug | ✓ | parent task (name denormalised for `name@N` display; a group task's ref is qualified at read time, `team-a/echo@3`) |
 | `number` | int ≥ 1 | ✓ | per-task sequence, never reused (failed builds consume numbers) |
 | `state` | `queued`\|`building`\|`ready`\|`failed` | ✓ | §6.4 |
 | `message` | string ≤ 500 | – | user note |
@@ -187,6 +311,8 @@ Description (also used by `testRuns.description`):
 {
   "_id": "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "taskId": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
   "taskName": "echo",
   "number": 3,
@@ -227,18 +353,20 @@ Indexes:
 | `{taskId: 1, number: 1}` | unique | `name@N`, uniqueness |
 | `{taskId: 1, state: 1, number: -1}` | | `@latest`, list by state |
 | `{taskId: 1, "source.packSha256": 1}` | | publish de-duplication |
-| `{userId: 1, createdAt: -1}` | | per-user listing, purge |
+| `{spaceId: 1, createdAt: -1}` | | per-space listing |
 
 ### 4.3 `testRuns`
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
 | `_id` | uuid | ✓ | test run id |
-| `userId` | uuid | ✓ | copied from the task |
+| `userId` | uuid | ✓ | creator: the user who started the test run |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the task's space, copied at create and cascaded by a task move; `spaceId` *internal* |
 | `taskId`, `taskName` | uuid, slug | ✓ | |
 | `state` | `queued`\|`building`\|`running`\|`completed`\|`failed`\|`cancelled` | ✓ | §6.5. `completed` = ran to the end (analyses may have failed); `failed` = platform, build, describe, config or schedule failure |
 | `input` | object | ✓ | `{taskConfig?, scanConfig?, analysisConfig?, limit, maxAttempts, timeoutMs}`: the configs as requested (secrets masked, no defaults filled, see `secrets`), `timeoutMs` as used (the request value, else the described manifest default) |
 | `secrets` | object | – | *internal*; encrypted `writeOnly` input values, as on scans. Until the draft image is described the secret paths are unknown, so the requested configs are held encrypted as a whole under `secrets.request`. Validation adds the per-pointer encrypted values next to it (`secrets.taskConfig`, `scanConfig`, `analysisConfig`); `secrets.request` stays until the test run is terminal, so a job attempt that restarts (lost lease, orchestrator stop) validates the requested configs again, and it is removed when the run ends, is cancelled or its job fails |
+| `uploadIds` | uuid[] | – | *internal*; the uploads the effective configs reference, recorded by the `testRun` job after it found them all in the task's space (an upload of another space counts as not found); `moveUpload` refuses an upload that an unfinished test run outside the target space references |
 | `packSha256` | string | – | workspace pack hash used |
 | `draftImage` | `{ref, digest, cached}` | – | `tasks/<taskId>:draft-<packSha256>`; `cached` = reused |
 | `description` | Description | – | describe output of the draft image |
@@ -253,6 +381,8 @@ Indexes:
 {
   "_id": "3a4b5c6d-7e8f-4a0b-9c1d-2e3f4a5b6c7d",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "taskId": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
   "taskName": "echo",
   "state": "completed",
@@ -273,12 +403,14 @@ Indexes:
 }
 ```
 
-Indexes: `{taskId: 1, createdAt: -1}`, `{userId: 1, createdAt: -1}`, `{expiresAt: 1}` with
+Indexes: `{taskId: 1, createdAt: -1}`, `{spaceId: 1, createdAt: -1, _id: -1}` (list),
+`{uploadIds: 1}` with `partialFilterExpression: {uploadIds: {$type: "array"}}` (`moveUpload`), `{expiresAt: 1}` with
 `expireAfterSeconds: 0`.
 
 ### 4.4 `testRunAnalyses`
 
-Same field shapes as `analyses` (§4.6) with `_id = "<testRunId>-<seq>"`, `testRunId` instead of `scanId`,
+Same field shapes as `analyses` (§4.6) with `_id = "<testRunId>-<seq>"`, `testRunId` instead of `scanId`, `userId`
+copied from the test run (no space fields: they are reached through the test run),
 `status ∈ {succeeded, failed}`, no `round`, `workerId`, `nodeId` or `executionId`, and `expiresAt` copied
 from the test run. File keys are `test-runs/<testRunId>/files/<seq>/<fileId>/<safeName>`. The container's output is
 untrusted, so the job keeps a file of a `result` event only when its `fileId` is a uuid v4 (unique within the
@@ -312,9 +444,10 @@ Indexes: `{testRunId: 1, seq: 1}` unique, `{expiresAt: 1}` with `expireAfterSeco
 | Field | Type | Req | Meaning |
 |---|---|---|---|
 | `_id` | uuid | ✓ | scan id; also names the queue `scantor.scan.<id>` and RabbitMQ user `scan-<id>` |
-| `userId` | uuid | ✓ | owner (caller of `startScan`; copied from the original on restart) |
+| `userId` | uuid | ✓ | creator: the caller of `startScan`, or of `restartScan` for a clone |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the scan's space (§2.2): the start's target (`group` omitted: the group of the revision's task, or the caller's personal space for a personal task; null: the caller's personal space; a group: that group); a clone stays in the original's space; changed only by `moveScan`; `spaceId` *internal* |
 | `name` | string ≤ 100 | – | free-text label |
-| `task` | `{id, name}` | ✓ | denormalised; survives task deletion |
+| `task` | `{id, name}` | ✓ | denormalised; survives task deletion. The task may live in another space than the scan (a scan started into a group from a personal revision, a moved scan or task) |
 | `revision` | object | ✓ | `{id, number, language, repository: "tasks/<taskId>", digest, platform: {os, arch}, privileged, schedule: {kind, template?}}` |
 | `state` | ScanState | ✓ | §6.1 |
 | `stateReason` | `{code, message, at}` \| null | ✓ | why the last transition happened: `user`, `failureRate`, `schedulingFailed`, `completed`, `stalled`, `revisionUnavailable` |
@@ -322,7 +455,7 @@ Indexes: `{testRunId: 1, seq: 1}` unique, `{expiresAt: 1}` with `expireAfterSeco
 | `scanConfig` | object | ✓ | effective scan config as requested (before template resolution); secrets `"***"` |
 | `secrets` | object | ✓ | *internal*; `{taskConfig: {"<pointer>": "enc:v1:…"}, scanConfig: {…}}` |
 | `secretPaths` | object | ✓ | copied from `revision.description.secretPaths`; drives masking of configs, analysis configs and results |
-| `uploadIds` | uuid[] | ✓ | uploads referenced by configs |
+| `uploadIds` | uuid[] | ✓ | uploads referenced by configs; at start all in the scan's space. The runtime bootstrap loads them by these ids, so they keep working after a move of the scan or the upload |
 | `settings` | ScanSettings | ✓ | effective settings (below) |
 | `round` | int ≥ 1 | ✓ | current retry-failed round |
 | `scheduling` | Scheduling | ✓ | below |
@@ -392,7 +525,7 @@ one entry per type; removed when cleared.
 
 | Type | Severity | Set by | Cleared when | `details` |
 |---|---|---|---|---|
-| `workersPending` | warning | reconciler | all desired workers placed | `{count, reasons: {<reason>: n}}`; reasons `noNodes`, `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers`, `dindUnavailable`, `diskLow`, `pullLimit` |
+| `workersPending` | warning | reconciler | all desired workers placed | `{count, reasons: {<reason>: n}}`; reasons `noNodes`, `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` (personal space), `groupMaxWorkers` (group space), `dindUnavailable`, `diskLow`, `pullLimit` |
 | `crashLoop` | error | reconciler (node status), only when a worker reports `backoff` with a new `lastExit.at` and `exitCode ≠ 0` or `oomKilled`; exit code 0 (the runtime stopping after drain, stop or 401) never raises it | no worker of the scan in `backoff` for 5 min | `{workerId, nodeId, exitCode, oomKilled, restarts, logTail}` |
 | `imagePullFailed` | error | reconciler (node status) | a pull of the image succeeds | `{nodeId, message}` |
 | `workerErrors` | warning | runtime error reports | no report for 10 min | `{workerId, error}` (latest) |
@@ -408,6 +541,8 @@ one entry per type; removed when cleared.
 {
   "_id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "name": "tranco top 100k",
   "task": { "id": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c", "name": "origins" },
   "revision": { "id": "c1d2e3f4-…", "number": 3, "language": "typescript", "repository": "tasks/7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c", "digest": "sha256:4e5f…", "platform": { "os": "linux", "arch": "amd64" }, "privileged": false, "schedule": { "kind": "template", "template": "tranco" } },
@@ -436,11 +571,11 @@ Indexes:
 
 | Keys | Options | Serves |
 |---|---|---|
-| `{userId: 1, createdAt: -1, _id: -1}` | | list |
+| `{spaceId: 1, createdAt: -1, _id: -1}` | | list, storage quota, user purge |
 | `{state: 1, updatedAt: 1}` | | reconciler (non-terminal scans), ingestor cache warm-up |
 | `{"task.id": 1, state: 1}` | | `taskInUse` checks |
 | `{"revision.id": 1}` | | revision usage |
-| `{uploadIds: 1}` | | `uploadInUse` checks |
+| `{uploadIds: 1}` | | `uploadInUse` checks, `moveUpload`, the upload step of the user purge |
 | `{purgeAfter: 1}` | `expireAfterSeconds: 0` | tombstone purge (only docs with the field) |
 
 ### 4.6 `analyses`
@@ -449,7 +584,7 @@ Indexes:
 |---|---|---|---|
 | `_id` | string | ✓ | `"<scanId>-<seq>"`, built by the ingestor from the AMQP `user_id` scan and the message `seq` |
 | `scanId` | uuid | ✓ | |
-| `userId` | uuid | ✓ | copied from the scan (defence in depth in query filters) |
+| `userId` | uuid | ✓ | copied from the scan, the scan's creator (defence in depth in query filters; a scan move changes neither). Analyses have no space fields: every access goes through the scan |
 | `seq` | int | ✓ | 0 ≤ seq < 2^53 |
 | `round` | int ≥ 1 | ✓ | round of the latest write |
 | `status` | `pending`\|`retrying`\|`succeeded`\|`failed`\|`lost`\|`cancelled` | ✓ | §6.3 |
@@ -520,7 +655,8 @@ Indexes:
 | Field | Type | Req | Meaning |
 |---|---|---|---|
 | `_id` | uuid | ✓ | worker id; container `scantor-w-<id>`; token subject |
-| `userId`, `scanId` | uuid | ✓ | |
+| `userId`, `scanId` | uuid | ✓ | `userId` copied from the scan (its creator) |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the scan's space, copied at creation and cascaded by a scan move; placement counts the active workers of a space against its worker cap (§2.2); `spaceId` *internal* |
 | `role` | `scheduler`\|`runner` | ✓ | |
 | `nodeId` | uuid \| null | ✓ | set once at assignment, never changes |
 | `epoch` | int | ✓ | scheduler: the scan epoch it was created with; runners 0 |
@@ -541,6 +677,8 @@ The busy list of each worker (`busy[]` from state polls) is kept **in memory onl
 {
   "_id": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "scanId": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
   "role": "runner",
   "nodeId": "2d9e4f1a-6b7c-4d8e-9f0a-1b2c3d4e5f6a",
@@ -560,8 +698,8 @@ The busy list of each worker (`busy[]` from state polls) is kept **in memory onl
 }
 ```
 
-Indexes: `{scanId: 1, role: 1, state: 1}`, `{nodeId: 1, state: 1}`, `{userId: 1, state: 1}`,
-`{expiresAt: 1}` with `expireAfterSeconds: 0`.
+Indexes: `{scanId: 1, role: 1, state: 1}`, `{nodeId: 1, state: 1}`, `{spaceId: 1, state: 1}` (worker cap per
+space), `{expiresAt: 1}` with `expireAfterSeconds: 0`.
 
 ### 4.8 `nodes`
 
@@ -627,9 +765,10 @@ assignments use `daemonOverrides` and `daemonConfig` only while their `instanceI
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
-| `_id`, `userId` | uuid | ✓ | |
+| `_id`, `userId` | uuid | ✓ | `userId` = creator |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the credential's space: chosen at create, changed only by `moveCredential` (metadata only; the token stays sealed as it is). Only tasks of the same space import or pull with it, so a member never pulls with another member's personal token; `spaceId` *internal* |
 | `kind` | `gitToken` | ✓ | HTTPS token for git import/pull |
-| `name` | string ≤ 64 | ✓ | unique per user |
+| `name` | string ≤ 64 | ✓ | unique per space |
 | `host` | string | ✓ | lowercase `host[:port]` the token is sent to (exact match) |
 | `username` | string ≤ 128 | ✓ | Basic username (default `x-access-token`) |
 | `secretEnc` | encrypted string | ✓ | *internal*; the token (HKDF label `credentials`) |
@@ -641,6 +780,8 @@ assignments use `daemonOverrides` and `daemonConfig` only while their `instanceI
 {
   "_id": "6f5e4d3c-2b1a-4f0e-9d8c-7b6a5f4e3d2c",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "6c1e9a4f-2d3b-4e5f-8a7b-9c0d1e2f3a4b",
+  "groupId": "6c1e9a4f-2d3b-4e5f-8a7b-9c0d1e2f3a4b",
   "kind": "gitToken",
   "name": "github",
   "host": "github.com",
@@ -653,20 +794,23 @@ assignments use `daemonOverrides` and `daemonConfig` only while their `instanceI
 }
 ```
 
-Indexes: `{userId: 1, name: 1}` unique.
+The example is a credential of the group space of §4.22, created by one of its members.
+
+Indexes: `{spaceId: 1, name: 1}` unique (also the order of `listCredentials`, which lists one space).
 
 ### 4.10 `uploads`
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
-| `_id`, `userId` | uuid | ✓ | |
+| `_id`, `userId` | uuid | ✓ | `userId` = creator |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the upload's space: chosen at create, changed only by `moveUpload` (metadata only); the user purge never rebinds an upload (§5, step 90); `spaceId` *internal* |
 | `kind` | `list` | ✓ | newline-separated items for the `list` template (future kinds possible) |
 | `name` | string ≤ 255 | ✓ | original file name (metadata only) |
 | `contentType` | string | ✓ | |
 | `bytes` | int | ✓ | ≤ `SCANTOR_MAX_UPLOAD_BYTES` |
-| `sha256` | hex | ✓ | content hash; unique per user (identical uploads return the existing doc) |
+| `sha256` | hex | ✓ | content hash; unique per space (an identical upload into the same space returns the existing doc) |
 | `lines` | int | ✓ | non-empty lines (list kind): each line is trimmed of ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`); empty results do not count (the rule of [templates](templates.md) §9.2) |
-| `key` | string | ✓ | *internal*; `uploads/<userId>/<sha256>` |
+| `key` | string | ✓ | *internal*; `uploads/<uploadId>`: one object per document, independent of space and creator. Uploads created before schema version 2 keep `uploads/<userId>/<sha256>` (§9) |
 | `lastUsedAt` | Date \| null | ✓ | |
 | `createdAt`, `updatedAt` | Date | ✓ | |
 
@@ -674,20 +818,22 @@ Indexes: `{userId: 1, name: 1}` unique.
 {
   "_id": "4e3d2c1b-0a9f-4e8d-8c7b-6a5f4e3d2c1b",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "kind": "list",
   "name": "targets.txt",
   "contentType": "text/plain",
   "bytes": 182044,
   "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
   "lines": 10000,
-  "key": "uploads/0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11/2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+  "key": "uploads/4e3d2c1b-0a9f-4e8d-8c7b-6a5f4e3d2c1b",
   "lastUsedAt": null,
   "createdAt": { "$date": "2026-10-21T08:10:00.000Z" },
   "updatedAt": { "$date": "2026-10-21T08:10:00.000Z" }
 }
 ```
 
-Indexes: `{userId: 1, sha256: 1}` unique; `{userId: 1, createdAt: -1}`.
+Indexes: `{spaceId: 1, sha256: 1}` unique (de-duplication per space); `{spaceId: 1, createdAt: -1, _id: -1}` (list).
 
 ### 4.11 `events`
 
@@ -697,7 +843,8 @@ Indexes: `{userId: 1, sha256: 1}` unique; `{userId: 1, createdAt: -1}`.
 | `at` | Date | ✓ | event time (TTL field) |
 | `type` | string | ✓ | catalog below |
 | `level` | `info`\|`warning`\|`error` | ✓ | |
-| `userId` | uuid \| null | ✓ | owner of the subject; null = admin-only (node and security events) |
+| `userId` | uuid \| null | ✓ | creator of the subject (a scan's starter, a revision's publisher, a script run's starter, …); null for node and security events |
+| `spaceId`, `groupId` | uuid \| null, uuid \| null | ✓ | the subject's space at write time; null = admin-only (node and security events). A scan move cascades it to the scan's events; a move event is written into the new space. `spaceId` *internal* |
 | `scanId`, `taskId`, `revisionId`, `workerId`, `nodeId`, `scriptId`, `scriptRunId` | uuid | – | subject references |
 | `message` | string ≤ 1 KiB | ✓ | human-readable |
 | `data` | object ≤ 8 KiB | – | type-specific |
@@ -720,6 +867,8 @@ Indexes: `{userId: 1, sha256: 1}` unique; `{userId: 1, createdAt: -1}`.
 | `worker.lost` | warning | `{reason}` |
 | `revision.ready` / `revision.failed` | info/error | `{number, errors?}` |
 | `scriptRun.completed` / `scriptRun.failed` | info/error | `{scriptName, durationMs, error?: {type, message}}` (a failed build reports `{type: "build", message}`); a cancelled run writes none |
+| `task.moved` / `script.moved` / `scan.moved` | info | `{from: {groupId}, to: {groupId}, by}` with the subject reference (`taskId`, `scriptId`, `scanId`); `by` is the moving user, null when the GC finished an interrupted task or script move |
+| `upload.moved` / `credential.moved` | info | `{uploadId \| credentialId, from: {groupId}, to: {groupId}, by}` |
 | `node.online` / `node.offline` / `node.revoked` / `node.tokenRotated` / `node.instanceConflict` | info/warning | `{instanceId?}` |
 | `node.daemonOverridesChanged` | info | `{by, keys, cleared}`: the admin's user id, the dotted keys the request changed, `cleared: true` for `deleteNodeDaemonOverrides` |
 | `node.daemonOverridesCleared` | info | `{instanceId, keys}`: the hello of the new daemon instance `instanceId` ended the overrides that the previous instance held for `keys` |
@@ -734,6 +883,8 @@ Indexes: `{userId: 1, sha256: 1}` unique; `{userId: 1, createdAt: -1}`.
   "type": "worker.crashed",
   "level": "error",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "scanId": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
   "workerId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
   "nodeId": "2d9e4f1a-6b7c-4d8e-9f0a-1b2c3d4e5f6a",
@@ -742,8 +893,10 @@ Indexes: `{userId: 1, sha256: 1}` unique; `{userId: 1, createdAt: -1}`.
 }
 ```
 
-Indexes: `{scanId: 1, at: -1}` (partial: `scanId` exists), `{userId: 1, at: -1}`, `{nodeId: 1, at: -1}`
-(partial: `nodeId` exists), `{at: 1}` with `expireAfterSeconds = SCANTOR_EVENTS_TTL_DAYS × 86400`.
+Indexes: `{scanId: 1, at: -1}` (partial: `scanId` exists), `{spaceId: 1, at: -1}` (user purge, group deletion),
+`{nodeId: 1, at: -1}` (partial: `nodeId` exists), `{at: 1}` with `expireAfterSeconds = SCANTOR_EVENTS_TTL_DAYS ×
+86400`. Users read events only through their scan (members of the scan's space); admins read all, including those
+without a space.
 
 ### 4.12 `jobs`
 
@@ -751,8 +904,9 @@ Indexes: `{scanId: 1, at: -1}` (partial: `scanId` exists), `{userId: 1, at: -1}`
 |---|---|---|---|
 | `_id` | uuid | ✓ | |
 | `kind` | JobKind | ✓ | below |
-| `userId` | uuid \| null | ✓ | owner of the subject |
-| `subject` | `{kind: "revision"\|"testRun"\|"scan"\|"export"\|"task"\|"user"\|"notification"\|"scriptRun"\|"script"\|"bundle", id}` | ✓ | `notification`: a fresh delivery id per job, so deliveries never meet in the one-active-job index |
+| `userId` | uuid \| null | ✓ | creator: the user whose request created the job (the publisher, the requester of a deletion, export or bundle, the starter of a test run or script run, the admin who deleted a user or group, the recipient of a notification); null for a job the system creates (a `scanDelete` the reconciler recreates) |
+| `spaceId`, `groupId` | uuid \| null, uuid \| null | ✓ | the subject's space (§2.2), copied at create and cascaded by moves of the subject or its parent: `userPurge` lives in the purged user's personal space, `notification` in the recipient's, `groupDelete` in the group's. Visibility and the per-space concurrency key on it; null only for jobs without a space (migrated system jobs), which only admins see. `spaceId` *internal* |
+| `subject` | `{kind: "revision"\|"testRun"\|"scan"\|"export"\|"task"\|"user"\|"notification"\|"scriptRun"\|"script"\|"bundle"\|"group", id}` | ✓ | `notification`: a fresh delivery id per job, so deliveries never meet in the one-active-job index |
 | `state` | `queued`\|`running`\|`succeeded`\|`failed`\|`cancelled` | ✓ | §6.8 |
 | `active` | boolean | ✓ | true while `queued` or `running` (partial unique index) |
 | `params` | object | ✓ | kind-specific input |
@@ -769,21 +923,27 @@ Indexes: `{scanId: 1, at: -1}` (partial: `scanId` exists), `{userId: 1, at: -1}`
 |---|---|---|---|---|---|
 | `revisionBuild` | api | revision | `{revisionId}` | `{phase: "build"\|"push"\|"waitRegistry"\|"finalize"}`, set as in [tasks](tasks.md) §9.7; registry GC waits while any job has `phase: "push"` ([deployment](deployment.md) §14.1); restarts from scratch (from the stored snapshot) after a lease expiry | `SCANTOR_BUILD_CONCURRENCY` (shared with test-run builds), FIFO |
 | `testRun` | api | testRun | `{testRunId}` | `{phase}` | `SCANTOR_TEST_RUN_CONCURRENCY` |
-| `scanDelete` | reconciler | scan | `{}` | `{phase: "scriptRuns"\|"broker"\|"workers"\|"analyses"\|"files"\|"exports"\|"events"\|"settle"\|"sweep"\|"finish", afterSeq, settleUntil}`; `broker` sets `settleUntil` (ms) to the ingestor's settle delay after the broker objects are gone, and `settle` defers the job until then, so the wait holds no slot; after 10 s of `analyses` batches the job defers itself to now while another `scanDelete` job is due, so the waiting deletions run first and a large scan holds no slot for minutes ahead of them | 2 |
+| `scanDelete` | reconciler | scan | `{}` | `{phase: "scriptRuns"\|"broker"\|"workers"\|"analyses"\|"files"\|"exports"\|"events"\|"settle"\|"sweep"\|"finish", afterSeq, settleUntil}`; `broker` sets `settleUntil` (ms) to the ingestor's settle delay after the broker objects are gone, and `settle` defers the job until then, so the wait holds no slot; after 10 s of `analyses` batches the job defers itself to now while another `scanDelete` job is due, so the waiting deletions run first and a large scan holds no slot for minutes ahead of them; `finish` first deletes the uploads a user purge kept for the scan (in the personal space of a user who is gone or being deleted, §5 step 90) once no other live scan references them, then writes the tombstone | 2 |
 | `scanRetryFailed` | reconciler | scan | `{round, materialize, cancelledAt?}` (`materialize`: the scan was cancelled, so the job lets the cancelled round settle from `cancelledAt`, then inserts never-run seqs as `cancelled`, [queue](queue.md) §8) | `{phase: "materialize"\|"reset"\|"publish"\|"finish", afterSeq}` | 2 |
-| `export` | reconciler | export | `{exportId}` | `{afterSeq, part}` | `SCANTOR_USER_MAX_CONCURRENT_QUERIES` per user |
+| `export` | reconciler | export | `{exportId}` | `{afterSeq, part}` | `SCANTOR_USER_MAX_CONCURRENT_QUERIES` per space |
 | `taskDelete` | reconciler | task | `{}` | `{phase: "stop"\|"testRuns"\|"images"\|"storage"\|"revisions"\|"workspace"\|"task"}`; `images` sweeps the registry for untracked manifests of builds that the deletion stopped after they started (read from the revisions failed with "the task was deleted", so a restarted job and userPurge step 60 still know them); before `images` and `revisions` it defers itself (60 s) while a non-terminal or deleting scan uses the task, which only a start that resolved its revision just before `deletingAt` can create | 2 |
-| `scriptRun` | api | scriptRun | `{scriptRunId}` | none: the handler resumes from the run's state (`queued`/`building` → build, `running` → adopt the recorded container, [scripts](scripts.md) §6); `maxAttempts` 10, backoff 5 s … 30 s, `refundAttemptOnStop` (§6.8); `onFailed` fails the run (`platform`) and removes its container | `SCANTOR_SCRIPT_RUN_CONCURRENCY` per process, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` per user |
+| `scriptRun` | api | scriptRun | `{scriptRunId}` | none: the handler resumes from the run's state (`queued`/`building` → build, `running` → adopt the recorded container, [scripts](scripts.md) §6); `maxAttempts` 10, backoff 5 s … 30 s, `refundAttemptOnStop` (§6.8); `onFailed` fails the run (`platform`) and removes its container | `SCANTOR_SCRIPT_RUN_CONCURRENCY` per process, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` per space |
 | `scriptDelete` | reconciler | script | `{}` | `{phase: "stop"\|"runs"\|"images"\|"workspace"\|"script"}`; `stop` cancels the active runs and defers itself (20 s after cancelling, then every 5 s while a run job of the script is active); a run inserted after `stop` sends the job back to it before the document goes | 2 |
-| `userPurge` | reconciler | user | `{}` | `{phase, scanId?}` | 1 |
-| `notification` | reconciler | notification | `{trigger, event: {id, type, level, message, scanId?, taskId?, revisionId?, nodeId?, data?}}`; `userId` = the recipient; created by the notifications event sink, one per subscribed recipient ([architecture](architecture.md) §11.6) | `{}`; delivers to the recipient's current channel or succeeds as skipped (channel disabled, trigger unsubscribed, admin power lost); 408, 429, 5xx and unreachable servers retry with backoff 10 s … 10 min (5 attempts), other answers fail at once with `notificationRejected` | 4 |
-| `bundle` | api | bundle | `{bundleId}` | none: the handler restarts the bundle step from scratch ([tasks](tasks.md) §9.11, §4.21); `maxAttempts` 3, backoff 10 s … 60 s; a content error (exit 2, phase `build`) fails at once with `bundleFailed`, a gone revision or a task being deleted with `revisionUnavailable`; `onFailed` fails the bundle with the job's error, `onRequeued` puts a `running` bundle back to `queued` | `SCANTOR_BUILD_CONCURRENCY` (the job holds one of the build slots shared with revision and test-run builds while the step runs), 1 per user |
+| `userPurge` | reconciler | user | `{}` | `{step}`: the next purge step (§5); every step deletes only the user's personal space and is idempotent | 1 |
+| `groupDelete` | reconciler | group | `{}` | `{phase: "check"\|"editors"\|"workspace"\|"history"\|"group"}`: `check` fails for good (`groupInUse`) when the space holds documents again; `editors` runs the membership hooks of every member (their editors stop when they mount the group); `workspace` purges `groups/<groupId>` with a helper; `history` deletes the space's finished jobs and its events; `group` deletes the document only while `deletingAt` is still set; `maxAttempts` 10, backoff 10 s … 5 min; `onFailed` clears `deletingAt`, so the group reappears | 1 |
+| `notification` | reconciler | notification | `{trigger, event: {id, type, level, message, scanId?, taskId?, revisionId?, nodeId?, data?}}`; `userId` = the recipient, in the recipient's personal space; created by the notifications event sink, one per subscribed recipient: the user of a personal space, or every current member of a group ([architecture](architecture.md) §11.6) | `{}`; delivers to the recipient's current channel or succeeds as skipped (channel disabled, trigger unsubscribed, admin power lost, no access to the subject's current space any more); 408, 429, 5xx and unreachable servers retry with backoff 10 s … 10 min (5 attempts), other answers fail at once with `notificationRejected` | 4 |
+| `bundle` | api | bundle | `{bundleId}` | none: the handler restarts the bundle step from scratch ([tasks](tasks.md) §9.11, §4.21); `maxAttempts` 3, backoff 10 s … 60 s; a content error (exit 2, phase `build`) fails at once with `bundleFailed`, a gone revision or a task being deleted with `revisionUnavailable`; `onFailed` fails the bundle with the job's error, `onRequeued` puts a `running` bundle back to `queued` | `SCANTOR_BUILD_CONCURRENCY` (the job holds one of the build slots shared with revision and test-run builds while the step runs), 1 per space |
+
+A kind's per-space limit counts the running jobs of each `spaceId` in one orchestrator process, whoever started them
+(a job without a space counts per `userId`).
 
 ```json
 {
   "_id": "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a",
   "kind": "scanRetryFailed",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "subject": { "kind": "scan", "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f" },
   "state": "running",
   "active": true,
@@ -804,7 +964,8 @@ Indexes: `{scanId: 1, at: -1}` (partial: `scanId` exists), `{userId: 1, at: -1}`
 
 Indexes: `{state: 1, kind: 1, notBefore: 1, createdAt: 1}`, `{state: 1, "lease.expiresAt": 1}`,
 `{kind: 1, "subject.id": 1}` unique with `partialFilterExpression: {active: true}` (one active job per
-kind and subject), `{userId: 1, createdAt: -1}`, `{expiresAt: 1}` with `expireAfterSeconds: 0`.
+kind and subject), `{spaceId: 1, createdAt: -1, _id: -1}` (list, user purge, group deletion), `{"subject.id": 1}`
+(move cascades: every job of a subject, active or finished), `{expiresAt: 1}` with `expireAfterSeconds: 0`.
 
 ### 4.13 `locks`
 
@@ -826,13 +987,14 @@ holds it. Release: `deleteOne({_id, owner: me})`. No extra indexes.
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
-| `_id`, `userId`, `scanId` | uuid | ✓ | |
+| `_id`, `userId`, `scanId` | uuid | ✓ | `userId` = creator: the user who requested the export |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the scan's space, copied at create and cascaded by a scan move; `spaceId` *internal* |
 | `format` | `jsonl`\|`csv` | ✓ | |
 | `filter` | object | ✓ | validated query filter (same allowlist as `queryAnalyses`); `{}` = all |
 | `fields` | string[] \| null | ✓ | dot paths to include; null = whole docs (jsonl) / default columns (csv) |
 | `afterSeq` | int \| null | ✓ | start after this seq |
 | `state` | `queued`\|`running`\|`ready`\|`failed` | ✓ | §6.9 |
-| `key` | string | ✓ | *internal*; `exports/<userId>/<exportId>.<format>` |
+| `key` | string | ✓ | *internal*; `exports/<scanId>/<exportId>.<format>`, independent of space and creator. Exports created before schema version 2 keep `exports/<userId>/<exportId>.<format>` (§9) |
 | `bytes`, `rows` | int | ✓ | |
 | `error` | `{code, message}` \| null | ✓ | |
 | `jobId` | uuid | ✓ | |
@@ -843,13 +1005,15 @@ holds it. Release: `deleteOne({_id, owner: me})`. No extra indexes.
 {
   "_id": "e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "scanId": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
   "format": "jsonl",
   "filter": { "status": "succeeded" },
   "fields": null,
   "afterSeq": null,
   "state": "ready",
-  "key": "exports/0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11/e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b.jsonl",
+  "key": "exports/5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f/e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b.jsonl",
   "bytes": 734003200,
   "rows": 99811,
   "error": null,
@@ -861,7 +1025,7 @@ holds it. Release: `deleteOne({_id, owner: me})`. No extra indexes.
 }
 ```
 
-Indexes: `{userId: 1, createdAt: -1}`, `{scanId: 1}`, `{expiresAt: 1}` with `expireAfterSeconds: 0`.
+Indexes: `{spaceId: 1, createdAt: -1, _id: -1}` (list), `{scanId: 1}`, `{expiresAt: 1}` with `expireAfterSeconds: 0`.
 
 ### 4.15 `editors`
 
@@ -876,6 +1040,7 @@ Indexes: `{userId: 1, createdAt: -1}`, `{scanId: 1}`, `{expiresAt: 1}` with `exp
 | `startedAt` | Date \| null | set on entering `starting`; binds `scantor_editor` cookies, so stopping or restarting an editor invalidates all its cookies |
 | `lastActivityAt`, `stoppedAt`, `updatedAt` | Date \| null | `lastActivityAt` is written at most once per 60 s from proxied requests and open WebSockets |
 | `error` | string \| null | last start failure |
+| `groups` | `[{id, name}]` \| absent | the groups whose group workspaces the current start mounts (at `/home/coder/groups/<name>`): removed by every transition to `starting`, written after the start read the user's live memberships and before the container exists, so it is exactly what the container mounts. Kept after a stop but read only while the editor is `starting` or `running`: `getEditor` (`restartRequired` when it differs from the current memberships), the membership hook and the reaper ([editor](editor.md) §6.5) |
 
 ```json
 {
@@ -890,7 +1055,8 @@ Indexes: `{userId: 1, createdAt: -1}`, `{scanId: 1}`, `{expiresAt: 1}` with `exp
   "lastActivityAt": { "$date": "2026-10-21T09:40:00.000Z" },
   "stoppedAt": null,
   "updatedAt": { "$date": "2026-10-21T09:40:00.000Z" },
-  "error": null
+  "error": null,
+  "groups": [{ "id": "6c1e9a4f-2d3b-4e5f-8a7b-9c0d1e2f3a4b", "name": "team-a" }]
 }
 ```
 
@@ -898,7 +1064,7 @@ Indexes: `{state: 1, lastActivityAt: 1}` (idle reaper).
 
 ### 4.16 `meta`
 
-`{_id: "schema", version: 1, updatedAt}`. Future singleton documents use other fixed `_id` values.
+`{_id: "schema", version: 2, updatedAt}` (§2.3). Future singleton documents use other fixed `_id` values.
 
 ### 4.17 `notificationSettings`
 
@@ -933,18 +1099,20 @@ fields with their own shape.
 ```
 
 Indexes: `{"ntfy.triggers": 1}` with `partialFilterExpression: {"ntfy.enabled": true}` (the admins subscribed to
-an owner-less trigger).
+a trigger without a space, such as node availability).
 
 ### 4.18 `scripts`
 
-One document per script ([scripts](scripts.md)): a folder `<userId>/.scripts/<name>/` in the workspace. Scripts have
-no revisions; `latestRun` and `describe` are written by the script-run lifecycle.
+One document per script ([scripts](scripts.md)): a folder `.scripts/<name>/` in the workspace of its space
+(`<userId>/.scripts/<name>/` or `groups/<groupId>/.scripts/<name>/`). Scripts have no revisions; `latestRun` and
+`describe` are written by the script-run lifecycle.
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
 | `_id` | uuid | ✓ | |
-| `userId` | uuid | ✓ | owner |
-| `name` | slug | ✓ | task-name rules; unique per owner among scripts; immutable (rule S6) |
+| `userId` | uuid | ✓ | creator (§2.2) |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the script's space: chosen at create, changed only by `moveScript`; its runs read only scans of this space; `spaceId` *internal* |
+| `name` | slug | ✓ | task-name rules; unique per space among scripts; immutable (rule S6); a group script's qualified name is `<group>/<name>` |
 | `language` | string | ✓ | a `languages.json` row with a `script` object (copied from the manifest at every upload) |
 | `description` | string ≤ 1024 \| null | ✓ | from `createScript` or the uploaded manifest |
 | `source` | `{kind: "scaffold"\|"upload"}` | ✓ | how the script was created |
@@ -952,12 +1120,15 @@ no revisions; `latestRun` and `describe` are written by the script-run lifecycle
 | `describe` | `{packSha256, configSchema, resultSchema, at}` \| null | ✓ | the JSON Schemas the newest run of `packSha256` reported (`scriptRuntimeDescribe`); configs are validated against `configSchema` only while it matches the folder |
 | `latestRun` | `{id, state, createdAt, finishedAt}` \| null | ✓ | the newest run, updated on its state changes while it is the newest; when retention (or a failed start) deletes the run it names, it moves to the newest remaining run, or null |
 | `deletingAt` | Date \| null | – | *internal*; set by `deleteScript`: the script is invisible from then on (lookups, starts, the editor) until `scriptDelete` removes it |
+| `moving` | MoveMarker \| null | – | *internal*; `{from: {spaceId, groupId}, to: {spaceId, groupId}, at}` while `moveScript` runs (§6.14), as on tasks (§4.1). While it is set, run starts, uploads, file writes, deletion and another move are refused (409 `invalidState`) ([scripts](scripts.md) §6.10 "Moving a script") |
 | `createdAt`, `updatedAt` | Date | ✓ | |
 
 ```json
 {
   "_id": "5b1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "name": "csp-stats",
   "language": "python",
   "description": "Share of origins that send a CSP",
@@ -966,23 +1137,27 @@ no revisions; `latestRun` and `describe` are written by the script-run lifecycle
   "describe": { "packSha256": "9c0d…", "configSchema": { "type": "object" }, "resultSchema": { "type": "object" }, "at": { "$date": "2026-11-08T10:00:07.000Z" } },
   "latestRun": { "id": "8d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a", "state": "running", "createdAt": { "$date": "2026-11-08T10:00:00.000Z" }, "finishedAt": null },
   "deletingAt": null,
+  "moving": null,
   "createdAt": { "$date": "2026-11-08T09:58:00.000Z" },
   "updatedAt": { "$date": "2026-11-08T10:00:05.000Z" }
 }
 ```
 
-Indexes: `{userId: 1, name: 1}` unique, `{userId: 1, createdAt: -1, _id: -1}`.
+Indexes: `{spaceId: 1, name: 1}` unique, `{spaceId: 1, createdAt: -1, _id: -1}`, and the partial move-marker indexes
+`{"moving.from.spaceId": 1}` and `{"moving.at": 1}` as on tasks (§4.1; the scripts GC finds stale moves with the
+second).
 
 ### 4.19 `scriptRuns`
 
-One document per script run. The owner is always the script's owner.
+One document per script run. A run lives in its script's space; its creator is the user who started it.
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
 | `_id` | uuid | ✓ | |
-| `userId` | uuid | ✓ | `= script.userId`, always (also when an admin started the run) |
+| `userId` | uuid | ✓ | creator: the user who started (or restarted) the run, admins included; part of the run token's MAC |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the script's space, copied at start and cascaded by a script move (which waits until no run of the script has an active job); `spaceId` *internal* |
 | `scriptId`, `scriptName` | uuid, slug | ✓ | |
-| `scanIds` | uuid[] (1–20) | ✓ | the owner's scans the run reads, in request order |
+| `scanIds` | uuid[] (1–20) | ✓ | live scans of the run's space that the run reads, in request order |
 | `state` | `queued`\|`building`\|`running`\|`completed`\|`failed`\|`cancelled` | ✓ | §6.11 |
 | `input` | `{config, settings: {timeoutMs, resources: {cpus, memoryMiB}, limit}}` | ✓ | the effective config; `settings` hold the explicit request (null = not given) until the build merges the manifest defaults (explicit > manifest > `SCANTOR_SCRIPT_RUN_TIMEOUT`, fallbacks 1 CPU and 1024 MiB); `limit` null = all analyses |
 | `secrets` | `{names: string[], enc}` \| null | ✓ | `enc` *internal*: the NAME → value map sealed (HKDF label `config-secrets`, AAD `scriptRuns:<id>:secrets`); only `names` leave the server |
@@ -1009,6 +1184,8 @@ One document per script run. The owner is always the script's owner.
 {
   "_id": "8d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "scriptId": "5b1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
   "scriptName": "csp-stats",
   "scanIds": ["5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f"],
@@ -1037,8 +1214,9 @@ One document per script run. The owner is always the script's owner.
 }
 ```
 
-Indexes: `{scriptId: 1, createdAt: -1}` (history), `{userId: 1, createdAt: -1}`, `{scanIds: 1, state: 1}` (scan
-deletion cancels the runs reading a scan), `{state: 1}` (GC, active runs), `{expiresAt: 1}`. Retention is a sweep of
+Indexes: `{scriptId: 1, createdAt: -1}` (history), `{spaceId: 1, createdAt: -1, _id: -1}` (list), `{scanIds: 1,
+state: 1}` (scan deletion cancels the runs reading a scan; `moveScan` refuses while an unfinished run reads it),
+`{state: 1}` (GC, active runs), `{expiresAt: 1}`. Retention is a sweep of
 the `scripts-gc` task, never a TTL index, because a run's S3 objects and log chunks must be deleted first.
 
 **Writes.** Every state transition is one conditional update on the expected state(s) ([scripts](scripts.md) §6).
@@ -1074,8 +1252,9 @@ image plus the runtime and the bundle info, stored in S3 by the `bundle` job.
 
 | Field | Type | Req | Meaning |
 |---|---|---|---|
-| `_id`, `userId`, `taskId`, `revisionId` | uuid | ✓ | `userId` and `taskId` copied from the revision |
-| `taskName`, `revisionNumber` | string, int | ✓ | the revision's ref `<taskName>@<revisionNumber>` |
+| `_id`, `userId`, `taskId`, `revisionId` | uuid | ✓ | `userId` = creator: the user who requested the bundle; `taskId` copied from the revision |
+| `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the task's space, copied at create and cascaded by a task move; `spaceId` *internal* |
+| `taskName`, `revisionNumber` | string, int | ✓ | the revision's ref `<taskName>@<revisionNumber>`; `image` and `fileName` never carry a group name |
 | `state` | `queued`\|`running`\|`ready`\|`failed` | ✓ | §6.12 |
 | `image` | string | ✓ | `localhost/scantor/<taskName>:<revisionNumber>`, the name `docker load` gives the image |
 | `platform` | `{os, arch, variant?}` | ✓ | the revision image's platform; `variant` once the archive reported one |
@@ -1092,6 +1271,8 @@ image plus the runtime and the bundle info, stored in S3 by the `bundle` job.
 {
   "_id": "5d0c7a4e-2b1f-4c3d-9e8a-7f6b5c4d3e2f",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
   "taskId": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
   "taskName": "echo",
   "revisionId": "c2a9e4b1-7d3f-4e5a-9b8c-1d2e3f4a5b6c",
@@ -1115,7 +1296,7 @@ image plus the runtime and the bundle info, stored in S3 by the `bundle` job.
 ```
 
 Indexes: `{revisionId: 1}` unique (one bundle per revision; a duplicate key on create means a concurrent request
-won and its bundle is returned), `{taskId: 1}`, `{userId: 1, createdAt: -1}`, `{expiresAt: 1}` with
+won and its bundle is returned), `{taskId: 1}`, `{spaceId: 1, createdAt: -1}`, `{expiresAt: 1}` with
 `expireAfterSeconds: 0`. A document whose `expiresAt` passed counts as absent before the TTL monitor removes it
 (`getRevisionBundle` answers 404, a create replaces it).
 
@@ -1124,31 +1305,126 @@ bundle that is `failed`, expired, `ready` with another `scantorVersion` than the
 `rebuild=true`, and a `queued` or `running` one without an active job that was not updated for 5 minutes: its job is cancelled and
 its object and document are deleted before the new document is inserted ([api](api.md) §4.10).
 
+### 4.22 `groups`
+
+One document per group: an admin-managed set of users (its members) that share a group space (§2.1). All members have
+identical access; there are no roles. Admins create, update and delete groups and manage members ([api](api.md) §4,
+[auth](auth.md) §6.5); members read their own groups. The group's id is the `spaceId` and `groupId` of every document
+of its space.
+
+| Field | Type | Req | Meaning |
+|---|---|---|---|
+| `_id` | uuid | ✓ | group id |
+| `name` | slug | ✓ | task-name rules (§4.1: slug of 1–64 characters, not uuid-shaped, not a reserved name); unique among groups; immutable. First part of qualified names (`team-a/echo`) and the folder name of the group workspace in editors (`/home/coder/groups/<name>`) |
+| `description` | string ≤ 500 \| null | ✓ | admin-editable |
+| `memberIds` | uuid[] | ✓ | the members, at most `GROUP_MAX_MEMBERS` (500, part of the add's update filter); a user is a member of at most `USER_MAX_GROUPS` (100) groups, checked before every membership write and again after it, rolling the write back on overflow, which bounds the `$in` of every access filter |
+| `canRunPrivileged` | boolean | ✓ | admin-set; the group space's privileged flag (like `user.canRunPrivileged`); default false |
+| `maxWorkers` | int 0 … 100 000 | ✓ | admin-set cap on the group space's active workers across all its scans; `0` = unlimited; default `SCANTOR_USER_MAX_WORKERS` read at creation |
+| `deletingAt` | Date \| null | ✓ | set by `deleteGroup` after a first count found the space empty and before it counts again (§6.13); from then on the group is 404 to everyone but admins (`listGroups`, `getGroup`, `deleteGroup`), it is no member's space, and nothing can land in it; cleared again when the deletion is refused or fails |
+| `createdBy` | uuid \| null | ✓ | the admin who created it |
+| `createdAt`, `updatedAt` | Date | ✓ | `updatedAt` also changes with membership writes |
+
+```json
+{
+  "_id": "6c1e9a4f-2d3b-4e5f-8a7b-9c0d1e2f3a4b",
+  "name": "team-a",
+  "description": "Web measurement group",
+  "memberIds": ["0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11", "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a"],
+  "canRunPrivileged": false,
+  "maxWorkers": 16,
+  "deletingAt": null,
+  "createdBy": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "createdAt": { "$date": "2026-11-30T09:00:00.000Z" },
+  "updatedAt": { "$date": "2026-11-30T09:05:00.000Z" }
+}
+```
+
+Indexes: `{name: 1}` unique (lookup by name, name prefix search of `listGroups`), `{memberIds: 1}` (multikey: the
+memberships of a user, read on every user request, §2.4), `{createdAt: -1, _id: -1}` (list).
+
+Membership changes are single updates of `memberIds` (`$addToSet` / `$pull` of one user id; `createGroup` inserts its
+initial members). A removal and a group deletion run the **membership hooks** registered by other areas: the editor
+stops when it mounts the group's workspace ([editor](editor.md) §6.5). The user purge pulls the user from every group
+first (step 5, §5); a user who is being deleted (an active `userPurge` job) cannot join a group.
+
 ## 5. Ownership rules
+
+"Owner" means the space (§2.1): the user of a personal space, or the current members of a group. Admins (effective
+admin power) access every space.
 
 | Collection | Visible to | Mutable by |
 |---|---|---|
-| `tasks`, `revisions`, `testRuns`, `testRunAnalyses`, `scans`, `analyses`, `workers`, `uploads`, `exports`, `credentials`, `scripts`, `scriptRuns`, `bundles` | owner and admins (`credentials` and `scriptRuns` never expose secrets) | owner and admins through the API; system components; a script run's own container through the script runtime API (its run only) |
-| `scriptRunLogs` | through the run (owner and admins) | the run's job |
-| `events` | owner (rows with their `userId`) and admins (all, including `userId: null`) | system only |
-| `jobs` | owner and admins (`GET /api/jobs/{id}`) | system only |
+| `tasks`, `revisions`, `testRuns`, `testRunAnalyses`, `scans`, `analyses`, `workers`, `uploads`, `exports`, `credentials`, `scripts`, `scriptRuns`, `bundles` | the members of the document's space (for documents without space fields: of its parent's) and admins (`credentials` and `scriptRuns` never expose secrets) | the members of the space and admins through the API; system components; a script run's own container through the script runtime API (its run only) |
+| `scriptRunLogs` | through the run | the run's job |
+| `events` | through their scan (the members of the scan's space) and admins (all, including those without a space) | system only |
+| `jobs` | the members of the job's space (`listJobs`, `GET /api/jobs/{id}`) and admins (all, including those without a space) | system only |
+| `groups` | members (their own live groups) and admins (every group, also one being deleted) | admins (API); the `groupDelete` job; the user purge (memberships) |
 | `nodes` | admins | admins (API), nodes (their own record through `/api/node/*`) |
 | `editors` | the user it belongs to | editor manager |
 | `notificationSettings` | the user it belongs to (`GET /api/account/notifications`; never the token) | the user (`PATCH`), deliveries (`lastDelivery`) |
 | `locks`, `meta` | – | system only |
 
-- Not owned → 404, never 403 ([api](api.md) §ownership).
-- Derived documents copy `userId` from their parent: revisions and test runs from the task, analyses and
-  workers from the scan, a restart clone from the original scan, exports from the scan, script runs from the
-  script (`scriptRuns.userId = script.userId`, whoever starts the run; the run's scans must belong to that owner),
-  bundles from the revision (`bundles.userId = revision.userId`; the routes resolve the revision through
-  `resolveTask` and `resolveTaskRevision`, so another user's revision is 404).
-- Top-level creates (`tasks`, `scripts`, `scans`, `uploads`, `credentials`, API keys) are owned by the caller and may
-  reference only the caller's own documents (revision, uploads, credential).
-- User deletion (`userPurge` job) cancels the user's scans and active script runs, then deletes in order: editors
-  and editor API key, exports, scans (scan-delete logic, including analyses and files), test runs, revisions,
-  bundles and task images, script runs (S3 `script-runs/<id>/`, log chunks), script images and scripts, tasks, the user's workspace and editor-home directories (helper `purge`), uploads, credentials,
-  notification settings, events, jobs; finally the better-auth user.
+- Not accessible → 404, never 403 ([api](api.md) §1.3): a document of another space and a group the caller is not a
+  member of look exactly like unknown ones.
+- Access follows the current membership, read fresh per request (§2.4); documents outlive their creator, and
+  `userId` grants nothing.
+- Top-level creates (`tasks`, `scripts`, `scans`, `uploads`, `credentials`) land in the caller's personal space or in
+  the group the request names (a group the caller is a member of; admins any group); `startScan` without `group`
+  lands in the group of the revision's task, or in the caller's personal space for a personal task. A create into a group re-checks `deletingAt` after its insert and rolls
+  back (404), so a group being deleted never gains documents. API keys, the editor and notification settings stay
+  personal.
+- Derived documents copy the space of their parent (§2.2) and name the acting user as `userId`; documents the system
+  derives copy the parent's `userId`.
+- References are same-space: a create may reference only documents of the space it creates in: a scan's and a test
+  run's uploads, an import's git credential, a script run's scans (no admin bypass). A revision reference only has to
+  be accessible to the caller, so a scan may run a revision of a task in another of the caller's spaces. The runtime
+  bootstrap loads a scan's uploads by its server-written `uploadIds`, never by space, so a scan keeps them when it or
+  an upload moves; the test-run job resolves them in the task's space and records them (`testRuns.uploadIds`).
+- Lockout (ban or deletion, [auth](auth.md) §5.7) cancels only the scans and script runs of the user's personal space;
+  group work the user started continues.
+
+**Moves** (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`) rebind a document to another space
+the caller may create in (a group the caller is a member of, admins any group, or the caller's own personal space).
+`userId` never changes, and every move writes a `<kind>.moved` event (§4.11) into the new space. A task or script
+being deleted is 404, like an unknown one.
+
+| Kind | Follows | Refused (409) while |
+|---|---|---|
+| task | revisions, test runs, bundles and the jobs of all of them; the folder `<name>/` moves with the workspace helper `move` (§6.14, [tasks](tasks.md) §13.1) | the task is being moved, the name is taken in the target, or a folder of that name exists in the target workspace |
+| script | script runs and the jobs of the script and its runs; the folder `.scripts/<name>/` (§6.14, [scripts](scripts.md) §6.10) | the script is being moved, a run of it has an active job, the name or the folder is taken in the target |
+| scan | workers, exports, the jobs of the scan and its exports, the scan's events; analyses, S3 files and RabbitMQ objects are keyed by scan id and stay | the scan is `deleting` or `deleted`, or an unfinished script run reads it (counted before the scan's space changes and again after it: a run inserted meanwhile rolls the move back, and a run created at the same time re-checks its scans after its insert, so one of the two always sees the other) |
+| upload | – (metadata only) | the target holds the same content, or a scan that is not `deleted` or an unfinished test run outside the target references it (`uploadInUse`) |
+| credential | – (metadata only) | the name is taken in the target, or a task outside the target pulls with it |
+
+Scans of a moved task stay in their spaces; snapshots, images and bundle archives are keyed by task id and never
+move.
+
+**User deletion** (`userPurge` job) deletes only the user's personal space (`{spaceId: userId, groupId: null}`) and
+what is derived from it, selecting derived documents by their parent's id, whoever created them. S3 objects go per
+document by their stored key, never by a prefix that names the user. Group documents the user created, group
+workspaces and the jobs and events of group spaces stay. The steps run in order, each idempotent:
+
+| Step | Effect |
+|---|---|
+| 5 | the user leaves every group |
+| 10, 15 | cancels the personal space's scans and active script runs |
+| 20 | deletes the editor, its API key and its `editors` document |
+| 30 | deletes the exports (object by key, then document) |
+| 40 | marks the personal scans `deleting` first, then reads them (`moveScan` refuses deleting scans, so no scan leaves the space between the read and the deletion); deletes them with the scan-delete logic (broker objects, workers, analyses, files, exports, events); before deleting the scan documents (no tombstone) it deletes the uploads of deleted users that only these scans still referenced (step 90) |
+| 50 | deletes the test runs of the personal tasks |
+| 60 | deletes their revisions, bundles, task images, snapshots and build logs. It first defers itself (`JobDeferredError`, rechecked every 60 s, not counted as an attempt) while a scan that is not finished or is being deleted uses a personal task (a scan started into a group from a personal revision, or moved there), then resumes at step 60. A paused group scan of a personal revision therefore holds the purge until a member or an admin cancels it or it finishes |
+| 65 | deletes the scripts with their runs (S3 `script-runs/<id>/`, log chunks, documents) and script images |
+| 70 | deletes the tasks |
+| 80 | deletes the workspace and editor-home directories `<userId>` (helper `purge`); group workspaces are never touched |
+| 90 | deletes the uploads (object by key, then document). An upload that a live scan (any state but `deleting` or `deleted`) of another space still references stays in the deleted user's personal space, where only admins reach it, and is never handed to another space: the scan keeps running and retrying (workers load uploads by id), a restart answers 404. Once no live scan references it, the `scanDelete` job (`finish` phase) or step 40 of the purge of the scan's space deletes it (object by key, then document) |
+| 100, 105 | deletes the credentials and the notification settings |
+| 110, 120 | deletes the events of the personal space that belong to no scan, and its jobs (never the purge job itself) |
+| last | deletes the better-auth user |
+
+**Group deletion** (`deleteGroup`, §6.13) is refused with 409 `groupInUse` (counts per kind) while the space holds
+tasks or scripts (also those being deleted or moving out), scans that are not `deleted`, uploads or credentials;
+otherwise the `groupDelete` job (§4.12) stops the members' editors that mount the group, purges the group workspace
+`groups/<groupId>`, deletes the space's finished jobs and its events, and deletes the group document.
 
 ## 6. State machines
 
@@ -1269,8 +1545,9 @@ ones. Results with `round` greater than `scan.round` are rejected as invalid.
 | `pending` | `stopped` | no longer needed before placement | reconciler |
 | `assigned` … `draining` | `lost` | node offline, node revoked or deleted | reconciler / API |
 
-Active states (count against node capacity and user `maxWorkers`, token valid): `assigned`, `pulling`,
-`starting`, `running`, `backoff`, `draining`. Terminal: `stopped`, `lost`.
+Active states (count against node capacity and the worker cap of the scan's space, `user.maxWorkers` or
+`group.maxWorkers`; token valid): `assigned`, `pulling`, `starting`, `running`, `backoff`, `draining`. Terminal:
+`stopped`, `lost`.
 
 ### 6.7 Node state
 
@@ -1305,7 +1582,10 @@ object (lifecycle rule).
 `stopped → starting → running → stopping → stopped`; a failed start passes through `stopping` while its cleanup runs (`starting → stopping → stopped`, with `error`), so a concurrent stop or a reaper in another process never tears down twice.
 `startedAt` is set on entering `starting`. At most `SCANTOR_EDITOR_MAX_RUNNING` editors are `starting` or
 `running` at once (429 `tooManyRequests`). Idle for `SCANTOR_EDITOR_IDLE_TIMEOUT`, `apiKeyExpiresAt` less
-than 5 minutes away, ban, user deletion or `stopEditor` trigger `stopping`; the editor API key is deleted on
+than 5 minutes away, ban, user deletion or `stopEditor` trigger `stopping`, and so does losing a group whose
+workspace the editor mounts (stop reason `groupsChanged`): a removal from the group or the group's deletion stops it
+synchronously through the membership hook, and the reaper stops a `starting` or `running` editor whose recorded
+`groups` are not all current memberships. Joining a group never restarts an editor. The editor API key is deleted on
 every stop, and every start mints a new one.
 
 ### 6.11 Script-run state
@@ -1318,7 +1598,7 @@ every stop, and every start mints a new one.
 | `building` | `failed` | BuildErrors (`pack`, `static`, `build`, `config`), a platform failure |
 | `running` | `completed` | the container exited with 0 |
 | `running` | `failed` | exit ≠ 0 (the reported error or `crash`), OOM kill (`crash`), timeout (`timeout`), a vanished container (`crash`), a platform failure, the job failing for good, the GC (stale run, hard limit) |
-| `queued`, `building`, `running` | `cancelled` | `cancelScriptRun`, scan or script deletion, user lockout or purge (the cascades set `error {type: platform, message: <reason>}`) |
+| `queued`, `building`, `running` | `cancelled` | `cancelScriptRun`, scan or script deletion, lockout or purge of the user whose personal space holds the run (the cascades set `error {type: platform, message: <reason>}`); a group run continues when its starter is banned or deleted |
 
 Terminal states are final; each sets `finishedAt` and `expiresAt` and updates `scripts.latestRun`.
 
@@ -1335,13 +1615,52 @@ Terminal states are final; each sets `finishedAt` and `expiresAt` and updates `s
 `ready` and `failed` are final; a create replaces such a bundle with a new document (§4.21). Every bundle
 disappears by TTL (`expiresAt`), its object by the `bundles/` lifecycle rule, or both with the task or the user.
 
+### 6.13 Group state
+
+A group is live while `deletingAt` is null and deleting while it is set; there is no other state.
+
+| From | To | Trigger | Actor |
+|---|---|---|---|
+| – | live | `createGroup` | API |
+| live | deleting | `deleteGroup` counted the documents of its space and found none; it marks the group, then counts again | API |
+| deleting | live | the second count found documents (409 `groupInUse`), counting or creating the job failed (unless a `groupDelete` job exists by then), or the `groupDelete` job failed for good (`onFailed`) | API / jobs runner |
+| deleting | (deleted) | the `groupDelete` job's last phase, only while `deletingAt` is still set | jobs runner |
+
+A `deleteGroup` whose first count finds documents answers 409 `groupInUse` without touching the group, so a refused
+request never marks it, not even briefly. A deleting group is 404 to its members everywhere and is in nobody's
+`groupIds`; admins see it in `listGroups` and `getGroup` (`deleting: true`), and a repeated `deleteGroup` answers with
+the active `groupDelete` job or, when there is none, counts again and either creates the job or clears the mark. Every
+create into a group and every move into one re-checks `deletingAt` after its write and rolls back (404): the deletion
+counts again after it marked, so either that count sees the new document or the document sees the mark.
+
+### 6.14 Task and script moves
+
+`moveTask` and `moveScript` change the space of a document that owns a workspace folder ([tasks](tasks.md) §13.1
+"Moving a task", [scripts](scripts.md) §6.10 "Moving a script"). The `moving` marker (§4.1, §4.18) makes the move
+recoverable:
+
+| From | To | Trigger | Actor |
+|---|---|---|---|
+| space A, no marker | space B, `moving: {from: A, to: B, at}` | one conditional update on space A without a marker and not being deleted; the unique `{spaceId, name}` index reserves the name in B (409 `alreadyExists`) | API |
+| space B with marker | space B, no marker | the helper moved the folder from A's workspace to B's (or there was none), and the derived documents followed (§5); the `<kind>.moved` event is written | API |
+| space B with marker | space A, no marker | a refusal that guarantees the folder did not move: B is a group being deleted (404), a folder of that name exists in B (409 `alreadyExists`), B's workspace is full (413), a path is a symlink or no directory (422 `invalidPath`), the mover has no free helper slot (429), or (scripts) a run got an active job (409); the derived documents are cascaded back to A, since one inserted meanwhile may have followed B | API |
+| space B with marker | space B with marker (unchanged) | any other failure of the folder move (a helper timeout, lost helper output, Docker failing after the start): the rename may have happened, so the request answers with the error (a 5xx) and leaves the marker for the GC | API |
+| space B with marker, older than the helper timeout plus a margin | either of the first two | the tasks GC or scripts GC takes the marker over (one conditional update sets `moving.at` to the takeover time, so the request that set it can neither finish nor roll back any more), repeats the idempotent helper move (source gone and target present counts as moved), then finishes the move, or rolls it back when the helper refuses it; any other failure leaves the renewed marker, retried once it is stale again | reconciler |
+
+While the marker is set, a deletion or another move of the document is refused (409 `invalidState`), also a move to
+the current space, and a new document of the same name in space A never takes over the folder that is still moving
+out of it, not even an upload with `force`. A request or GC run that finds the marker no longer its own (a rollback,
+or a GC that took it over) makes the derived documents follow the document's current space and writes no
+`<kind>.moved` event.
+
 ## 7. Invariants
 
 1. `analyses._id == scanId + "-" + seq`, with `scanId` taken only from the AMQP `user_id` (`scan-<scanId>`)
    and `seq` an integer 0 ≤ seq < 2^53. The ingestor builds documents field by field; it never spreads or
    `$set`s a message body.
 2. Worker identity comes only from the worker token; node identity only from the node token. Request bodies
-   never carry authoritative `scanId`, `workerId`, `nodeId` or `userId`.
+   never carry authoritative `scanId`, `workerId`, `nodeId`, `userId` or `spaceId`; a target group in a body is
+   resolved against the caller's memberships.
 3. `scheduling.confirmed` and `scan.round` only increase. Checkpoints are written with a conditional update
    (`"scheduling.epoch": epoch, "scheduling.confirmed": {$lt: confirmed}`).
 4. At most one scheduler worker per scan is active, and only the one with the current epoch can checkpoint
@@ -1368,12 +1687,26 @@ disappears by TTL (`expiresAt`), its object by the `bundles/` lifecycle rule, or
    §12).
 9. After `deleted`: no analyses, workers, files, exports, events, RabbitMQ queue or user exist for the scan;
    only the tombstone, until `purgeAfter`.
-10. `userId` on a document never changes and always equals the owner of its parent.
+10. `userId` on a document never changes, also not when the document moves; it names the creator (§2.2) and grants
+    nothing. A derived document created by a user action names its acting user, who may differ from the creator of
+    its parent (another member's revision of a group task); only documents the system derives (analyses, workers,
+    events) copy the parent's `userId`.
 11. Every container scantor creates carries managed labels; the node daemon identifies its containers only
     by labels it set plus the name prefix.
-12. A script run's `userId` equals its script's `userId`, and every id in `scanIds` was a live scan of that owner
-    when the run was created; the script runtime API re-checks both on every request. Its token is derived, never
-    stored, and valid only while `state` is `running`; its secrets are sealed with an AAD bound to the run id.
+12. A script run's space equals its script's space, and every id in `scanIds` was a live scan of that space when
+    the run was created; the script runtime API re-checks both on every request (and that the space may still run
+    code: a personal space's user exists and is not banned, a group exists and is not being deleted). A script with
+    a run whose job is active never moves. The run's token is derived from its id, script id and `userId` (the
+    starter), never stored, and valid only while `state` is `running`; its secrets are sealed with an AAD bound to
+    the run id.
+13. Every document of §2.2 has `spaceId` and `groupId`, with `groupId ∈ {null, spaceId}`; a non-null `groupId` names
+    a group, except on the two kinds of documents that outlive a deleted group: `deleted` scan tombstones (until
+    `purgeAfter`) and the `groupDelete` job (until its TTL). A derived document is in its parent's space, except while
+    a move's cascade is in flight (§2.2, §6.14). Names (tasks, scripts, credentials) and upload hashes are unique per
+    space.
+14. A group has at most `GROUP_MAX_MEMBERS` members and a user is a member of at most `USER_MAX_GROUPS` groups, so a
+    user's spaces (`[userId, ...groupIds]`) never exceed 101 ids. A group being deleted holds no tasks, scripts,
+    scans (other than `deleted` tombstones), uploads or credentials, and nothing is created in or moved into it.
 
 ## 8. Limits
 
@@ -1392,43 +1725,48 @@ All limits are enforced at the earliest point listed. Values come from the named
 | messages per scan queue (ready and delayed) | `SCANTOR_SCAN_QUEUE_MAX_READY` | broker (`x-max-length`, reject-publish); the scheduler and the retry-failed publisher fill at most half of it, leaving the rest to retries ([runtime](runtime.md) §11.4, [queue](queue.md) §8) |
 | delivery limit | `SCANTOR_DELIVERY_LIMIT` | broker |
 | file size / files per analysis | `SCANTOR_MAX_FILE_BYTES` / `SCANTOR_MAX_FILES_PER_ANALYSIS` | runtime, presign |
-| storage per user | `SCANTOR_USER_STORAGE_QUOTA_BYTES` (0 = unlimited): files of the user's scans, stored test-run files, and script-run outputs (stored sizes plus the `reservedBytes` of pending outputs) | presign, `testRun` job (a test-run file beyond it is not stored), script-run part presign (403 `quotaExceeded`) |
+| storage per space | `SCANTOR_USER_STORAGE_QUOTA_BYTES` (0 = unlimited) for each personal and each group space: files of the space's scans, stored test-run files of its test runs, and outputs of its script runs (stored sizes plus the `reservedBytes` of pending outputs) | presign, `testRun` job (a test-run file beyond it is not stored), script-run part presign (403 `quotaExceeded`) |
 | task/scan config size | `SCANTOR_MAX_SCAN_CONFIG_BYTES` each | API |
 | request body | `SCANTOR_MAX_REQUEST_BYTES` | API middleware |
 | task upload (compressed) | `SCANTOR_TASK_MAX_PACK_BYTES` | API (streaming), `task pack` |
 | task files / uncompressed bytes | `SCANTOR_TASK_MAX_FILES` / `SCANTOR_TASK_MAX_BYTES` | workspace helpers, `task pack` |
-| workspace per user | `SCANTOR_WORKSPACE_MAX_BYTES` | workspace helpers |
+| workspace per space | `SCANTOR_WORKSPACE_MAX_BYTES` for each workspace (personal or group) | workspace helpers (also the target of a move) |
 | list upload | `SCANTOR_MAX_UPLOAD_BYTES` | API (streaming) |
 | workers per scan / processes per worker | `SCANTOR_MAX_WORKERS_PER_SCAN` / `SCANTOR_MAX_PROCESSES_PER_WORKER` | API, task pipeline (manifest defaults), runtime (clamps `processes` to bootstrap `limits.maxProcessesPerWorker`) |
 | minimum free work space per worker | `SCANTOR_WORKER_MIN_FREE_TMP_BYTES` | runtime (stops consuming below it, worker unhealthy) |
 | minimum free disk per node | `SCANTOR_NODE_MIN_FREE_DISK` | placement (`diskLow`), node daemon (emergency image GC) |
-| active workers per user | `user.maxWorkers` | placement |
+| active workers per space | `user.maxWorkers` (personal space) or `group.maxWorkers` (group space, 0 … 100 000) | placement (`userMaxWorkers`, `groupMaxWorkers`) |
 | image size | `SCANTOR_MAX_IMAGE_BYTES` | task pipeline |
 | query time / documents | `SCANTOR_QUERY_MAX_TIME` / `SCANTOR_QUERY_MAX_DOCS` | query API |
-| concurrent queries and exports per user | `SCANTOR_USER_MAX_CONCURRENT_QUERIES` | query/export API |
+| concurrent queries and exports | `SCANTOR_USER_MAX_CONCURRENT_QUERIES` per acting user for queries, aggregations and inline exports; per space for `export` jobs | query/export API, jobs runner |
 | concurrent `wait` requests per user | `SCANTOR_MAX_CONCURRENT_WAITS` (open test-run streams count as waits) | API |
 | running editors | `SCANTOR_EDITOR_MAX_RUNNING` | editor manager (429) |
-| concurrent workspace helpers | `SCANTOR_HELPER_CONCURRENCY` (a request waits ≤ 30 s for a slot, then 503); per user `SCANTOR_HELPER_CONCURRENCY_PER_USER` (≤ 30 s, then 429) | helper runner |
+| concurrent workspace helpers | `SCANTOR_HELPER_CONCURRENCY` (a request waits ≤ 30 s for a slot, then 503); per acting user `SCANTOR_HELPER_CONCURRENCY_PER_USER` across the personal and every group workspace (≤ 30 s, then 429) | helper runner |
 | inline export size | `SCANTOR_EXPORT_INLINE_MAX` analyses | export API |
 | test run | `limit` ≤ 50, `maxAttempts` ≤ 5, total `SCANTOR_TEST_RUN_TIMEOUT` (API, job); the job keeps one result per seq `0 … limit-1` and bounds each stored analysis (result `SCANTOR_MAX_RESULT_BYTES`, else failed; config `SCANTOR_MAX_ANALYSIS_CONFIG_BYTES`, else left out; log tail 64 KiB, attempt log tails 4 KiB, error details 16 KiB, files §4.4), since the container's output is untrusted | API, job |
-| names | task/node slugs ≤ 64, scan name ≤ 100, credential name ≤ 64, upload name ≤ 255 | API |
+| names | task/script/group/node slugs ≤ 64, qualified names `<group>/<name>` ≤ 129, scan name ≤ 100, credential name ≤ 64, upload name ≤ 255, group description ≤ 500 | API |
 | conditions per scan | 16 | reconciler |
+| group members | `GROUP_MAX_MEMBERS` (500) per group | `createGroup` (body), `addGroupMember` (update filter) |
+| groups per user | `USER_MAX_GROUPS` (100); bounds the `$in` of every access filter | `createGroup`, `addGroupMember` (checked before the write and again after it; an add that overflowed is rolled back) |
 | event message / data | 1 KiB / 8 KiB | event writer |
 | node labels | 32 | API |
 | daemon-reported sub-reports (`daemonConfig`, `info.resolver`) | 64 KiB of JSON each (the daemon caps its configuration report below it, [nodes](nodes.md) §6.12.1); larger or invalid ones are stored as null, never a refused heartbeat | node API ([api](api.md) §7.3) |
 | daemon overrides | the keys and bounds of `schemas/daemon-overrides.json`; at most 16 upstream servers, 16 root servers, 64 local domains | API (`updateNodeDaemonOverrides`), node daemon |
 | script runs | scans per run 1–20; config `SCANTOR_MAX_SCAN_CONFIG_BYTES`; secrets ≤ 32 of ≤ 8 KiB; `timeoutMs` ≤ `SCANTOR_SCRIPT_RUN_TIMEOUT`, CPUs ≤ `SCANTOR_SCRIPT_RUN_MAX_CPUS`, memory ≤ `SCANTOR_SCRIPT_RUN_MAX_MEMORY` | API, again after the build (manifest defaults) |
-| concurrent script runs | `SCANTOR_SCRIPT_RUN_CONCURRENCY` per orchestrator process, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` per user | jobs runner |
+| concurrent script runs | `SCANTOR_SCRIPT_RUN_CONCURRENCY` per orchestrator process, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` per space | jobs runner |
 | script-run log | `SCANTOR_SCRIPT_RUN_MAX_LOG_BYTES` (head 1 MiB + tail); lines ≤ 16 KiB; ingestion ≤ 1 MiB/s and 2000 lines/s per 10 s window | log writer |
 | script-run outputs | `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS` files, `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES` in total; parts 1 B–5 GiB, ≤ 10 000 | script runtime API |
 | script-run checkpoint / result | 1 MiB of JSON / `SCANTOR_MAX_RESULT_BYTES`; nesting ≤ 64 levels | script runtime API |
-| bundles | one per revision; one `bundle` job per user at a time, in the shared build slots (`SCANTOR_BUILD_CONCURRENCY`); the bundle image ≤ `SCANTOR_MAX_IMAGE_BYTES`; the step's wall-clock limit `SCANTOR_BUILD_TIMEOUT` + 30 min; kept `SCANTOR_BUNDLE_RETENTION_DAYS`; not counted toward `SCANTOR_USER_STORAGE_QUOTA_BYTES`; bundle info ≤ 4 MiB | `createRevisionBundle`, `bundle` job, task pipeline |
+| bundles | one per revision; one `bundle` job per space at a time, in the shared build slots (`SCANTOR_BUILD_CONCURRENCY`); the bundle image ≤ `SCANTOR_MAX_IMAGE_BYTES`; the step's wall-clock limit `SCANTOR_BUILD_TIMEOUT` + 30 min; kept `SCANTOR_BUNDLE_RETENTION_DAYS`; not counted toward `SCANTOR_USER_STORAGE_QUOTA_BYTES`; bundle info ≤ 4 MiB | `createRevisionBundle`, `bundle` job, task pipeline |
 
 ## 9. S3 layout
 
 One private bucket `SCANTOR_S3_BUCKET`. Keys are generated by the server only; user-supplied names appear only
 as a sanitised last segment (`safeName`: NFC, characters outside `[A-Za-z0-9._-]` replaced by `_`, at most
-128 characters, never `.` or `..`, no empty segments) and as object metadata.
+128 characters, never `.` or `..`, no empty segments) and as object metadata. Keys never name a space or a creator:
+they are keyed by the document they belong to (or its scan, task or run), so moves never touch S3 and objects are
+deleted per document by their stored key or by a prefix of their parent, never by a prefix that names a user.
+Objects written before schema version 2 keep their stored keys (§2.3), which the per-document deletes still reach.
 
 | Prefix / key | Content | Written by | Deleted by |
 |---|---|---|---|
@@ -1437,8 +1775,8 @@ as a sanitised last segment (`safeName`: NFC, characters outside `[A-Za-z0-9._-]
 | `build-logs/<revisionId>.ndjson` | task-pipeline NDJSON events | `revisionBuild` job | `taskDelete` |
 | `files/<scanId>/<seq>/<executionId>/<fileId>/<safeName>` | analysis files; metadata `x-amz-meta-file-id`, `x-amz-meta-name` (`encodeURIComponent` of the name), signed as headers of the presigned PUT and returned in its `headers` ([api](api.md) §8.3) | runtime via presigned PUT | `scanDelete` (whole `files/<scanId>/` prefix) |
 | `test-runs/<testRunId>/build.ndjson`, `test-runs/<testRunId>/log.ndjson`, `test-runs/<testRunId>/files/<seq>/<fileId>/<safeName>` | test-run logs and files | `testRun` job | lifecycle rule after `SCANTOR_TEST_RUN_RETENTION_DAYS` |
-| `exports/<userId>/<exportId>.<jsonl\|csv>` | background exports | `export` job | lifecycle rule after `SCANTOR_EXPORT_RETENTION_DAYS`, `deleteExport`, `scanDelete` |
-| `uploads/<userId>/<sha256>` | uploaded list files (immutable) | `createUpload` | `deleteUpload`, `userPurge` |
+| `exports/<scanId>/<exportId>.<jsonl\|csv>` (legacy `exports/<userId>/<exportId>.<format>`) | background exports | `export` job | lifecycle rule after `SCANTOR_EXPORT_RETENTION_DAYS`, `deleteExport`, `scanDelete` and `userPurge` (each by the export's stored key) |
+| `uploads/<uploadId>` (legacy `uploads/<userId>/<sha256>`) | uploaded list files (immutable, one object per upload document) | `createUpload` | `deleteUpload`, `userPurge` (step 90, and step 40 for the uploads an earlier purge kept), `scanDelete` (`finish`: the uploads a purge kept for the scan); each by the upload's stored key |
 | `script-runs/<scriptRunId>/source.tar.gz` | the script folder's pack at run start | `startScriptRun` / `restartScriptRun` (copied from `tmp/snapshots/`) | `scripts-gc` after `expiresAt`, `scriptDelete`, `userPurge` |
 | `script-runs/<scriptRunId>/outputs/<outputId>/<safeName>` | outputs; metadata `output-id`, `name` (`encodeURIComponent` of the name) | the script through presigned UploadPart URLs (multipart) | same as the source (whole `script-runs/<id>/` prefix) |
 | `bundles/<taskId>/<bundleId>.tar.gz` | bundle archives (gzip `docker save` of the bundle image), downloaded through presigned `application/gzip` attachments named `fileName` | `bundle` job (multipart upload of the step's fd 3) | lifecycle rule after `SCANTOR_BUNDLE_RETENTION_DAYS`; a create that replaces the bundle; a failed job attempt; `taskDelete` (whole `bundles/<taskId>/` prefix) |
@@ -1482,7 +1820,7 @@ written. Item 14 records a round-1 ruling.
    User purge deletes per scan.
 3. **`testRunAnalyses`** collection holds test-run outputs (same shape as analyses), keeping test-run
    documents small.
-4. **`uploads`** collection for list-template inputs, de-duplicated per user by SHA-256; configs reference
+4. **`uploads`** collection for list-template inputs, de-duplicated per space by SHA-256; configs reference
    uploads through fields annotated `"x-scantor": "upload"`.
 5. **`writeOnly` config values are encrypted at rest** (`scans.secrets`, `testRuns.secrets`) and stored masked
    in the config fields.
@@ -1520,21 +1858,54 @@ written. Item 14 records a round-1 ruling.
     instance id makes a restart a reset without a cleanup job. `sources` and `rejected` mirror the structure of
     `values`, because maps with dotted keys (`"dns.mode"`) are fragile in MongoDB: a later dot-path update creates a
     sibling path, and dot-path queries miss them.
+18. **Spaces as two fields, with `userId` kept as the creator** (schema version 2). `spaceId` is the one key of
+    every access filter, uniqueness index, cap, quota and purge (`$in` over at most 101 ids, §7 invariant 14), and
+    `groupId` tells a personal from a group space without a lookup; `userId` stays immutable, so the analysis query
+    scope, the script-run token MAC and every existing reader of it keep working. A single `ownerRef {kind, id}` in
+    place of `userId` (the earlier plan) would have lost the creator and changed the meaning of every `userId` reader.
+19. **Derived documents carry their parent's space** (copied at create, cascaded by moves) instead of finding it
+    through the parent: lists, worker caps, quotas, purges and group deletion stay single-collection queries on
+    `{spaceId, …}` indexes. The price is the cascade of a move, which is not transactional but idempotent (each
+    update touches only documents still elsewhere), finished by the GC for tasks and scripts and by repeating the
+    move for scans.
+20. **Memberships live on the group** (`groups.memberIds`, multikey index) rather than on the better-auth `user`
+    (which scantor writes only through better-auth) or in a membership collection: both sides are bounded
+    (`GROUP_MAX_MEMBERS`, `USER_MAX_GROUPS`), one indexed query per request yields a user's spaces, and adding or
+    removing a member is one update. They are read fresh per request, never cached, so a removal takes effect with
+    the next request.
+21. **A group that holds documents cannot be deleted** (409 `groupInUse`) instead of cascading its tasks, scans and
+    uploads away: deleting a group is an admin action that should never destroy members' work by surprise; the
+    members move or delete their resources first. The count-mark-count order with a re-check after every create or
+    move into a group closes the race without a transaction, and a refused deletion never marks the group.
+22. **A move marker on tasks and scripts** (`moving`): their folder must move between two workspaces, which no
+    MongoDB transaction covers. The document changes space first (the unique index reserves the name in the target),
+    the folder follows, the derived documents last; a crash leaves the marker, and the GC finishes or rolls back.
+    Scans, uploads and credentials own no folder and move as metadata only.
+23. **S3 keys independent of space and creator** (`uploads/<uploadId>`, `exports/<scanId>/<exportId>.<format>`):
+    moves never copy objects, and deletes go per document. Objects of older versions keep their stored keys instead
+    of being copied by the migration.
+24. **User purge deletes the personal space only**: group documents a user created belong to the group and outlive
+    their creator, whose `userId` then names a deleted user. A personal upload that a live scan of another space still
+    references is kept in the deleted user's personal space (admins only) instead of deleted, so the scan keeps running
+    and retrying, but it cannot be restarted (404); it is deleted once no live scan references it, and it is never
+    handed to another space, whose members could then read the deleted user's file.
 
 ## 12. Future extensions
 
 | Extension | Accommodation |
 |---|---|
-| Cron / recurring scans | A `schedules` collection (owner, revision ref, configs, settings, cron expression) that creates scans through `startScan`; scans gain an optional `scheduleId`. |
+| Cron / recurring scans | A `schedules` collection (space fields, creator, revision ref, configs, settings, cron expression) that creates scans through `startScan`; scans gain an optional `scheduleId`. |
 | Scan priorities | `settings.priority` field; placement ordering and queue priority. |
 | Per-user node-pool allowances | `user.allowedPools` additional field; placement filter. |
 | `ctx.memo` | Another keyed entry type in `scheduling.resolved` (≤ 64 KiB values). |
 | STS-scoped S3 credentials, multipart > 5 GiB | No data-model change; keys already per scan prefix; `AbortIncompleteMultipartUpload` already configured. |
 | Multi-arch images | `revision.image.platform` becomes an array of platforms of an index digest; placement filter checks membership. |
-| Organisations / shared tasks | Ownership is a single `userId` today; a future `ownerRef {kind, id}` can replace it, with the same scoping helper. |
+| Group roles | All members have identical access today. `memberIds` would become `members: [{id, role}]` (a multikey index on `members.id`), and the ownership helpers would check the role per operation; the space fields stay as they are. |
+| Sharing across spaces | A document is in exactly one space. Read-only shares would add `sharedWith: [spaceId]` with a multikey index, and the access filter would match `spaceId` or `sharedWith`; references in create bodies would stay same-space. |
+| Self-service groups | Groups are admin-managed. Non-admin creation needs only a `createdBy` quota and a role (above); the collection already records `createdBy`. |
 | Time-series metrics history | A capped or time-series collection fed by the metrics component. |
 | Additional upload kinds (CIDR files, seeds) | `uploads.kind` enum; templates reference them through `"x-scantor": "upload"`. |
 | Editor kinds (JupyterLab, terminal) | an `editors.kind` field selecting image and flags; the cookie already binds `startedAt`. |
 | Scheduled scripts, queue reasons on runs | A schedule document calling the run start service; an optional `scriptRuns.queuedReason` ([scripts](scripts.md) §16). |
-| Bundle list, DELETE route, bundles with configs chosen at creation | Bundle documents already carry ids, owner and task indexes; a `bundles` list route and `DELETE` need no data-model change, and configs baked at creation would be a field of the bundle info, not of the document. |
+| Bundle list, DELETE route, bundles with configs chosen at creation | Bundle documents already carry ids, space and task indexes; a `bundles` list route and `DELETE` need no data-model change, and configs baked at creation would be a field of the bundle info, not of the document. |
 | Idempotent output part reservations | `outputs[].parts: [{partNumber, bytes}]` replacing the single `reservedBytes` counter. |

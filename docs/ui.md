@@ -4,7 +4,8 @@ This document specifies the web UI of the orchestrator: a Nuxt 4 single-page app
 Nuxt UI 4 (UDashboard* layout components, UTable, UForm + zod) that follows agentor's dense, dark-first
 developer-tool look. It defines the `app/` structure, the navigation, every page with its content, data
 sources (by `operationId` from [api](api.md)) and actions, the JSON-Schema form renderer used for task,
-scan and analysis configs, the polling/SSE strategy, the central fetch wrapper and error toasts, theme,
+scan and analysis configs, how spaces and groups appear (group filters, group selects, badges, moves and the
+admin group pages), the polling/SSE strategy, the central fetch wrapper and error toasts, theme,
 accessibility rules that the Playwright suite depends on, icons, security headers and local UI state.
 Server routes, resource shapes and states are defined in [api](api.md) and [data model](data-model.md);
 this document never redefines them.
@@ -95,7 +96,9 @@ orchestrator/app/
                                   json-pointer.ts, ansi.ts, navigation.ts, schema-subset.ts, download.ts,
                                   clipboard.ts, consent.ts (OAuth consent access levels), dialog.ts (modal
                                   focus), ui-prefs.ts (§14 store shape), bundles.ts (§5.9 bundle helpers),
-                                  tunnel.ts (the copy of the tunnel notices, §3.2)
+                                  tunnel.ts (the copy of the tunnel notices, §3.2), groups.ts (group filter
+                                  values and their list query, space queries, qualified labels, editor links,
+                                  the new-scan group default, the move texts, §5.25)
 ```
 
 Types and validation schemas are shared with the server, never duplicated in `app/`:
@@ -117,12 +120,12 @@ Pages call their composables directly; there is no event relaying through layout
 | Area | Components |
 |---|---|
 | Shell | `AppSidebar`, `AppLogo`, `ThemeToggle`, `UserMenu`, `RefreshButton`, `SidebarCollapseButton` |
-| Common | `StatusBadge` (kind + state → color/icon/label from `utils/status.ts`), `IdChip` (short id + copy), `CopyButton`, `RelativeTime`, `DurationText`, `BytesText`, `JsonView` (text-only, collapsible, long-string truncation), `InlineCodeText` (template and schema descriptions with Markdown code spans as `<code>`, everything else plain text), `CodeBlock`, `LogView` (ANSI-stripped, follow toggle), `EmptyState`, `ConfirmModal`, `SecretRevealModal` (token/key shown once), `KeyValueEditor`, `FileDropZone`, `LoadMoreButton`, `NumberInput` (`UInputNumber` whose increment and decrement buttons have tooltips; used instead of it everywhere), `CloseButton` (the `#close` slot of every `UModal` and `USlideover`, with its tooltip) |
+| Common | `StatusBadge` (kind + state → color/icon/label from `utils/status.ts`), `IdChip` (short id + copy), `GroupBadge` (the space of a resource: the group's name linking to that kind's list filtered to the group, or an outlined "personal"; for admins "personal · <owner>" on another user's resource), `GroupSelect` (the space a created or moved resource lands in, §5.25), `GroupFilter` (the space filter of a list, §5.25), `MoveModal` (§5.25), `CopyButton`, `RelativeTime`, `DurationText`, `BytesText`, `JsonView` (text-only, collapsible, long-string truncation), `InlineCodeText` (template and schema descriptions with Markdown code spans as `<code>`, everything else plain text), `CodeBlock`, `LogView` (ANSI-stripped, follow toggle), `EmptyState`, `ConfirmModal`, `SecretRevealModal` (token/key shown once), `KeyValueEditor`, `FileDropZone`, `LoadMoreButton`, `NumberInput` (`UInputNumber` whose increment and decrement buttons have tooltips; used instead of it everywhere), `CloseButton` (the `#close` slot of every `UModal` and `USlideover`, with its tooltip) |
 | Schema forms | `SchemaForm`, `SchemaField` (dispatcher), `StringField`, `NumberField`, `BooleanField`, `EnumField`, `ArrayField`, `ObjectField`, `MapField`, `UnionField` (discriminated unions), `UploadField`, `JsonField`, `SchemaTable` (read-only schema viewer) |
-| Tasks | `TaskTable`, `TaskHeader`, `TaskWorkspaceCard`, `TaskFilesBrowser`, `RevisionTable`, `RevisionFacts`, `BuildLog`, `BuildErrors`, `DescribeView`, `PublishModal`, `BundleModal`, `TestRunPanel`, `TestRunAnalysisSlideover`, `WizardSourceStep`, `WizardLanguageStep`, `WizardTemplateStep`, `WizardNameStep`, `WizardGitStep`, `WizardUploadStep` |
+| Tasks | `TaskTable`, `TaskHeader`, `TaskWorkspaceCard`, `TaskFilesBrowser`, `RevisionTable`, `RevisionFacts`, `BuildLog`, `BuildErrors`, `DescribeView`, `PublishModal`, `BundleModal`, `TestRunPanel`, `TestRunAnalysisSlideover`, `WizardSourceStep`, `WizardLanguageStep`, `WizardTemplateStep`, `WizardNameStep`, `WizardGitStep`, `WizardUploadStep`, `GitCredentialModal` (§5.7) |
 | Scans | `ScanTable`, `ScanHeader`, `ScanControls`, `ScanProgress`, `ScanStats`, `ScanHealth`, `ConditionItem`, `ScanSettingsCard`, `ScanResultsTable`, `ResultsFilterBar`, `AnalysisSlideover`, `AttemptsTable`, `FileChip`, `QueryConsole`, `ExportsPanel`, `ExportModal`, `ScaleModal`, `RestartModal`, `WorkersTable`, `InflightTable`, `WorkerLogsModal`, `EventTimeline`, `NewScanForm`, `RevisionPicker`, `SettingsFields`, `EstimateBadge` |
 | Scripts | `ScriptTable`, `ScriptRunsTable`, `ScriptRunForm`, `ScriptScanPicker`, `ScriptSecretsField`, `ScriptRunRestartModal`, `RunScriptModal`, `FilesBrowser` (shared with `TaskFilesBrowser`) |
-| Admin | `NodeTable`, `NodeFormModal`, `NodeJoinModal`, `NodeResolverCard`, `NodeDaemonConfigTable`, `NodeDaemonOverridesModal`, `UserTable`, `UserFormModal`, `BanUserModal`, `ToolCard`, `JobsTable` |
+| Admin | `NodeTable`, `NodeFormModal`, `NodeJoinModal`, `NodeResolverCard`, `NodeDaemonConfigTable`, `NodeDaemonOverridesModal`, `UserTable`, `UserFormModal`, `BanUserModal`, `GroupTable`, `GroupFormModal`, `GroupMembersTable`, `UserPicker`, `ToolCard`, `JobsTable` |
 | Account | `ProfileSection`, `PasswordSection`, `PasskeysSection`, `SessionsSection`, `EditorSection`, `ApiKeysSection`, `McpAccessSection`, `OAuthAppsSection`, `CredentialsTable`, `CredentialFormModal` |
 | Catalog | `TemplateCard` |
 
@@ -142,7 +145,8 @@ Pages call their composables directly; there is no event relaying through layout
 │ │ ── Access ──                             │ │                                                                   │
 │ │ CLI & MCP access · Git credentials       │ │                                                                   │
 │ │ ── Admin ── (admins only)                │ │                                                                   │
-│ │ Nodes (offline n) · Users · Admin tools  │ │                                                                   │
+│ │ Nodes (offline n) · Users · Groups ·     │ │                                                                   │
+│ │ Admin tools                              │ │                                                                   │
 │ │ ── (bottom) API docs ↗                   │ │                                                                   │
 │ │ #footer: UserMenu (avatar, name, admin   │ │                                                                   │
 │ │   badge, email) → Account · Sign out     │ │                                                                   │
@@ -170,13 +174,14 @@ Defined once in `app/utils/navigation.ts` (a `.ts` file, hence the icon scan glo
 | Workspace | Overview | `/` | `i-lucide-layout-dashboard` | – | all |
 | | Tasks | `/tasks` | `i-lucide-package` | – | all |
 | | Scripts | `/scripts` | `i-lucide-file-code-2` | – | all |
-| | Scans | `/scans` | `i-lucide-radar` | count of the caller's scans in `creating`/`running`/`paused` | all |
+| | Scans | `/scans` | `i-lucide-radar` | count of the scans of the caller's spaces (personal space and groups, `listScans?mine=true`, also for admins) in `creating`/`running`/`paused` | all |
 | | Templates | `/templates` | `i-lucide-layout-template` | – | all |
 | | Editor | `/editor` | `i-lucide-code` | – | `features.editor` (false through the tunnel) |
 | Access | CLI & MCP access | `/account/access` | `i-lucide-terminal` | – | all |
 | | Git credentials | `/account/credentials` | `i-lucide-key-round` | – | all |
 | Admin | Nodes | `/admin/nodes` | `i-lucide-server` | offline nodes (color error) | admins |
 | | Users | `/admin/users` | `i-lucide-users` | – | admins |
+| | Groups | `/admin/groups` | `i-lucide-group` | – | admins |
 | | Admin tools | `/admin/tools` | `i-lucide-wrench` | – | admins (through the tunnel without the tool cards, §5.20) |
 | (bottom) | API docs ↗ | `/api/docs` (new tab) | `i-lucide-book-open` | – | all |
 
@@ -203,33 +208,41 @@ again); **tunnel** `false` = not offered through the tunnel (the server refuses 
 | `/setup` | `pages/setup.vue` | auth false | `getSetupStatus`, `createSetupAdmin`, `createSetupPasskeyToken` |
 | `/oauth/consent` | `pages/oauth/consent.vue` | auth false (requires a session; redirects to login keeping the query) | better-auth `oauth2/public-client`, `oauth2/consent` |
 | `/` | `pages/index.vue` | | `listScans`, `listTasks`, `getHealth`, `listNodes` (admin) |
-| `/tasks` | `pages/tasks/index.vue` | | `listTasks` |
-| `/tasks/new` | `pages/tasks/new.vue` | | `listLanguages`, `listScaffolds`, `listTemplates`, `createTask`, `importGitTask`, `uploadTask`, `listCredentials` |
-| `/tasks/:taskId` | `pages/tasks/[taskId]/index.vue` | | `getTask`, `getTaskWorkspace`, `listRevisions`, `listTaskFiles`, `readTaskFile`, `testTask`, `streamTestRun`, `listTestRuns`, `getTestRun`, `cancelTestRun`, `publishRevision`, `pullGitTask`, `deleteTask`, `listScans` |
+| `/tasks` | `pages/tasks/index.vue` | | `listTasks`, `listGroups` |
+| `/tasks/new` | `pages/tasks/new.vue` | | `listLanguages`, `listScaffolds`, `listTemplates`, `listGroups`, `createTask`, `importGitTask`, `uploadTask`, `listCredentials` |
+| `/tasks/:taskId` | `pages/tasks/[taskId]/index.vue` | | `getTask`, `getTaskWorkspace`, `listRevisions`, `listTaskFiles`, `readTaskFile`, `testTask`, `streamTestRun`, `listTestRuns`, `getTestRun`, `cancelTestRun`, `publishRevision`, `pullGitTask`, `listCredentials` (credential chooser), `moveTask`, `deleteTask`, `listScans`, `listUploads`, `createUpload` |
 | `/tasks/:taskId/revisions/:revision` | `pages/tasks/[taskId]/revisions/[revision].vue` | | `getRevision`, `getRevisionBuildLog`, `downloadRevisionSource`, `getRevisionBundle`, `createRevisionBundle` |
-| `/scripts` | `pages/scripts/index.vue` | | `listScripts` |
-| `/scripts/new` | `pages/scripts/new.vue` | | `createScript` |
-| `/scripts/:scriptId` | `pages/scripts/[scriptId]/index.vue` | | `getScript`, `listScriptFiles`, `readScriptFile`, `listScriptRuns`, `startScriptRun`, `listScans`, `getScan`, `deleteScript`, `downloadScriptWorkspace` (link) |
+| `/scripts` | `pages/scripts/index.vue` | | `listScripts`, `listGroups` |
+| `/scripts/new` | `pages/scripts/new.vue` | | `listGroups`, `createScript` |
+| `/scripts/:scriptId` | `pages/scripts/[scriptId]/index.vue` | | `getScript`, `listScriptFiles`, `readScriptFile`, `listScriptRuns`, `startScriptRun`, `listScans`, `getScan`, `moveScript`, `deleteScript`, `downloadScriptWorkspace` (link) |
 | `/scripts/:scriptId/runs/:runId` | `pages/scripts/[scriptId]/runs/[runId].vue` | | `getScriptRun`, `getScriptRunLogs`, `cancelScriptRun`, `restartScriptRun`, `getScriptRunOutputDownload` and `getScriptRunSourceDownload` (links with `redirect=true`), `getScript` |
 | `/editor` | `pages/editor.vue` | tunnel false | `getEditor`, `createEditorSession`, `stopEditor` |
-| `/scans` | `pages/scans/index.vue` | | `listScans` |
-| `/scans/new` | `pages/scans/new.vue` | | `listTasks`, `listRevisions`, `getRevision`, `listUploads`, `createUpload`, `estimateTemplate`, `startScan` |
-| `/scans/:scanId` | `pages/scans/[scanId].vue` | | `getScan`, lifecycle operations, `listScripts` ("Run script"), `listAnalyses`, `getAnalysis`, `queryAnalyses`, `aggregateAnalyses`, `listScanWorkers`, `listInflightAnalyses`, `getWorkerLogs`, `listScanEvents`, `exportScan`, `listExports`, `getExport`, `deleteExport`, `getFileDownload`, `getJob`, `getRevision` |
+| `/scans` | `pages/scans/index.vue` | | `listScans`, `listTasks`, `getTask`, `listGroups`, lifecycle operations, `moveScan` |
+| `/scans/new` | `pages/scans/new.vue` | | `listTasks`, `listRevisions`, `getRevision`, `listGroups`, `getGroup` and `getAccount` (the privileged permission of the scan's space), `listUploads`, `createUpload`, `estimateTemplate`, `startScan` |
+| `/scans/:scanId` | `pages/scans/[scanId].vue` | | `getScan`, lifecycle operations, `moveScan`, `listScripts` ("Run script"), `listAnalyses`, `getAnalysis`, `queryAnalyses`, `aggregateAnalyses`, `listScanWorkers`, `listInflightAnalyses`, `getWorkerLogs`, `listScanEvents`, `exportScan`, `listExports`, `getExport`, `deleteExport`, `getFileDownload`, `getJob`, `getScanRevision` |
 | `/templates` | `pages/templates.vue` | | `listTemplates`, `estimateTemplate` |
-| `/account` | `pages/account/index.vue` | | `getAccount`, `updateAccount`, `setAccountPassword`, `removeAccountPassword`, better-auth password/email/passkey/session endpoints, `getEditor`, `stopEditor` |
+| `/account` | `pages/account/index.vue` | | `getAccount`, `updateAccount`, `setAccountPassword`, `removeAccountPassword`, better-auth password/email/passkey/session endpoints, `listGroups`, `getEditor`, `stopEditor` |
 | `/account/access` | `pages/account/access.vue` | | `listApiKeys`, `createApiKey`, `deleteApiKey`, `listOAuthApps`, `revokeOAuthApp`, `getInstanceInfo` |
-| `/account/credentials` | `pages/account/credentials.vue` | | `listCredentials`, `createCredential`, `updateCredential`, `deleteCredential` |
+| `/account/credentials` | `pages/account/credentials.vue` | | `listGroups`, `listCredentials`, `createCredential`, `updateCredential`, `moveCredential`, `deleteCredential` |
 | `/admin/nodes` | `pages/admin/nodes/index.vue` | admin | `listNodes`, `createNode`, `updateNode`, `deleteNode`, `rotateNodeToken`, `revokeNodeToken`, `getNodeJoin` |
 | `/admin/nodes/:nodeId` | `pages/admin/nodes/[nodeId].vue` | admin | `getNode`, `listNodeWorkers`, `listNodeEvents`, `updateNodeDaemonOverrides`, `deleteNodeDaemonOverrides` |
 | `/admin/users` | `pages/admin/users.vue` | admin | `listUsers`, `createUser`, `updateUser`, `setUserPassword`, `banUser`, `unbanUser`, `deleteUser`, `getJob` |
+| `/admin/groups` | `pages/admin/groups/index.vue` | admin | `listGroups`, `createGroup`, `deleteGroup` |
+| `/admin/groups/:groupId` | `pages/admin/groups/[groupId].vue` | admin | `getGroup`, `updateGroup`, `listUsers` (member search), `addGroupMember`, `removeGroupMember`, `deleteGroup` |
 | `/admin/tools` | `pages/admin/tools.vue` | admin | `getInstanceInfo` (`adminTools`), `createToolsSession` (navigation), `listJobs`, `getHealth` |
 
-Route parameters always use ids (`taskId`, `scanId`, `scriptId`, `runId` uuids, `revision` number), because a task
-*name* resolves only among the caller's tasks and admins open other users' tasks. A typed name in the
-address bar still works for own tasks (the API accepts it). Query parameters carry tab and drawer state:
-`?tab=<tab>` on task and scan detail, `?analysis=<seq>` opens the analysis drawer, `?revision=<ref>` pre-
-selects the revision on `/scans/new`, `?task=<name>` or `?script=<name>` on `/editor`, `?created=1` and
-`?scan=<id>[,…]` on script detail, `?redirect=<path>` on `/login`.
+Route parameters always use ids (`taskId`, `scanId`, `scriptId`, `runId`, `groupId` uuids, `revision` number),
+because a bare task *name* resolves only in the caller's personal space, the same name repeats across spaces, and
+admins open other users' tasks. A typed personal task name in the address bar still works (the API accepts it). The
+UI never puts a qualified name `<group>/<name>` into an API path (its `/` would travel as `%2F`, which proxies may
+refuse): `useTaskChoices` resolves one with `listTasks?group=<group>&q=<name>` and an exact name match (§7). Query
+parameters carry tab, drawer and filter state: `?tab=<tab>` on task and scan detail, `?analysis=<seq>` opens the
+analysis drawer, `?revision=<ref>` preselects the revision on `/scans/new` (`<task>@<N>`, with `<task>` an id, a
+personal name or `<group>/<name>`), `?task=<name>` or `?script=<name>` on `/editor`, plus `&group=<group name>` for
+a group's folder, `?created=1` and `?scan=<id>[,…]` on script detail, `?redirect=<path>` on `/login`. `?group=` is
+the group filter of `/tasks`, `/scripts` and `/scans` (`all`, `personal`, `mine`, a group id or a group name,
+§5.25), the space shown on `/account/credentials` (`personal` or a group id) and the preselected space of
+`/tasks/new`, `/scripts/new` and `/scans/new` (a group id).
 
 ### 4.1 Route middleware (`auth.global.ts`)
 
@@ -311,28 +324,33 @@ Layout and behaviour follow [mcp](mcp.md) §3.3:
 
 | Block | Content | Source |
 |---|---|---|
-| Active scans | cards for scans in `creating`, `running`, `paused`: name, `task@N`, state badge, `ScanProgress` (compact), rate, ETA, conditions icon | `listScans?state=creating,running,paused&limit=20` |
+| Active scans | cards for scans in `creating`, `running`, `paused`: name, `task@N` (qualified for a group task, `team-a/echo@3`) with the group badge of a group scan, state badge, `ScanProgress` (compact), rate, ETA, conditions icon | `listScans?state=creating,running,paused&limit=20` |
 | Needs attention | scans with `conditionsCount > 0` or `state=failed` in the last list page, with the top condition | same list + `listScans?state=failed&limit=10` |
 | Recent scans | last 10 scans (`ScanTable` compact) | `listScans?limit=10` |
-| Recent tasks | last 5 tasks: name, language, latest revision badge, "Unpublished changes" badge | `listTasks?limit=5` |
+| Recent tasks | last 5 tasks: name, group badge of a group task, language, latest revision badge, "Unpublished changes" badge | `listTasks?limit=5` |
 | Platform health (admins) | component dots for mongo, rabbitmq, s3, registry; RabbitMQ alarms; nodes online/offline/total, free capacity (the sum of `max(0, capacity − activeWorkers)` over online, uncordoned nodes, with capacity = `info.maxWorkers`, capped by the node's admin worker limit `maxWorkers` when set) | `getHealth`, `listNodes` |
 | Quick actions | New task, New scan, CLI & MCP access | – |
 
-Empty first-run state: "No tasks yet" with "Create your first task" (→ `/tasks/new`).
+Empty first-run state: "No tasks yet" with "Create your first task" (→ `/tasks/new`). The lists cover every space
+the caller can access (admins: everything), like the API defaults.
 
 ### 5.5 Tasks list (`/tasks`)
 
-- Toolbar: search (`q`, debounced 300 ms), language filter (`USelect` from `listLanguages`), admin-only
-  "Only mine" switch (sets `userId` to the caller).
-- `TaskTable` columns: name (link, mono), language (`UBadge`), source (`scaffold`/`upload`/`git` with
-  icon), latest revision (`@N` + state badge), "Unpublished changes" badge when `workspace.dirty`,
-  privileged badge, revisions (`revisionCount`), owner (admins), updated (relative).
+- Toolbar: search (`q`, debounced 300 ms), language filter (`USelect` from `listLanguages`), `GroupFilter`
+  (§5.25; `?group=`, which the address bar follows).
+- `TaskTable` columns: name (link, mono), group (`GroupBadge`, linking to `/tasks?group=<id>`; also in the
+  compact table), language (`UBadge`), source (`scaffold`/`upload`/`git` with icon), latest revision (`@N` +
+  state badge), "Unpublished changes" badge when `workspace.dirty`, privileged badge, revisions
+  (`revisionCount`), "Created by" (for admins, and whenever a row is a group task: "you", a member's name or, for
+  admins, the email, `useUserLabels`), updated (relative).
 - Navbar action "New task". Row click → `/tasks/:taskId`.
 
 ### 5.6 New task wizard (`/tasks/new`)
 
-`UStepper` whose steps depend on the chosen source. Step 1 is always **Source**: three cards "From a
-scaffold", "Import from git", "Upload a folder".
+A **Group** field (`GroupSelect`, §5.25) above the stepper chooses the space every source creates the task in:
+"Personal" by default, `?group=<id>` preselects, hidden for a user without groups. `UStepper` whose steps depend on
+the chosen source. Step 1 is always **Source**: three cards "From a scaffold", "Import from git", "Upload a
+folder".
 
 **From a scaffold** (source → language → template → name):
 
@@ -342,46 +360,51 @@ scaffold", "Import from git", "Upload a folder".
 | Template | cards for every template the language's scaffold supports: title, description, example analysis config (JsonView, compact), "pins inputs" badge when `resolves`; plus a "Custom schedule" card (template `custom`: generator stub) | `listTemplates` ∩ `listScaffolds[language].templates` |
 | Name | `name` (slug rules from `#shared/schemas/tasks`: `^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`, not a reserved name, live validation), `description` (≤ 500) | – |
 
-"Create task" → `createTask {name, language, template, description}` → `/tasks/:id` with a success
-banner offering "Open in editor", "Start test run" and "Publish". `409 alreadyExists` → inline under name.
+"Create task" → `createTask {name, language, template, description, group}` → `/tasks/:id` with a success
+banner offering "Open in editor", "Start test run" and "Publish". `409 alreadyExists` → inline under name, naming
+the space ("A task with this name already exists in team-a." or "… in your personal space.").
 
 **Import from git**: `url` (https only, no userinfo, no leading `-`: zod with the request schema's `gitUrl`, so such URLs are rejected before any request), `ref` (default `HEAD`), `path` (default `.`), credential
-(`USelect` from `listCredentials` + "None", link "Add a credential" → `/account/credentials` in a new
-tab) → `importGitTask`. A 200 with `imported: []` and `candidates` adds a step "Select tasks": checkbox
-list (name, language, path, "already exists" badge disables the row) → `importGitTask` with `select`. One
+(`USelect` + "None" from `listCredentials?group=<id>`: only credentials of the target space, because a git task
+pulls only with a credential of its own space; link "Add a credential" → `/account/credentials?group=<id>` in a new
+tab) → `importGitTask` with `group`. Changing the group resets the credential and the candidates. A 200 with
+`imported: []` and `candidates` adds a step "Select tasks": checkbox list (name, language, path, "already exists"
+or, in a group, "already exists in the group" badge disables the row) → `importGitTask` with `select`. One
 imported task → its page; several → `/tasks` with a toast. `422 gitFailed` shows `details.message` inline.
 
 **Upload a folder**: `FileDropZone` accepting `.tar.gz`/`.tgz` (the CLI `scantor push` is the main path;
 the help text shows `tar czf task.tgz -C <dir> .`), checkboxes "Publish a revision" (default on) and
 "Replace unpublished changes" (`force`, default off), optional message → `uploadTask` (body = the file,
-`Content-Type: application/gzip`, query `publish`, `force`, `message`). Result: revision → revision page,
-otherwise task page. `409 workspaceDirty` → inline with a "Replace anyway" button (retries with
-`force=true`); `422 manifestInvalid` lists `details.errors` with `BuildErrors`; `422 invalidPath` shows
-`details.path`.
+`Content-Type: application/gzip`, query `publish`, `force`, `message`, `group`: the manifest's name is looked up
+and created in the target space). Result: revision → revision page, otherwise task page. `409 workspaceDirty` →
+inline with a "Replace anyway" button (retries with `force=true`; in a group also when an untracked folder of that
+name exists in the group workspace); `422 manifestInvalid` lists `details.errors` with `BuildErrors`; `422
+invalidPath` shows `details.path`.
 
 ### 5.7 Task detail (`/tasks/:taskId`)
 
-Header (`TaskHeader`): name, language badge, source badge (git: `url@ref:path` and short commit),
-privileged badge, **"Unpublished changes"** warning badge when `workspace.dirty` (tooltip "The workspace
-differs from the latest revision"; `dirty` compares with `latestRevision.packSha256`, [api](api.md) §2),
-latest revision link with state badge.
+Header (`TaskHeader`): name, group badge of a group task, language badge, source badge (git: `url@ref:path`
+and short commit), privileged badge, **"Unpublished changes"** warning badge when `workspace.dirty` (tooltip
+"The workspace differs from the latest revision"; `dirty` compares with `latestRevision.packSha256`,
+[api](api.md) §2), latest revision link with state badge (`team-a/echo@3` for a group task).
 
 Navbar actions (icon + label; icon-only on narrow screens with the same aria-label):
 
 | Action | aria-label | Enabled when | Behaviour |
 |---|---|---|---|
-| Open in editor | "Open in editor" | `features.editor` | → `/editor?task=<name>` |
+| Open in editor | "Open in editor" | `features.editor` | → `/editor?task=<name>`, plus `&group=<group name>` for a group task |
 | Publish | "Publish revision" | always | `PublishModal`: optional message, workspace status (fresh `getTaskWorkspace`), notice when not dirty and the latest revision is `queued`, `building` or `ready` ("Publishing returns the existing revision", [api](api.md) §4.10) → `publishRevision` → revision page (live build log) |
 | Start scan | "Start scan" | `latestReadyRevision` set | → `/scans/new?revision=<taskId>@latest` |
-| Pull from git | "Pull from git" | `source.kind === 'git'` | `pullGitTask {}` → toast "Pulled <short commit>" or "Already up to date"; `409 gitDiverged` → `ConfirmModal` "Local changes or a non-fast-forward remote. Overwrite the workspace?" → `pullGitTask {force: true}` |
+| Pull from git | "Pull from git" | `source.kind === 'git'` | `pullGitTask {}` → toast "Pulled <short commit>" or "Already up to date"; `409 gitDiverged` → `ConfirmModal` "Local changes or a non-fast-forward remote. Overwrite the workspace?" → `pullGitTask {force: true}`; `409 invalidState` with `details.reason` `credentialNotInSpace` (the task or its credential moved) → `GitCredentialModal` "Choose a git credential" (the credentials of the task's space, or "None (public repository)"; for another user's personal task, which only admins reach, it lists `listCredentials?userId=<ownerId>` and shows "Only the owner can add a credential to their personal space." instead of "Add a credential") → `pullGitTask {credentialId}`, which stores the choice once the pull succeeds |
 | Download workspace | "Download workspace" | always | anchor to `downloadTaskWorkspace` (`download` attribute) |
+| Move task | "Move task" | always | `MoveModal` (§5.25) → `moveTask` → the page shows the moved task |
 | Delete task | "Delete task" | always | `ConfirmModal` (type the task name) → `deleteTask` → 202 → `/tasks` with toast; `409 taskInUse` → toast "A scan still uses this task" with "Show active scans" (`/scans?task=<taskId>&state=creating,running,paused`, §5.11) |
 
 Tabs (`?tab=`):
 
 | Tab | Content |
 |---|---|
-| `overview` (default) | description; workspace card (files, size, pack hash short, `checkedAt`, "Check now" → `getTaskWorkspace`); latest and latest ready revision cards; source details; recent scans of this task (`listScans?task=<id>&limit=10`); recent test runs (`listTestRuns?limit=5`) |
+| `overview` (default) | description; workspace card (files, size, pack hash short, `checkedAt`, "Check now" → `getTaskWorkspace`); latest and latest ready revision cards; source details with "Group" (`GroupBadge`) and "Created <time> by <creator>"; recent scans of this task (`listScans?task=<id>&limit=10`); recent test runs (`listTestRuns?limit=5`) |
 | `files` | `TaskFilesBrowser`: left tree from `listTaskFiles?recursive=true` (≤ 5000 entries, `truncated` notice), right read-only viewer from `readTaskFile` (UTF-8 in a mono `CodeBlock` with line numbers; base64 content shows "Binary file, N bytes"; `truncated` notice above 1 MiB). A source switch "Workspace / Revision N" passes `revision`. A prominent "Open in editor" link; the UI does not edit files itself. |
 | `revisions` | `RevisionTable` from `listRevisions` (number/ref, state badge, source kind, pack hash short, privileged, errors count, created, duration) with a state filter; row → revision page. The list is not polled: it is re-read when the polled task shows a published or changed revision (`latestRevision`, `latestReadyRevision` or `revisionCount` differ) and by "Refresh", which re-reads the task and the list; the files tab's source switch uses the same list |
 | `test` | `TestRunPanel` (§5.8) |
@@ -405,6 +428,11 @@ Tabs (`?tab=`):
   description exists yet, the forms start in raw JSON mode with `{}`. After a run, if the test run's
   `description.schemas` differ, a banner says "Schemas changed in your workspace; the form now uses the
   new schemas" and the forms re-render.
+- Upload fields (`UploadField`) list the uploads of the task's space, because a test run references only uploads
+  of its task's space: `?group=<id>` for a group task, `?userId=<ownerId>` for another user's personal task (admins),
+  otherwise the caller's personal space. For another user's personal task "Upload a list" is disabled with the note
+  "Only uploads of the owner's personal space fit; a new upload would land in your own personal space." The upload
+  fields of the new scan form follow the same space logic (§5.12).
 - Mode "One analysis" sends `analysisConfig` (schedule skipped); mode "Schedule + run" sends `scanConfig`
   and `limit` (1–50, default 5). `maxAttempts` 1–5 (default 1), `timeoutMs` entered in seconds (default
   from the manifest).
@@ -427,9 +455,9 @@ Tabs (`?tab=`):
 
 ### 5.9 Revision detail (`/tasks/:taskId/revisions/:revision`)
 
-- Header: ref `echo@3`, state badge, message, created/started/finished and build duration, privileged
-  badge; actions "Start scan" (ready only, → `/scans/new?revision=<taskId>@<number>`), "Download source"
-  (anchor `downloadRevisionSource?redirect=true`), "Bundle" (opens `BundleModal`; enabled for ready revisions
+- Header: ref `echo@3` (`team-a/echo@3` for a group task) with the group badge, state badge, message,
+  created/started/finished and build duration, privileged badge; actions "Start scan" (ready only, →
+  `/scans/new?revision=<taskId>@<number>`), "Download source" (anchor `downloadRevisionSource?redirect=true`), "Bundle" (opens `BundleModal`; enabled for ready revisions
   that are not privileged, otherwise disabled with the reason as tooltip, `canBundle` in `utils/bundles.ts`),
   "View files" (→ task `files` tab with `revision`). "Download source" redirects to a presigned S3 URL, so it is
   disabled with a tooltip without `features.downloads` (through the tunnel); so is "Download bundle" below, while
@@ -462,16 +490,28 @@ Tabs (`?tab=`):
 
 ### 5.10 Editor (`/editor`)
 
+- The editor shows the caller's personal workspace and, mounted when it starts, the group workspace of every group
+  the caller is a member of at `/home/coder/groups/<group name>` ([editor](editor.md)).
 - On mount `getEditor`. "Open" requests `createEditorSession {open: <task name from ?task>}` or
-  `{openScript: <script name from ?script>}` (an unknown script shows the phase `scriptMissing`); the returned
+  `{openScript: <script name from ?script>}`, plus `group: <group name>` from `?group=` for a group's folder (the
+  UI never sends a qualified name). An unknown task or script shows the phase `taskMissing` or `scriptMissing`,
+  whose text names the group ("The group <g> has no task of this name, or you are not a member of it."); the returned
   `url` (`<SCANTOR_EDITOR_URL>/_auth?code=…`, valid 60 s, single use) becomes the `src` of a full-height
   `<iframe title="Editor" allow="clipboard-read; clipboard-write">` inside the panel body. The editor
   origin is same-site with the dashboard, so its host-only cookie works inside the frame ([editor](editor.md)).
 - While the editor is `starting`: placeholder "Editor is starting…" with a spinner; poll `getEditor`
   every 2 s; once `running`, request a fresh session URL (codes expire) and mount the iframe.
-- Navbar: state badge, idle timeout ("stops after N min idle", from `idleTimeoutMs`), "Open in new tab"
+- Navbar: state badge, a "<n> groups" badge (`data-testid="editor-groups"`, tooltip: the mounted groups from
+  `getEditor.groups`), idle timeout ("stops after N min idle", from `idleTimeoutMs`), "Open in new tab"
   (requests a fresh session URL, then `window.open(url, '_blank', 'noopener')`), "Stop editor" (aria "Stop
   editor", `ConfirmModal`) → `stopEditor`.
+- Groups that changed since the start: mounts are fixed when the editor starts, so joining a group needs a restart
+  (leaving one, or the group's deletion, stops the editor on the server). While `getEditor.restartRequired` is true,
+  a "Restart editor" navbar button and an alert "Your groups changed" (`data-testid="editor-restart-notice"`)
+  appear. "Restart editor" asks for confirmation (open tabs reconnect, unsaved changes in them are lost), then runs
+  `stopEditor` and `createEditorSession` for the same folder. A `409 invalidState` with `details.restartRequired`
+  from `createEditorSession` (a group joined after the start) shows the phase `groupNotMounted`: "The group <g> is
+  not in the editor yet" with "Restart editor".
 - A start failure (`error` of `getEditor`, the last `editors.error`, [api](api.md) §4.18) renders as an alert
   with "Retry". `429 tooManyRequests` from `createEditorSession` (all `SCANTOR_EDITOR_MAX_RUNNING` editor
   slots busy) renders as an alert "Too many editors are running; try again later".
@@ -482,16 +522,18 @@ Tabs (`?tab=`):
 
 - Toolbar: state filter (`USelectMenu` multiple over scan states, default all except `deleting`/
   `deleted`), task filter (`USelectMenu` over `listTasks?q=<typed text>`, debounced 300 ms, so every task can
-  be found; the remembered or linked task is loaded with `getTask` to show its name), admin "Only mine"
-  switch. The filters are
-  remembered (§14); `?task=<taskId>` and `?state=<state,…>` take precedence over the remembered ones and are
-  dropped from the URL at the first filter change.
-- `ScanTable` columns: name (or short id) + id chip, `task@N` link, state badge (+ amber triangle with
-  `conditionsCount` when > 0), progress bar + `terminal / total` + percent, rate (`stats.ratePerMin` /min),
-  ETA, `workers × processes`, owner (admins; `userId` resolved to an email through a cached `getUser`),
-  created (relative), completed (relative).
-- Row actions (`UDropdownMenu`, aria "Scan actions"): Open, Pause, Resume, Cancel, Restart, Delete, each
-  enabled per `scanActions(scan)`.
+  be found; group tasks are labelled `<group>/<name>`, because names repeat across spaces; the remembered or
+  linked task is loaded with `getTask` to show its name), `GroupFilter` (§5.25). The filters are
+  remembered (§14); `?task=<taskId>`, `?state=<state,…>` and `?group=<…>` take precedence over the remembered ones
+  and are dropped from the URL at the first filter change.
+- `ScanTable` columns: name (or short id) + id chip, group (`GroupBadge`, also in the compact table), `task@N`
+  link (`revision.ref`, qualified for a group task; plain text when the task lies in a space the caller cannot
+  access, [api](api.md) §4.13), state badge (+ amber triangle with `conditionsCount` when
+  > 0), progress bar + `terminal / total` + percent, rate (`stats.ratePerMin` /min), ETA, `workers × processes`,
+  "Created by" (for admins, and whenever a row is a group scan; `useUserLabels`), created (relative), completed
+  (relative).
+- Row actions (`UDropdownMenu`, aria "Scan actions"): Open, Pause, Resume, Cancel, Restart, Move, Delete, each
+  enabled per `scanActions(scan)`; Move (`MoveModal`, §5.25) in every state but `deleting` and `deleted`.
 - Navbar action "New scan". Polls every 10 s (§9).
 
 ### 5.12 New scan form (`/scans/new`)
@@ -500,13 +542,21 @@ Sections in one `UForm` (static parts validated by `startScanBody` from `#shared
 parts by the JSON-Schema validator, §6):
 
 1. **Revision**: `RevisionPicker`: task (`USelectMenu` searching `listTasks?q=<typed text>`, debounced 300
-   ms; the task of `?revision=` is loaded by id or name with `getTask`) → revision (`USelect`:
+   ms, group tasks labelled `<group>/<name>`; the task of `?revision=` is loaded by id or personal name with
+   `getTask`, a qualified name with `listTasks?group=&q=`, §4) → revision (`USelect`:
    "latest" + ready revisions from `listRevisions?state=ready`) → `getRevision` loads the description.
    Choosing another task starts at "latest" again; only the answer to the latest task and revision choice
    is applied.
-   Shows language, schedule kind (`template: tranco` / `custom`), privileged badge, and a warning when the
-   user lacks `canRunPrivileged` (from `getAccount`) for a privileged revision (start disabled).
-2. **Name** (optional, ≤ 100).
+   Shows the group badge of a group task, language, schedule kind (`template: tranco` / `custom`), privileged
+   badge, and a warning when the scan's space lacks the privileged-task permission for a privileged revision
+   (start disabled): the caller's `canRunPrivileged` (`getAccount`) for a personal scan, the group's
+   (`getGroup`, which members may read) for a group scan. A revision of another user's personal task (which only
+   admins can pick) is refused with "This task is in another user's personal space. Scans start only on tasks of
+   your personal space or of a group.", and Start stays disabled.
+2. **Name and group**: name (optional, ≤ 100) and `GroupSelect` (§5.25). The group defaults to the revision's
+   task's group, else Personal, and follows a revision change; `?group=` overrides it for the first revision. The
+   body always carries `group` (an id, or `null` for personal). Upload fields list and create the uploads of the
+   chosen group (`?group=`), or of the caller's personal space.
 3. **Task config**: `SchemaForm` on `description.schemas.taskConfig` with "Edit as JSON" toggle.
 4. **Scan config**: `SchemaForm` on `description.schemas.scanConfig` with "Edit as JSON" toggle;
    `"x-scantor": "upload"` fields render `UploadField` (select an existing upload from `listUploads` or
@@ -525,7 +575,8 @@ parts by the JSON-Schema validator, §6):
    `tooLarge` → error "Above the instance maximum" and Start disabled. `confirmationRequired` → a required
    checkbox "I want to start about N analyses" which sets `confirm: true`. Custom schedules show "The
    number of analyses is known after scheduling starts".
-8. **Summary + Start scan** (aria "Start scan") → `startScan` → `/scans/:id`.
+8. **Summary + Start scan** (aria "Start scan"; the summary line names the target: the group or "personal") →
+   `startScan` → `/scans/:id`.
 
 Errors: `422 configInvalid` maps `details.issues[].path` (JSON pointers) onto form fields (§6.4) and
 scrolls to the first; `422 confirmationRequired` (race with a changed estimate) shows the checkbox with
@@ -535,10 +586,14 @@ scan (restart is server-side, §5.13).
 
 ### 5.13 Scan detail (`/scans/:scanId`)
 
-**Header** (`ScanHeader`): name (or id), id chip, link to `task@N` revision, state badge with
-`stateReason` ("Paused: failure rate", "Failed: scheduling failed", …), round badge when `round > 1`,
-privileged badge when `revision.privileged`, "Restarted from <link>" when `clonedFrom`, owner (admins),
-created/started/completed (relative with absolute tooltip).
+**Header** (`ScanHeader`): name (or id), id chip, `GroupBadge` (for admins "personal · <owner>" on another user's
+scan), link to `task@N` revision (qualified for a group task; plain text when the task lies in a space the caller
+cannot access), state badge with `stateReason` ("Paused: failure
+rate", "Failed: scheduling failed", …), round badge when `round > 1`, privileged badge when
+`revision.privileged`, "Restarted from <link>" when `clonedFrom`, "Created by <creator>" (for admins and group
+scans), created/started/completed (relative with absolute tooltip). A scan that is not found says it does not
+exist or is in a space the caller cannot access (another user's personal space, or a group the caller is not a
+member of).
 
 **Controls** (`ScanControls`, icon + label buttons; availability from `scanActions(scan)`; disabled
 buttons show the reason as tooltip):
@@ -550,7 +605,8 @@ buttons show the reason as tooltip):
 | Scale | "Scale scan" | `creating`, `running`, `paused` | `ScaleModal`: workers, processes (bounds from `/api/info` limits), derived resource totals → `scaleScan` |
 | Cancel | "Cancel scan" | `creating`, `running`, `paused` | `ConfirmModal` ("In-flight analyses are aborted; queued ones are dropped") → `cancelScan` |
 | Retry failed | "Retry failed analyses" | `running`, `completed`, `failed`, `cancelled` with `scheduling.state ∈ {done, failed}` (not `retrying`: no retry job active) and `stats.failed + stats.lost > 0` | `ConfirmModal` ("Retry up to N failed or lost analyses in round R+1. Lost analyses without a stored config and cancelled analyses are not retried; restart the scan for those.") → `retryFailedAnalyses` → job progress inline (`getJob` every 2 s); `409 nothingToRetry` → toast |
-| Restart | "Restart scan" | all except `deleting`, `deleted` | `RestartModal`: name (default "<name> (restart)"), workers, processes → `restartScan` → navigate to the new scan |
+| Restart | "Restart scan" | all except `deleting`, `deleted` | `RestartModal` (the new scan stays in the same group or personal space): name (default "<name> (restart)"), workers, processes → `restartScan` → navigate to the new scan |
+| Move | "Move scan" | all except `deleting`, `deleted` (tooltip "Deleted scans cannot be moved") | `MoveModal` (§5.25) → `moveScan` → the page shows the moved scan |
 | Delete | "Delete scan" | `completed`, `failed`, `cancelled` | `ConfirmModal` (type the scan name or id) → `deleteScan` → `/scans` + toast; the job continues server-side |
 | Export | "Export results" | all except `deleting`, `deleted` | `ExportModal` (§5.13.6) |
 
@@ -570,7 +626,7 @@ Tabs (`?tab=`): `overview` (default), `results`, `query`, `workers`, `events`, `
 
 | Condition | Details rendering |
 |---|---|
-| `workersPending` | `count` and a reasons table (`noNodes` "No online node matches", `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` "Your worker limit is reached", `dindUnavailable`, `diskLow`, `pullLimit`) |
+| `workersPending` | `count` and a reasons table (`noNodes` "No online node matches", `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` "The worker limit of the personal space is reached", `groupMaxWorkers` "The worker limit of the group is reached", `dindUnavailable`, `diskLow`, `pullLimit`) |
 | `crashLoop` | worker id and node (a link to the node page for admins only), exit code, OOM badge, restarts, `logTail` in a `LogView` (ANSI stripped) |
 | `imagePullFailed` | node, message |
 | `workerErrors` | worker, `ScantorError` (type, phase, message) |
@@ -596,8 +652,9 @@ Tabs (`?tab=`): `overview` (default), `results`, `query`, `workers`, `events`, `
   on while the scan is `running`).
 - `ScanResultsTable` (`UTable sticky virtualize`, fixed height): columns seq (mono), status badge, attempt,
   round (when > 1), duration, error type and message (truncated), up to four result columns (default: the
-  first four top-level properties of the Result schema from `getRevision(scan.task.id,
-  scan.revision.id).description.schemas.result`; FileRef columns render a `FileChip`), finished at.
+  first four top-level properties of the Result schema from `getScanRevision(scan.id).description.schemas.result`,
+  the pinned revision read through the scan, so it works also when the task lies in a space the caller cannot
+  access, such as a moved scan or a group scan of a personal task; FileRef columns render a `FileChip`), finished at.
 - The table requests a projection with `fields=id,seq,status,attempt,round,error.type,error.message,timings,files,<result columns>`
   so large results never load in the list. Page size 50 with "Load more" and infinite scroll
   (`afterSeq` = last seq); at most 5000 rows stay in memory, after which the table says "Use the query
@@ -608,7 +665,8 @@ Tabs (`?tab=`): `overview` (default), `results`, `query`, `workers`, `events`, `
 
 #### 5.13.3 Analysis detail (`AnalysisSlideover`)
 
-`USlideover` (right, wide) loading `getAnalysis(<scanId>-<seq>)`:
+`USlideover` (right, wide) loading `getAnalysis(<scanId>-<seq>)`, and the revision's `fileRefPaths` through
+`getScanRevision`:
 
 | Section | Content |
 |---|---|
@@ -750,16 +808,20 @@ A note links to the authoring guides ([templates](templates.md) is the internal 
 ### 5.16 Users (`/admin/users`)
 
 - `UserTable` from `listUsers` (search `q`): name, email, role badge (`admin` warning / `user` neutral
-  soft), banned badge with reason, `canRunPrivileged`, `maxWorkers` (0 = unlimited), usage (active
-  workers, tasks, scans), created. The caller's row says "(you)".
+  soft), banned badge with reason, `canRunPrivileged`, `maxWorkers` (0 = unlimited), "Personal usage" (active
+  workers, tasks, scans of the user's personal space; group resources count for their group), created. The
+  caller's row says "(you)".
 - Navbar "New user" → `UserFormModal` (`createUserBody`: email, name, password optional ≥ 8, role,
-  `canRunPrivileged`, `maxWorkers`) → `createUser`. An empty worker limit gives the user the instance
+  `canRunPrivileged`, `maxWorkers`) → `createUser`. Both apply to the user's personal space (groups have their
+  own, §5.25), which the help texts say. An empty worker limit gives the user the instance
   default (`SCANTOR_USER_MAX_WORKERS`); `updateUser` has no reset to it, so when editing, an emptied worker
   limit keeps the stored one, and the field's help says which applies.
 - Row actions: Edit (`updateUser`), Set password (`setUserPassword`), Ban (`BanUserModal`: reason, "Also
   cancel all their scans" **checked by default**, with the hint "Unchecked, their running scans continue
   until they end" ([auth](auth.md) §5.7) → `banUser {reason, cancelScans}`), Unban (`unbanUser`), Delete (`ConfirmModal`
-  typing the email → `deleteUser` → 202; the row shows the `userPurge` job progress via `getJob`; a job
+  typing the email, whose text says that the user is removed from every group, that the personal space (tasks,
+  scripts, scans, results, uploads, credentials) and the keys are deleted, and that resources the user created in a
+  group stay with the group → `deleteUser` → 202; the row shows the `userPurge` job progress via `getJob`; a job
   that fails or is cancelled shows a toast, unlocks the row so the deletion can be retried, and reloads
   the user with `getUser`). Demote,
   set password and delete are disabled on the caller's own row.
@@ -771,12 +833,12 @@ Sections (`XxxSection`, each with its own loading, error and success state, load
 
 | Section | Content and operations |
 |---|---|
-| Profile | name → `updateAccount`; email → better-auth `changeEmail`; role and limits read-only (`canRunPrivileged`, `maxWorkers`) from `getAccount` |
+| Profile | name → `updateAccount`; email → better-auth `changeEmail`; role and limits read-only (`canRunPrivileged`, `maxWorkers`, both marked "(personal space)") from `getAccount`; "Groups": `Account.groups` as group badges (tooltip: the description or the member count from `listGroups`), or "none; admins add you to groups" |
 | Password | with a password: change (`changePassword {currentPassword, newPassword, revokeOtherSessions}`); without: set (`setAccountPassword`); "Remove password" (two-step, only when `passkeyCount > 0`) → `removeAccountPassword`; `409 lastCredential` inline |
 | Passkeys | shown when `passkeysEnabled`: list (`passkey.listUserPasskeys`: name, added, device type), rename (`updatePasskey`), remove (two-step, disabled for the last credential), add (`passkey.addPasskey {name}`, placeholder "e.g. MacBook Touch ID") |
 | Sessions | `list-sessions` (device/user agent, IP, created, current marker), "Sign out other sessions" (`revoke-session` once per other session: `revoke-sessions` would also end the current one). better-auth lists sessions only for a session signed in within the last 24 h; older sessions see a hint to sign in again |
 | Notifications | ntfy push notifications (`getNotificationSettings`): "Push notifications are disabled on this instance." when `available` is false; otherwise the instance's server as a link, "Send push notifications" (switch), the topic with "Generate" (a random `scantor-<20 characters>` topic, because a topic name is its only protection on a public server), the access token (password field, empty after every save; "A token is stored. Enter a new one to replace it." and "Remove the stored token" when `tokenSet`), "Notify me about" (the trigger catalog of `shared/utils/notifications.ts`, admin-only triggers only for admins) → `updateNotificationSettings` ("Saved"; "Enter a topic to turn notifications on" client-side); the subscription URL `<server>/<topic>`; "Send test notification" (disabled without a saved topic) → `testNotification` ("Test notification sent"); a failed `lastDelivery` as "The last notification could not be delivered" |
-| Editor | shown when `features.editor` (never through the tunnel): editor state (`getEditor`), "Stop editor" (`stopEditor`) |
+| Editor | shown when `features.editor` (never through the tunnel): editor state (`getEditor`), the mounted group workspaces (`groups`), "Stop editor" (`stopEditor`); while `restartRequired`, the alert "Your groups changed" with "Open editor" (the editor page restarts it, §5.10) |
 
 ### 5.18 CLI & MCP access (`/account/access`)
 
@@ -832,12 +894,19 @@ Sections (`XxxSection`, each with its own loading, error and success state, load
 
 ### 5.19 Git credentials (`/account/credentials`)
 
-`CredentialsTable` from `listCredentials`: name, host, username, token `••••<last4>`, last used, created.
-"New credential" → `CredentialFormModal` (`kind: gitToken`, name ≤ 64, host `host[:port]`, username
-default `x-access-token`, token as password input) → `createCredential`; Edit (token optional: empty keeps
-it, but required once the host differs from the stored one, since a token is bound to its host) →
-`updateCredential`; Delete two-step → `deleteCredential`. Help text explains which host the token is sent to
-(exact host match) and that tokens are never shown again.
+The page shows the credentials of one space at a time, because a git task uses only credentials of its own space:
+a toolbar `GroupFilter` with "Personal" and the caller's groups only (`?group=<id>`, which the address bar follows;
+hidden for a user without groups) and the caption "Credentials of <space>". `CredentialsTable` from
+`listCredentials?group=<id>`: name (with "by <creator>" for a group credential), host, username, token
+`••••<last4>`, last used, created.
+"New credential" → `CredentialFormModal` (`GroupSelect` "Group", default the space shown; `kind: gitToken`, name ≤
+64, host `host[:port]`, username default `x-access-token`, token as password input) → `createCredential` (a
+credential created into another space switches the view to that space; `409 alreadyExists` names the space); Edit
+(token optional: empty keeps it, but required once the host differs from the stored one, since a token is bound to
+its host) → `updateCredential`; "Move credential <name>" (row button) → `MoveModal` (§5.25) → `moveCredential`, after
+which the row leaves the list; Delete two-step → `deleteCredential`. Help text explains which host the token is sent
+to (exact host match), that tokens are never shown again, and that a group credential is usable by every member for
+the group's git tasks while its token stays write-only for them too.
 
 ### 5.20 Admin tools (`/admin/tools`)
 
@@ -859,31 +928,38 @@ it, but required once the host differs from the stored one, since a token is bou
 
 ### 5.21 Scripts list (`/scripts`)
 
-- `ScriptTable` over `useCursorList(listScripts)` with search (`q`, debounced, aria "Search scripts") and, for
-  admins, "Only mine" (`userId`); columns name (link), language, source, latest run (state badge), owner (admins),
+- `ScriptTable` over `useCursorList(listScripts)` with search (`q`, debounced, aria "Search scripts") and
+  `GroupFilter` (§5.25; `?group=`, which the address bar follows); columns name (link), group (`GroupBadge`),
+  language, source, latest run (state badge), "Created by" (for admins, and whenever a row is a group script),
   updated. Empty state "Create your first script" → `/scripts/new`. Navbar: "New script".
 
 ### 5.22 New script (`/scripts/new`)
 
-- A form with name (slug rules of `shared/utils/slug.ts`, the reserved names refused inline) and description →
-  "Create script" → `createScript` → `/scripts/:id?created=1` (the overview then points at the editor and the runs
-  tab). `409 alreadyExists` renders inline at the name. A `CodeBlock` shows how to upload a script with the CLI.
+- A form with name (slug rules of `shared/utils/slug.ts`, the reserved names refused inline), description and
+  `GroupSelect` (§5.25; Personal by default, `?group=<id>` preselects) → "Create script" → `createScript` with
+  `group` → `/scripts/:id?created=1` (the overview then points at the editor and the runs tab). `409 alreadyExists`
+  renders inline at the name and names the space. A `CodeBlock` shows how to upload a script with the CLI (with
+  `--group <name>` while a group is chosen). The intro says that a script reads the scans of its own space.
 
 ### 5.23 Script detail (`/scripts/:scriptId`)
 
-- **Header**: name, id chip, language, owner (admins), description; navbar actions "Open in editor"
-  (`/editor?script=<name>`), "Run script" (switches to the runs tab), "Download
-  script" (`downloadScriptWorkspace`), "Delete script" (`ConfirmModal`, type the script name → `deleteScript` →
-  `/scripts` + toast; the job continues server-side).
+- **Header**: name, group badge of a group script, id chip, language, description; navbar actions "Open in editor"
+  (`/editor?script=<name>`, plus `&group=<group name>` for a group script), "Run script" (switches to the runs
+  tab), "Download script" (`downloadScriptWorkspace`), "Move script" (`MoveModal`, §5.25 → `moveScript`), "Delete
+  script" (`ConfirmModal`, type the script name → `deleteScript` → `/scripts` + toast; the job continues
+  server-side).
 - Tabs (`?tab=`, aria "Script tabs"): `overview` (default), `files`, `runs`.
-- **Overview**: folder status (files, bytes, pack hash with copy), the described config and result schemas
+- **Overview**: folder status (files, bytes, pack hash with copy), "Group" (`GroupBadge`) and "Created <time> by
+  <creator>", the described config and result schemas
   (`SchemaTable`, marked stale when `describe.packSha256 ≠ workspace.packSha256`), the `recentRuns` with state and
   progress ("Open runs").
 - **Files**: `FilesBrowser` (the generic part of `TaskFilesBrowser`, which is now a thin wrapper around it) with
   `listScriptFiles` / `readScriptFile` and an editor link; read-only like the task files (§15 decision 10).
 - **Runs**: `ScriptRunForm` beside `ScriptRunsTable` ("Script run history", `listScriptRuns`, newest first, Load
-  more). The form: `ScriptScanPicker` (multi-select of the script owner's scans through `listScans?q=…&userId=<owner>`,
-  prefilled from `?scan=<id>[,…]`, at most 20), config through `SchemaForm` when `describe.packSha256 ===
+  more). The form: `ScriptScanPicker` (multi-select of the scans of the script's space through
+  `listScans?q=…&group=<id>` for a group script or `&userId=<ownerId>` for a personal one, never the script's
+  creator, who may be another member; prefilled from `?scan=<id>[,…]`, where scans of another space are dropped
+  and reported as not found; at most 20), config through `SchemaForm` when `describe.packSha256 ===
   workspace.packSha256`, otherwise a JSON editor; `ScriptSecretsField` (name/value rows, "Add secret", values masked
   with "Show value of <NAME>", "Remove <NAME>"; never stored); settings timeout (s), CPUs, memory (MiB) and sample
   limit; buttons "Try on 100 analyses" (`settings.limit: 100`) and "Run on all" → `startScriptRun` → the run page.
@@ -891,12 +967,15 @@ it, but required once the host differs from the stored one, since a token is bou
 
 ### 5.24 Script run (`/scripts/:scriptId/runs/:runId`)
 
-- **Header**: state badge, run id chip, scans used (links to the scans), source (pack hash, "Download source" →
-  `getScriptRunSourceDownload?redirect=true`), restarted from (link), created, started, finished, duration;
-  "Back to the script".
+- **Header**: state badge, group badge of a group script's run, run id chip, scans used (links to the scans), source
+  (pack hash, "Download source" → `getScriptRunSourceDownload?redirect=true`), restarted from (link), "created <time>
+  by <starter>", started, finished, duration; "Back to the script".
 - **Actions**: "Cancel script run" (active runs, `ConfirmModal` → `cancelScriptRun`), "Run again" (every state;
   `ScriptRunRestartModal` with config and sample limit, sent only when changed; `limit` null removes it →
-  `restartScriptRun`), "Resume" (terminal runs with a checkpoint → `restartScriptRun {resume: true}`).
+  `restartScriptRun`), "Resume" (terminal runs with a checkpoint → `restartScriptRun {resume: true}`). The server
+  reuses a run's secrets only for the user who started it, so for anyone else (another member, an admin) the modal
+  lists the secret names and asks for every value again (`ScriptSecretsField`, sent as `secrets`); its submit button
+  stays disabled while one is missing.
 - **Progress** (`data-testid="script-run-progress"`): `UProgress` of `done/total` with the message.
 - **Outcome**: `BuildErrors` for `errors[]`; an error panel (`script-run-error`) with type, message and a stack trace
   ("Copy stack trace"); the result as `JsonView` (`script-run-result`); outputs (`script-run-outputs`) as download
@@ -908,8 +987,78 @@ it, but required once the host differs from the stored one, since a token is bou
   `log.droppedLines > 0` or the line numbers jump.
 
 The scan detail navbar (§5.13) has "Run script" (hidden while the scan is `deleting`/`deleted`): `RunScriptModal`
-searches the scan owner's scripts (`listScripts?userId=<scan owner>`) and navigates to
-`/scripts/:id?tab=runs&scan=<scanId>`.
+searches the scripts of the scan's space (`listScripts?group=<id>` for a group scan, `?userId=<ownerId>` for a
+personal one), because a script run reads only scans of the script's own space, and navigates to
+`/scripts/:id?tab=runs&scan=<scanId>`. Its empty state links to `/scripts/new?group=<id>` for a group scan.
+
+### 5.25 Groups and moves (`/admin/groups`, `/admin/groups/:groupId`)
+
+Every task, script, scan, upload and credential lives in a space: the personal space of one user or the space of a
+group, whose members share it ([architecture](architecture.md) §2). The UI shows the space of every resource, lets
+the caller choose it when creating or moving one, and gives admins two pages to manage groups. The groups the caller
+can choose come from the singleton `useGroups()` (§7): the caller's groups (admins: every group), without groups
+being deleted. Membership is never cached with the account.
+
+- **Badges and creators.** `GroupBadge` on rows and detail headers (tasks, scripts, scans, script runs, revisions,
+  the revision picker, the overview cards): the group's name (`i-lucide-group`, mono) linking to the list of that
+  kind filtered to the group, or an outlined "personal" (for admins "personal · <owner email>" on another user's
+  resource). The creator of a resource (`userId`) shows as "Created by" or "by <creator>" for admins and for group
+  resources: "you", a member's name (members read their group's member names with `getGroup`), the email for admins
+  (`getUser`), or the short id of a former member (`useUserLabels`, one request per user or group and page load).
+- **Group filter** (`GroupFilter`, `USelectMenu`, aria "Filter by group") on `/tasks`, `/scripts` and `/scans`:
+  "All spaces" (no selector: every space the caller can access; admins see everything), "Only mine" (admins only:
+  `mine=true`, the admin's personal space and groups), "Personal" (`userId` = the caller) and one entry per group
+  (`group=<id>`; a search input from 8 groups). `?group=` (a keyword, a group id or a group name) wins over a
+  remembered value. Once the groups are loaded, a group the caller left (or "Only mine" for a non-admin) falls back
+  to "All spaces"; before that, a remembered group id is not sent, so a stale value never answers 404. Hidden for a
+  non-admin without groups. On `/account/credentials` it offers only "Personal" and the groups (one space at a time).
+- **Group select** (`GroupSelect`, field "Group", aria-label = its label) on the new-task wizard, `/scripts/new`, the
+  new-scan form and the credential create modal: "Personal" (the caller's personal space, sent as `group: null`) and
+  the caller's groups with their member counts (admins: every group); `?group=<id>` preselects it. Hidden when there
+  is nothing to choose. A `409 alreadyExists` of a create names the space ("… already exists in team-a.").
+- **Move** (`MoveModal`, title "Move <kind> <name>"): on the task and script detail pages ("Move task", "Move
+  script"), in the scan controls ("Move scan") and the scan row menu ("Move"), and on every credential row ("Move
+  credential <name>"). The description says per kind what moves along and who loses access (`moveNotice` in
+  `utils/groups.ts`): a task folder moves with its revisions, test runs and bundles, a script folder with its runs,
+  a scan with its analyses, workers, exports and events; the scans of a task and the task of a scan keep their
+  spaces; members of the current space lose access, and open editors show a moved folder after a restart. A
+  credential moves only while no task of another space uses it. "Move to" is a `GroupSelect` whose current space is
+  marked "(current)" and disabled, and the confirm button "Move <kind>" stays disabled while the target is the
+  current space → `moveTask`, `moveScript`, `moveScan` or `moveCredential` with `{group}` (always by id). Errors
+  stay inline: `409 alreadyExists` reads "A <kind> named <name> already exists in <target>." followed by the
+  server's message, `404` "… was deleted, or you lost access", anything else (`invalidState` while a script run
+  uses the script or scan, `privilegedNotAllowed`, `payloadTooLarge`) the server's message. Success: the toast
+  "<Kind> <name> moved to <target>". A caller without groups is told that there is no other space. Uploads move
+  only through the CLI or the API (`moveUpload`).
+- **Groups list** (`/admin/groups`, admins): search by name prefix (`listGroups?q=`, the text reduced to
+  `[a-z0-9-]`, aria "Search groups"); `GroupTable` (aria "Groups") with name (link, mono) and description, members,
+  state ("deleting" while the group is marked for deletion), created, and the row menu "Group actions for <name>"
+  with Open and Delete. For a group marked for deletion, Open, the name link and row selection stay enabled, and
+  Delete becomes "Resume deletion" (confirm "Resume deleting group <name>", no name to type): `deleteGroup` answers
+  with the running deletion, resumes one whose request stopped before its job started, or clears the mark with 409
+  `groupInUse` while the group still holds resources. On an error for a marked group the list refreshes, so a
+  cleared mark shows as active again. "New group" opens `GroupFormModal` (title
+  "New group"): name (task-name rules; it never changes, because it is part of qualified names and editor paths;
+  `409 alreadyExists` "A group with this name already exists."), description, "Can run privileged tasks" and
+  "Worker limit" (empty = the instance default, 0 = unlimited) → "Create group" (`createGroup`) → the group page
+  opens to add members. Delete asks to type the name → `deleteGroup` (202, the row shows "deleting"); `409
+  groupInUse` shows the toast "Group <name> still holds resources" with the counts of `details` ("2 tasks, 1 scan
+  must be moved or deleted first.") and the action "Open group".
+- **Group page** (`/admin/groups/:groupId`, admins): navbar with "Back to groups", the name, its id chip and the
+  member count, "Refresh" and "Delete group". A Settings card (description, "Can run privileged tasks", "Worker
+  limit" with 0 = unlimited; "Save group" sends only the changed fields → `updateGroup`; a poll never overwrites what
+  the admin types); a Resources card with the counts of `usage`, where tasks, scripts, scans and credentials link to
+  their lists filtered to the group (uploads have no list); Members: "Add member" through `UserPicker` (aria "User
+  to add", a `listUsers?q=` search by name or email, debounced 300 ms, current members left out) →
+  `addGroupMember`, and `GroupMembersTable` (aria "Members of <group>") with a two-step "Remove <email> from
+  <group>" → `removeGroupMember`. The page explains that a removed member loses access at once and an editor that
+  mounts the group stops, that resources a member created stay with the group, and that new members see the group
+  in their editor after a restart. "Delete group" is disabled while the group holds resources (tooltip "Move or
+  delete the group's resources first"); otherwise `ConfirmModal` (type the name) → `deleteGroup` → the list. A
+  group marked for deletion (`group.deleting`, which only admins get) shows the warning "This group is being
+  deleted"; the settings, "Save group", the user picker, "Add member" and the members' Remove buttons are disabled
+  (the server answers 404 for them), and "Delete group" becomes "Resume deletion" without the in-use guard. A group
+  that does not exist shows "Group not found" with "It does not exist."
 
 ## 6. JSON-Schema form renderer
 
@@ -926,6 +1075,7 @@ config and analysis config (scan form, test-run panel, template estimate).
   name="taskConfig"                       <!-- UFormField name prefix, errors map to "taskConfig.<path>" -->
   :upload-paths="description.uploadPaths.taskConfig"
   :server-issues="issues"                 <!-- configInvalid issues for this config -->
+  :upload-space="{ groupId, ownerId }"    <!-- the space whose uploads UploadField lists and creates -->
 />
 ```
 
@@ -999,12 +1149,16 @@ field, on the nearest rendered ancestor, or as a form-level alert when no field 
 | `useApiFetch(path, opts)` | a small reactive GET over `$api` (not `useFetch`), typed by `#shared/types`: `data`, `error`, `pending`, `refresh`; refetches when `path` or `opts.query` change (a null path loads nothing) and drops the answers of superseded requests; `opts.toast` (default true) |
 | `usePoll(fn, {intervalMs, enabled})` | polling with visibility pause, in-flight skip and error backoff (§9) |
 | `useCursorList(fetchPage)` | generic `Load more` / infinite loading over `nextCursor` or `afterSeq`, with reset on filter change and an epoch guard against stale responses; `loading` covers the first page and "Load more", `refreshing` a re-read of the loaded pages (polls; the "Refresh" button spins on either); a re-read that a "Load more" page overtakes is dropped, so the page stays and the next poll re-reads all pages; a re-read covers at most `maxRefreshPages` pages, and the items loaded beyond them stay behind the re-read ones (joined by `key`, default `id`) with the cursor |
-| `useTaskChoices()` | items of a searchable task select (new-scan picker, scans-list task filter): `listTasks?q=<typed text>` debounced 300 ms, the chosen task kept as an item, `resolve(idOrName)` through `getTask` |
-| `useSidebarCounts()` | singleton poll for the Scans and Nodes badges |
+| `useTaskChoices()` | items of a searchable task select (new-scan picker, scans-list task filter): `listTasks?q=<typed text>` debounced 300 ms, labels `<group>/<name>` for group tasks (`taskChoiceLabel`), the chosen task kept as an item, `resolve(ref)` through `getTask` for an id or a personal name and through `listTasks?group=<group>&q=<name>` with an exact name match for a qualified name (never a `%2F` path) |
+| `useSidebarCounts()` | singleton poll for the Scans and Nodes badges (scans of the caller's spaces, `mine=true`) |
+| `useGroups()` | singleton list of the groups the caller can choose (`listGroups`, the caller's groups, admins every group; up to 5 pages of 200; groups being deleted hidden), polled and re-read when a page that uses it mounts with a stale list (§9); `byId`, `nameOf`, `refresh` |
+| `useAdminGroups(search)`, `useGroup(groupId)` | the admin groups list (cursor paging, name-prefix search, create, delete) and one group with its members and the admin mutations (`updateGroup`, `addGroupMember`, `removeGroupMember`, `deleteGroup`); mutations throw `ApiError` for inline errors |
+| `useGroupFilter({initial, spacesOnly, syncQuery})` | the group filter of a list page: `?group=` over the remembered value, sanitising against the loaded groups, the address bar following the filter (`syncQuery`), and the list query (`group`, `userId` or `mine`) through `groupFilterQuery` (§5.25) |
+| `useUserLabels()` | creator labels: "you", member names from `getGroup`, emails from `getUser` for admins, else the short id |
 | `useScan(scanId)` / `useScanActions(scan)` | scan polling by state; action availability (`scanActions`) and calls with confirmations and toasts |
 | `useTestRunStream(testRunId)` | `EventSource` lifecycle, event reducer, polling fallback |
-| `useScripts()`, `useScript(id)`, `useScriptChoices()`, `useScriptActions()` | script lists, one script polled (§9), the searchable script select of "Run script", create and delete with toasts |
-| `useScriptRuns(scriptId)`, `useScriptRun(runId)`, `useScriptRunLog(run)`, `useScanChoices()`, `useScriptRunActions()` | run history, one run polled while active, the incremental log reader (`afterLine`, last 5000 lines), the scan picker's choices, start, cancel and restart |
+| `useScripts()`, `useScript(id)`, `useScriptChoices(space)`, `useScriptActions()` | script lists, one script polled (§9), the searchable script select of "Run script" (scripts of the scan's space), create and delete with toasts |
+| `useScriptRuns(scriptId)`, `useScriptRun(runId)`, `useScriptRunLog(run)`, `useScanChoices(space)`, `useScriptRunActions()` | run history, one run polled while active, the incremental log reader (`afterLine`, last 5000 lines), the scan picker's choices (scans of the script's space, `spaceQuery`), start, cancel and restart |
 | `useBuildLog(taskId, revision)` | incremental build-log reader (`afterLine`) |
 | `useBundle(taskId, revision)` | the revision's bundle: `getRevisionBundle` (404 = none), polled while `queued`/`running`; `create(rebuild)` and `download()` (a fresh presigned link when the current one expires within 30 s) |
 | `useSchemaForm(schema)` | subset detection, validator cache (`@cfworker/json-schema`), error mapping |
@@ -1078,6 +1232,9 @@ per consumer; stops on unmount.
 | Editor (`getEditor`) | 2 s while `starting`/`stopping`, otherwise 30 s | editor page |
 | Nodes list (`listNodes` without `include`), node detail (`getNode` with the daemon configuration and the node resolver report) | 10 s | page visible |
 | Sidebar counts | 15 s | always (signed in) |
+| Groups (`useGroups`, `listGroups`) | 60 s | from the first page that uses it; a page that mounts re-reads it when the last read is older than 15 s, and a move dialog re-reads it when it opens |
+| Admin groups list | 60 s; 10 s while a group is being deleted | page visible |
+| Admin group page (`getGroup`) | 10 s | page visible |
 
 ## 10. Theme and look
 
@@ -1138,14 +1295,18 @@ of the contract:
    key", "Stop editor", "Approve",
    "Deny", "Run script", "Download script", "Delete script", "Cancel script run", "Run again", "Resume",
    "Download source", "Try on 100 analyses", "Run on all", "Add secret", "Back to the script", "Back to the scripts",
-   "Bundle", "Create bundle", "Download bundle", "Try again"; radio labels on the consent page: "Read only", "Read and write", "Admin". Where the same
-   control repeats within a region, the canonical name is followed by its context ("Add item to
-   <field>", "Remove item <n> from <field>", "Show value of <field>", "User actions for <email>"), so
+   "Bundle", "Create bundle", "Download bundle", "Try again", "Filter by group", "Move task", "Move script", "Move
+   scan", "Move credential", "Restart editor", "New group", "Create group", "Save group", "Delete group", "Add
+   member", "Back to groups", "Search groups"; radio labels on the consent page: "Read only", "Read and write",
+   "Admin". Where the same control repeats within a region, the canonical name is followed by its context ("Add item to
+   <field>", "Remove item <n> from <field>", "Show value of <field>", "User actions for <email>", "Group actions for
+   <name>", "Move credential <name>", "Remove <email> from <group>"), so
    tests match these names by their canonical prefix.
 3. Non-interactive regions that tests assert on carry `data-testid`: `scan-progress`, `scan-stats`,
    `scan-health`, `condition-<type>`, `build-log`, `build-errors`, `test-run-log`, `analysis-slideover`,
    `secret-reveal`, `unpublished-badge`, `script-run-form`, `script-run-progress`, `script-run-error`,
-   `script-run-result`, `script-run-outputs`, `script-run-log`, `script-run-dropped-lines`. Table rows carry `data-row-id="<id>"` (analyses:
+   `script-run-result`, `script-run-outputs`, `script-run-log`, `script-run-dropped-lines`, `group-badge`,
+   `personal-badge`, `editor-groups`, `editor-restart-notice`. Table rows carry `data-row-id="<id>"` (analyses:
    `data-row-id="<seq>"`, schema tables: the property path, query results: `seq`, `id` or `_id`, pending
    reasons: the reason); `UTable` cannot set row attributes, so `useTableRowIds` writes the attribute onto
    each rendered row. Tables of resources also bind that id as `get-row-id` (`tableRowId`, which they pass to
@@ -1270,7 +1431,7 @@ presigned URLs with forced `Content-Disposition`/`Content-Type` ([architecture](
 | `resultColumns.<taskId>` | chosen result columns | 200 tasks, LRU |
 | `queries.<scanId>` | recent query console inputs | 20 per scan, 50 scans, LRU |
 | `testRunDrafts.<taskId>` | last test-run inputs **without** `writeOnly` fields; configs only while their schemas are known, reduced to the declared properties (§5.8) | 50 tasks, LRU |
-| `filters.scans` | last scans-list filters (state, task, "Only mine", §5.11); other lists start unfiltered | – |
+| `filters.scans` | last scans-list filters `{state, task, group}` (§5.11; `group` is a group filter value of §5.25, and a stored `onlyMine: true` of earlier versions reads as `mine`); other lists start unfiltered | – |
 
 - Never stored: tokens, API keys, node tokens, passwords, `writeOnly` values, results, script-run inputs (the
   secrets of a run form are never kept). The only exception
@@ -1279,8 +1440,8 @@ presigned URLs with forced `Content-Disposition`/`Content-Type` ([architecture](
 
 ## 15. Decisions
 
-1. **Ids in routes** (`/tasks/:taskId`, `/scans/:scanId`): names resolve only among the caller's tasks,
-   ids work for admins too.
+1. **Ids in routes** (`/tasks/:taskId`, `/scans/:scanId`): a bare name resolves only in the caller's personal
+   space and repeats across spaces, ids work for group resources and for admins too.
 2. **Cursor lists use "Load more"/infinite scroll**, no `UPagination`, because every list API is
    cursor-based.
 3. **Short polling everywhere except test runs (SSE)**; the UI does not use `wait` long-polls.
@@ -1306,6 +1467,20 @@ presigned URLs with forced `Content-Disposition`/`Content-Type` ([architecture](
     `features.downloads`), never from `window.location`: components stay origin-agnostic, features that need the
     public URL are disabled with a tooltip instead of failing, pages that cannot work carry the page meta
     `tunnel: false`, and a persistent sidebar badge explains why ([deployment](deployment.md) §10.2).
+13. **One group filter for everyone instead of "Only mine"** (§5.25): users see every space they can access by
+    default, like the API, and narrow it to "Personal" or one group; admins keep "Only mine" as one of its values.
+    The sidebar's Scans badge counts the caller's spaces (`mine=true`), for admins too, so an admin's badge does
+    not count every user's scans.
+14. **Qualified names stay out of API paths.** The UI addresses resources by id and resolves a `<group>/<name>`
+    reference with `listTasks?group=&q=` and an exact match, and the editor session gets `{open, group}`: a `%2F`
+    in a path segment depends on every proxy in front of the master passing it unchanged.
+15. **Pickers follow the space of the resource being created or used**, because the server accepts references only
+    within one space: upload fields and the git credential select list the target space (`group=<id>`, or nothing
+    for the caller's personal space), the script-run scan picker and "Run script" the space of the script or scan
+    (`group=<id>`, or `userId=<owner>` for a personal space, never the creator, who may be another member).
+16. **Scan pages read the revision through the scan** (`getScanRevision`), because a scan's task may lie in a space
+    the caller cannot access (a moved scan, a group scan of a personal task, an ex-member's task), while the pinned
+    revision belongs to the scan.
 
 ## 16. Backbone dependencies
 
@@ -1317,7 +1492,14 @@ same rule as `NodeJoin`, [api](api.md) §4.1), `features.mcpOAuth`, and for admi
 (`GET /api/nodes/{nodeId}/events`); `/_icons/*` as a public non-API route ([api](api.md) §9); `getEditor`
 returns `error` (the last start failure, `editors.error`, [data model](data-model.md) §4.15), which §5.10
 renders ([api](api.md) §4.18); `getInstanceInfo.origin`, `tunnelUrl` and `features.downloads`, with `mcpUrl`,
-`features` and `limits` per request origin ([api](api.md) §4.1).
+`features` and `limits` per request origin ([api](api.md) §4.1). For groups: the space fields `groupId`, `group`
+and `ownerId` on every spaced representation, with `userId` as the creator; `Account.groups`; `listGroups` and
+`getGroup` for members (`getGroup` gives the new-scan form the group's `canRunPrivileged` and the creator labels the
+member names); the list selectors `group`, `userId` and `mine`; `group` on the create routes and `?group=` on
+`uploadTask`, `createUpload`, `listUploads` and `listCredentials`; the move routes; `getScanRevision`;
+`getEditor.groups` and `restartRequired`, and `group` on `createEditorSession` with the `409 invalidState`
+`details.restartRequired`; `pullGitTask {credentialId}` with the `409 invalidState` reason `credentialNotInSpace`;
+`secrets` on `restartScriptRun`.
 
 ## 17. Future extensions
 
@@ -1328,7 +1510,9 @@ renders ([api](api.md) §4.18); `getInstanceInfo.origin`, `tunnelUrl` and `featu
 | Cron / recurring scans | a "Schedules" sidebar item and pages reusing `NewScanForm` (it already produces a `StartScan` body). |
 | Scan priorities | one more field in the "Advanced settings" section, driven by `ScanSettings`. |
 | Multi-arch revisions | revision facts render `image.platform` as a list; the picker filters nothing today. |
-| Organisations / shared tasks | "Only mine" generalises to an owner filter; ownership display already exists for admins. |
+| Groups in the admin users table | the User representation has no groups; adding `groups` to it would give `UserTable` a Groups column without one `listGroups?userId=` call per row. |
+| Acting in another user's personal space (admins) | upload fields and the git credential chooser list the admin's own personal space for another user's personal task, because `listUploads` and `listCredentials` select a personal space only implicitly; an owner selector on both would let them follow the resource's space. |
+| Moving uploads in the UI | `MoveModal` takes a kind; an uploads page (today uploads are only picked in forms) would add `upload` next to the other kinds. |
 | In-browser file edits | `writeTaskFiles`/`deleteTaskFile` exist; a Monaco-free inline editor could reuse `TaskFilesBrowser`. |
 | Prometheus/Grafana | the admin tools card list is data from `adminTools`. |
 | Per-user node-pool allowances | the node selector field becomes a select of allowed pools. |

@@ -225,6 +225,12 @@ Bootstrap fields used (exact shapes in [api](api.md) §8.1):
 | `intervals.*` | §17 |
 | `scheduler.{checkpoint, resolved, uploads, dataSources, restarts}` | §11; `restarts` (the scan's current `scheduling.restarts`) gives the `schedule` ctx `attempt` (§11.1) |
 
+`scheduler.uploads` holds a presigned GET per upload the scan references. The orchestrator loads these uploads by id
+from the scan's `uploadIds`, without an owner or space filter: scan start and restart checked them against the
+scan's space ([api](api.md) §5.1), uploads are immutable, and an upload a scan references can be neither deleted nor
+moved out of that scan's reach ([data model](data-model.md) §4.10). A scan that was moved to another space, or
+restarted by another member of its group, therefore keeps its uploads. The runtime never learns the scan's space.
+
 ### 4.2 Endpoint profile and transport security
 
 The runtime does not know which endpoint profile its node uses; it simply uses `SCANTOR_URL`, then the AMQP
@@ -605,8 +611,8 @@ budget. Then it parses the body as an analysis message ([queue](queue.md) §5.2,
 A **malformed** message cannot be attributed reliably. If `seq` and `round` are usable integers, the runtime
 publishes a failed result for them with a `validation` error (phase `validate`, "malformed analysis message:
 <reason>"); otherwise it logs at `error`, reports a worker error and acks the delivery (it is dropped, never
-requeued). Only this scan's user and the orchestrator can publish to the scan queue, so malformed messages
-indicate a bug, not an attack on other tenants.
+requeued). Only this scan's RabbitMQ user and the orchestrator can publish to the scan queue, so malformed
+messages indicate a bug, not an attack from another scan or space.
 
 Unknown body fields are ignored (forward compatibility, [queue](queue.md) §5.6).
 
@@ -713,8 +719,9 @@ Only for a successful outcome with at least one registered file:
 
 1. `POST /api/runtime/uploads/presign {seq, round, attempt, executionId, files: [{fileId, name, size,
    sha256, contentType}]}` — one call for all files of the execution ([api](api.md) §8.3). The orchestrator
-   takes the scan from the worker token, validates each `fileId`, checks the quota and generates the keys
-   `files/<scanId>/<seq>/<executionId>/<fileId>/<safeName>`.
+   takes the scan from the worker token, validates each `fileId`, checks the storage quota of the scan's current
+   space (the owner's personal space or the group, [data model](data-model.md) §2.2) and generates the keys
+   `files/<scanId>/<seq>/<executionId>/<fileId>/<safeName>`, which depend on neither the space nor the creator.
 2. Apply the transport rule (§4.2) to each URL, then `PUT` each file with exactly the returned headers
    (`Content-Type`, `Content-Length`), at most 4 in parallel per execution, each with timeout
    `uploads.timeoutMs`. A `PUT` is retried on network errors and 5xx (1 s → 30 s) within the holding budget;
@@ -726,7 +733,7 @@ Only for a successful outcome with at least one registered file:
 |---|---|
 | network error, timeout, 5xx, 429 from presign or PUT | transient platform error: retry within the holding budget; when the budget is exhausted, give the delivery back (§8.10) and make the worker unhealthy (§12). Nothing is recorded on the analysis. |
 | presign 400 `validationFailed` | `validation` (phase `upload`, non-retryable), message from the response |
-| presign 403 `quotaExceeded` | `platform` (phase `upload`, `retryable: false`): "storage quota exceeded" — recorded so the user sees it; retry-failed after freeing storage |
+| presign 403 `quotaExceeded` | `platform` (phase `upload`, `retryable: false`): "storage quota exceeded" — recorded so the user sees it; retry-failed after freeing storage in the scan's space |
 | PUT 4xx (signature, policy) or a URL refused by the transport rule | `platform` (phase `upload`, `retryable: false`) |
 
 ### 8.9 Publish and ack
@@ -1649,6 +1656,10 @@ Made in this document (item 7 in part and items 14–16 implement lead rulings):
     retry holds its process), no `--set` layering of configs, and a PID 1 reaper instead of requiring
     `docker run --init`. Data-source URLs come from the recipient's environment or the compiled-in public
     defaults, never from the master.
+21. **Spaces stay on the master** ([architecture](architecture.md) §2.7): neither the bootstrap, the worker token nor
+    a message names the space of a scan. The orchestrator decides everything that depends on it per request (the
+    upload sources by id, the storage quota at presign), and file keys are per scan, so moving a running scan to
+    another space needs no change in its workers.
 
 ## 19. Future extensions
 

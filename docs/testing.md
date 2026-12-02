@@ -43,7 +43,7 @@ tests/
 ├── fixtures.ts                  test.extend: the only `test`/`expect` export specs import
 ├── helpers/                     env, limiter, unique, api-client, openapi, users, webauthn, mcp, tasks, scans,
 │                                docker, amqp, keys, tar, ui, cli, fixtures-server (debug: with debug.spec.ts),
-│                                scripts, security-scripts, api-bundles, bundles, tunnel
+│                                scripts, security-scripts, api-bundles, bundles, tunnel, groups
 ├── api/*.spec.ts                REST API behaviour per tag
 ├── ui/*.spec.ts                 browser tests
 ├── e2e/*.spec.ts                real scans, examples in every language, remote node, CLI, debug, scaffold matrix
@@ -137,10 +137,10 @@ project dependencies (§7.5).
 |---|---|
 | `internal/taskpipe` | the bundle step against the fake Docker engine (`bundle_test.go`: local image or pull by digest, platform checks, ONBUILD, temporary tags removed also on failure and interrupt, a context of only `scantor/{scantor,bundle.json,Dockerfile}`, the `BundleResult`) and `RewriteSaveNames` over legacy and OCI `docker save` archives (`savetar_test.go`); script builds (`script_test.go`: pack → static → build, the missing-manifest messages, `--expect-name`); Dockerfile policy over the whole `tests/corpora/dockerfile-policy` corpus (including the D5 `scripts/` cases); forbidden `LABEL` keys (the managed key set of `schemas/managed-labels.json`); deterministic pack (same tree → same `packSha256`, `.dockerignore` semantics, hard excludes); structured errors `{phase, file, line, message}` |
 | `internal/container` | `ManagedLabels` against `schemas/managed-labels.json` (every kind, including `network`, `scriptRun` and the helper label `scantor.op`); hardening profile |
-| `internal/workspace` | extract/write-files path rules over `tests/corpora/tar-slip` and `tests/corpora/paths`; caps; snapshot never dereferences symlinks; script folders (`script_test.go`: the `.scripts/<name>` mapping, `extract --kind script`, the script scaffold) |
+| `internal/workspace` | extract/write-files path rules over `tests/corpora/tar-slip` and `tests/corpora/paths`; caps; snapshot never dereferences symlinks; script folders (`script_test.go`: the `.scripts/<name>` mapping, `extract --kind script`, the script scaffold); spaces (`volumes_test.go`: exactly one of `--user` and `--group`, `init --group` and `purge --group` touch only `groups/<id>` of the workspaces volume, a user purge never reaches `groups/`, the editor-home `groups` mountpoint of `init --user`); the folder move between two spaces (`move_test.go`, Linux only: tasks and scripts in both directions, an idempotent retry, an existing target refused even when empty, a folder in neither space, the target workspace cap without staging, a symlinked `.scripts`, folder or target `.scripts` refused with a third space untouched, unreadable content moved without being read) |
 | `internal/templates/<name>` | every case of `schemas/templates/<name>.fixtures.json`; determinism (same resolved config → same stream and tail hash); estimate |
 | `internal/runtime` | retry classification and backoff (jitter uniform in [delay/2, delay]), clock-offset-corrected delivery times, resume skip/verify (hash mismatch → "schedule() is not deterministic"), size limits, process-slot resizing; with a scripted fake connector and fake AMQP: outcome classification, recycling, termination of the process group, credit accounting ([protocol](protocol.md) §12) |
-| `internal/api` | transport policy table (plaintext only to loopback, RFC 1918, CGNAT `100.64.0.0/10` and ULA `fc00::/7`, after resolving the host), `SCANTOR_CA_CERT` trust |
+| `internal/api` | transport policy table (plaintext only to loopback, RFC 1918, CGNAT `100.64.0.0/10` and ULA `fc00::/7`, after resolving the host), `SCANTOR_CA_CERT` trust; groups and spaces (`user_groups_test.go`: method, escaped path, query and body of every group, member, move and credential call, a qualified name `team-a/echo` sent as one segment `team-a%2Fecho`, the space selectors of lists and the three-state `group` of `startScan`, the space fields of every representation, also through the round trip of `testdata/examples.json`, and the hint on a non-scantor 400 or 404 for a `%2F` path) |
 | `internal/redact` | redaction of headers, token shapes (including `ssr_`) and URLs ([security](security.md) MC-10) |
 | `internal/bundle` | `Parse` of `testdata/bundle.json` and every rejection (unknown keys at each level, names that do not match, oversize), `Marshal` round trips, the image and file names |
 | `internal/runtime/local` | streaming runs (`stream_test.go`: results before the schedule ends, `limit` 0 and `limit + 1`, `processes + 1` for a custom schedule, schedule failure, uncapped retry delay, three spawn failures → `startFailed`, `Stop` → `outputFailed`, `FileOwner`) besides the collected runs of dev runs and test runs |
@@ -150,7 +150,7 @@ project dependencies (§7.5).
 | `internal/manifest`, `internal/languages` | strict manifest schema (fallback defaults of [data model](data-model.md) §4.5.1); script manifest rules S1–S6 (`script_test.go`, the schema's `default` annotations equal the Go fallbacks); languages table loading with the optional `script` object |
 | `internal/keys` | HKDF derivations against the shared vectors in `tests/corpora/keys-vectors.json`, read by relative path (the orchestrator's vitest suite checks the same file) |
 | root package (`embed.go`) | non-empty embedded scaffold for every language in `languages.json` (guards the `go.mod.tmpl` rule) |
-| `internal/cli` | output formats (`-o json`), exit codes 0/1/2/3, `localhost` → `host.docker.internal` rewrite when containerized; every command group against an `httptest` fake orchestrator (request shapes, waits, downloads), including `scripts` (`run --follow`, Ctrl-C detach, `--cancel-on-interrupt`, `scantor push` of a script folder) and the hidden `script build` and `workspace --script` |
+| `internal/cli` | output formats (`-o json`), exit codes 0/1/2/3, `localhost` → `host.docker.internal` rewrite when containerized; every command group against an `httptest` fake orchestrator (request shapes, waits, downloads), including `scripts` (`run --follow`, Ctrl-C detach, `--cancel-on-interrupt`, `scantor push` of a script folder) and the hidden `script build` and `workspace --script`; groups and spaces (`groups_test.go`, `spaces_test.go`: the `groups` and `credentials` commands, `--group`/`--personal` on creates and the `move` commands, the list filters `--group`/`--user`/`--mine`, qualified names in every task, script and revision argument (the fake records the escaped path), group folders below `SCANTOR_GROUP_WORKSPACES` inside the editor, the uploaded task or script addressed by id afterwards, `scripts run` with a folder or a `<group>/<name>` reference, bundle file names); the hidden `workspace` helper commands including `move` (`workspace_test.go`) |
 | `internal/node` | assignment validation ([nodes](nodes.md) §6.10), the container spec per DinD mode, reconcile and worker recognition ([security](security.md) LBL-5), the per-pull credential (MC-8), image GC, `egress-apply` backend detection (nft/legacy) with a fake command runner, and the daemon against a fake Docker engine and an `httptest` fake orchestrator; the node resolver manager (create, adopt and replace order, a failed replacement keeps the old resolver, backoff, `disabled` with and without workers, the unauthorized purge, a kept resolver restarted with backoff in mode `disabled`, foreign and misnamed resolvers, no image, an invalid configuration (`createFailed`, no container), the resolver container spec and the probe and egress helper specs field by field (the `local` log driver, `UsernsMode` under userns-remap), spec hash determinism, every environment server trusted, the worker DNS choice with its settle window and gateway check, probe cadence, the two-failure rule and probe infrastructure errors that keep `ready`, health from the newest parsed health check whatever its exit code; the fake engine has IPAM gateways, health logs and `ContainerRestart`) and daemon overrides (apply, reject, the allow-list, unknown keys, override servers in private, special-purpose or deny-listed ranges, the sources of the daemon configuration, the bounded report) |
 | `internal/resolver` | with `resolvertest` (an in-process authoritative fake on real loopback UDP and TCP sockets, never `net.Pipe`) and the dialer's address-rewriting hook: strict configuration, router precedence (local names and domains, the probe name, `invalid.`, `onion.`, only exact `localhost.`), request checks, ACL, EDNS, BADVERS, truncation and TCP, client TCP connections (ACL at accept, the total and per-client caps, idle and per-connection limits, the accept backoff), cache TTL rules, the bound and the 16 KiB limit, the heap of hostile record shapes within the counted bytes, failure caching only for remote causes, name-level NXDOMAIN, flights, slot deadlines and the per-client caps (one client cannot hold the waiting cap), the server guard (glue `169.254.169.254`, `10.0.0.1`, `127.0.0.53` never dialled; exceptions per route; trusted and host servers), the query budget (NXNS-style delegations end after 64 queries; a dial without file descriptors is a local failure), the self-checks skipping the rate limits, capture (the UDP wrapper stays a `PacketConn`; spoofed IDs ignored; the trimming of iterative replies, so hostile delegations keep zdns' cache small), verbatim recursive answers with the NXDOMAIN SOA and one wire query per NXDOMAIN, the zdns cache purge and its size, the iterative chain (CNAME across zones, DNAME, loops, failed targets, out-of-bailiwick records ignored), local names without host nameservers, the parsing of resolv.conf and `/proc/net`, the recovered fatal log call, the log-level mapping (no line per query at `info`), the upstream and IPv6 checks, the drain, the state file and the healthcheck; on Linux also the reuseport steering (a replacement takes no query before its upstream check, a departing resolver steers away, a blue/green hand-over loses no query) |
 
@@ -234,7 +234,24 @@ after a recovery through `starting` or a new instance, each change recorded once
 resolver gauges, the endpoint-hosts helper, the MCP tool catalogue, the bounds of `schemas/daemon-overrides.json`
 against the zod schemas (`test/shared/daemon-overrides.test.ts`), and the DNS servers of overrides, whose
 always-refused ranges must equal those of `internal/resolver/dialer.go` (`test/shared/dns-servers.test.ts`); the UI
-tests cover the resolver card's "unknown" rows and the overrides buttons' blockers.
+tests cover the resolver card's "unknown" rows and the overrides buttons' blockers; groups and spaces
+([auth](auth.md) §9, [data model](data-model.md) §2): memberships read fresh for every request and credential kind,
+503 when the read fails (`test/middleware/auth-groups.test.ts`), the filter shapes of the ownership helpers, qualified
+names and the same-space references (`test/utils/authz.test.ts`), `spacePolicy` (`test/utils/spaces.test.ts`),
+migration 2 and the space indexes (`test/utils/mongo.test.ts`), the schemas of group references, space selectors and
+qualified names (`test/shared/group-schemas.test.ts`, `test/shared/slug.test.ts`), group administration with the
+membership limits under racing writes, `groupInUse` and the `groupDelete` job (`test/services/groups/`), the moves
+with their cascades, rollbacks and the GC's recovery of interrupted moves (`move.test.ts` of `tasks`, `scripts` and
+`scans`, `tasks/follow.test.ts`, `tasks/gc-moves.test.ts`, and the upload and credential moves in
+`uploads/uploads.test.ts` and `credentials/credentials.test.ts`), the per-space worker caps with `groupMaxWorkers`
+(`placement/place.test.ts`), storage quota (`runtime/storage-quota.test.ts`), job concurrency (`jobs/runner.test.ts`)
+and usage counts (`users/usage.test.ts`), references bound to a space (`scans/start-space.test.ts`,
+`test-runs/uploads.test.ts`, `catalog/estimate-uploads.test.ts`, `revisions/resolve.test.ts`), the privileged
+decision of builds (`revisions/build-policy.test.ts`), the space locks and actor slots of workspace helpers
+(`helpers/space-locks.test.ts`, `helpers/user-slots.test.ts`), the editor's group mounts, its stop when a mounted group
+is lost and `restartRequired` (`editor/manager.test.ts`, `reaper.test.ts`, `open.test.ts`), the notification fan-out
+to the current members (`notifications/delivery.test.ts`), purges that keep group resources (`jobs/user-purge.test.ts`
+and the purge cases of the area tests), and the dashboard's pure group helpers (`test/ui/groups.test.ts`).
 
 Integration tests are `*.integration.test.ts` files next to the unit tests. They skip themselves unless
 their gate holds, so `just test-orchestrator` (no Docker socket, non-root) runs only unit tests. `just
@@ -249,8 +266,8 @@ reach the tests; the variables matter only when vitest runs outside it:
 |---|---|---|
 | connection variables | `scans/broker.integration.test.ts` (topology, broker-enforced permissions, lifecycle, retry-failed backpressure, stall detection, delete job, user purge), `ingestor/ingestor.integration.test.ts` (ingestor flow and identity, dead letters, isolation mode, queries on real MongoDB) | `SCANTOR_TEST_INTEGRATION=true` plus the usual `SCANTOR_MONGO_*`, `SCANTOR_AMQP_INTERNAL_URL`, `SCANTOR_RABBITMQ_*` and `SCANTOR_S3_*` variables pointing at throwaway MongoDB (replica set, `--noscripting`), RabbitMQ 4.4 and RustFS; each run creates and removes its own database, vhost or bucket |
 | containerised (`test/services/nodes/integration.ts`) | `nodes/node-api.integration.test.ts`, `runtime/runtime-api.integration.test.ts`, `registry/registry.integration.test.ts` | Linux, inside a container on a user-defined network with the Docker socket mounted (for example `node:26.12.1-trixie-slim` with Linux `node_modules` in a volume; the exact command is in the harness header). Containers are named after the runner container and never pulled: `mongo:9.0.4`, `rustfs/rustfs:1.0.3`, `registry:3.1.2` must exist locally (the recipe pulls missing images first). The registry runs in the Docker host's network namespace with a loopback forwarder for the token realm, because Docker Desktop sends non-loopback realm requests through its HTTP proxy |
-| real code-server | `editor/code-server.integration.test.ts` (hardened editor container, safe socket connect, `/_auth` handoff, HTTP and WebSocket relay, symlinked sockets refused, stop) | as root in a container with the Docker socket and three throwaway volumes at `/run/scantor/editor-sockets`, `/volumes/editor-home` and `/volumes/workspaces`; `codercom/code-server:4.141.0` present locally, never pulled (command in the file header) |
-| scantor image or binary | `helpers/helpers.integration.test.ts` (workspace helper operations with the production container profile, including a script folder), `pipeline/task-build.integration.test.ts` (a draft `scantor task build`) | `SCANTOR_TEST_SCANTOR_IMAGE=<prefix>scantor:<tag>` (a prefix ends in `/`; the recipe uses `scantor:dev`), plus `SCANTOR_TEST_SCANTOR_BINARY` (a scantor binary for the platform the tests run on; the recipe copies the image's) for the build test; they create and remove their own volumes, networks and images (the build test builds a stand-in base image when `<prefix>scantor-base-python:<tag>` is missing) |
+| real code-server | `editor/code-server.integration.test.ts` (hardened editor container, safe socket connect, `/_auth` handoff, HTTP and WebSocket relay, symlinked sockets refused, stop; a group workspace mounted below the root-owned `/home/coder/groups` and the multi-root workspace file) | as root in a container with the Docker socket and three throwaway volumes at `/run/scantor/editor-sockets`, `/volumes/editor-home` and `/volumes/workspaces`; `codercom/code-server:4.141.0` present locally, never pulled (command in the file header) |
+| scantor image or binary | `helpers/helpers.integration.test.ts` (workspace helper operations with the production container profile, including a script folder, a group workspace, its purge, and a task and a script moved between a personal and a group workspace), `pipeline/task-build.integration.test.ts` (a draft `scantor task build`) | `SCANTOR_TEST_SCANTOR_IMAGE=<prefix>scantor:<tag>` (a prefix ends in `/`; the recipe uses `scantor:dev`), plus `SCANTOR_TEST_SCANTOR_BINARY` (a scantor binary for the platform the tests run on; the recipe copies the image's) for the build test; they create and remove their own volumes, networks and images (the build test builds a stand-in base image when `<prefix>scantor-base-python:<tag>` is missing) |
 
 ### 4.3 Connectors
 
@@ -492,7 +509,7 @@ is attached to (the outer Docker allocates from 172.17–31 and 192.168).
 | `SCANTOR_SCAN_CONFIRM_THRESHOLD` | `1000` | confirmation flow testable with small scans |
 | `SCANTOR_BREAKER_MIN_ATTEMPTS` | `20` | breaker trips within a small scan |
 | `SCANTOR_SCAN_STALL_AFTER` | `30s` | stall detection testable |
-| `SCANTOR_USER_STORAGE_QUOTA_BYTES` | `512MiB` | the storage quota is testable with one large file (at most `SCANTOR_MAX_FILE_BYTES`); every tenant has it, and no other spec stores more than a few KiB of files |
+| `SCANTOR_USER_STORAGE_QUOTA_BYTES` | `512MiB` | the storage quota is testable with one large file (at most `SCANTOR_MAX_FILE_BYTES`); every space has the whole quota (each tenant's personal space and each group), and no other spec stores more than a few KiB of files |
 | `SCANTOR_BUILTIN_NODE_MAX_WORKERS` | `16` | parallel e2e scans fit on the built-in node (the prod compose file maps it onto the daemon's `SCANTOR_NODE_MAX_WORKERS`, [deployment](deployment.md) §4.2) |
 | `SCANTOR_EDITOR_IDLE_TIMEOUT` | `3m` | idle stop testable |
 | `SCANTOR_NODE_MIN_FREE_DISK` | `1GiB` | placement keeps working on a small CI disk or a nearly full laptop |
@@ -653,8 +670,10 @@ the test (404 counts as success).
 
 Tenants are per worker because better-auth limits sign-ins per client IP and the whole suite shares one
 IP (§9). Unique names (`unique()`) keep tests of the same tenant apart; the `tasks` and `scans` fixtures
-delete what they created, and `deleteUser` at worker teardown removes everything else of the tenant
-(scans, tasks, revisions, files, keys, [data model](data-model.md) §5). Task names that a test cannot
+delete what they created, and `deleteUser` at worker teardown removes everything else of the tenant's personal
+space (scans, tasks, revisions, files, keys, [data model](data-model.md) §5). Resources in a group space outlive
+the purge of the member who created them, so a test that creates a group also removes it with its resources
+(`helpers/groups.ts`, §9). Task names that a test cannot
 choose (git imports of the fixture repositories, `git-*`) repeat within a worker: such tests use
 `freshUser` or wait for the deletion of the previous task.
 
@@ -680,6 +699,7 @@ choose (git imports of the fixture repositories, `git-*`) repeat within a worker
 | `helpers/ui.ts` | `gotoWithRetry` (retries only on `net::ERR_NETWORK_CHANGED`), `expectToast(page, text)` (an open item of the "Notifications" region), `openTab(page, name)` |
 | `helpers/cli.ts` | `scantor(args, {token, cwd, env, image, input})`: the runner's own `scantor` binary (built from the checkout into the runner image) against the stack and the inner dockerd, or with `image: true` the `scantor:dev` image through the shim pattern (working directory mounted at the same path, the inner Docker socket); always with `SCANTOR_URL`, the empty image prefix and tag `dev`, the test CA and the fixture data sources (`FIXTURE_DATA_SOURCES`); returns `{exitCode, stdout, stderr, json}` (`json` = parsed JSON or NDJSON output) |
 | `helpers/fixtures-server.ts` | `FIXTURES_URL`, `GIT_URL`, `GIT_REPOS` (`single`, `multi`, `private`, `diverge`), `PRIVATE_GIT_CREDENTIAL`, `copyGitRepo(request, from)` and `moveGitMain(request, url, branch)` for per-test pull scenarios (§7.9), `fixturesRequests(since)` (the server's request log since a time, through `docker logs --since`) |
+| `helpers/groups.ts` | groups and their spaces: `createGroup(adminApi, {prefix?, name?, memberIds?, canRunPrivileged?, maxWorkers?})` (a `unique()` name), `getGroup`, `addGroupMember`/`removeGroupMember`, `qualifiedName(group, name)` and `qualifiedRevision(group, task, n)` (`<group>/<name>[@<n>]`, sent as one escaped segment by the API client), `listAll` (every page of a list), `deleteGroupResources`, `deleteGroup` (with its `groupDelete` job) and `deleteGroupAndResources` (empties the group space as admin, then deletes the group) |
 | `helpers/api-bundles.ts` | `createBundle(api, task, revision, {wait, rebuild})` and `getBundle(api, task, revision, wait)` (`createRevisionBundle`, `getRevisionBundle`), waiting until a bundle settled, and fetching a presigned archive without credentials, streamed and hashed (optionally a byte range); shared by the api, e2e and security specs |
 | `helpers/bundles.ts` | the recipient side of bundle runs: `ensureBundle(api, task, revision)` (create or reuse the bundle and wait until it is ready), `downloadArchive(bundle)`/`removeArchive` (the presigned URL into a temporary file, SHA-256 verified), `loadIntoRecipient(path, image)` (streams the archive into `docker exec -i scantor-remote-node docker load`: the remote node's DinD stands in for the recipient's machine) and `removeFromRecipient(images)`, `RecipientFolder` (a fresh directory inside the DinD owned by the recipient's uid, with `write`, `read`, `names`, `entries`, `hashes`, `filesContaining`), `Recipient` (`folder()`, `start`/`run(BundleRunOptions {image, args, mount, env, network, user, timeoutMs})` → `BundleRun` = `docker exec scantor-remote-node docker run --rm … -v <dir>:/work localhost/scantor/<task>:<n> …` with `kill(signal)`, `stop()` and `remove()`, and `cleanup()`), `until`, `readRunDir`/`currentLines`/`parseLines` (`run.json`, the lines of `results.jsonl`, files and their owners), `parseEvents` (the `-o json` events) and `readArchive` (the layers of an archive); argument arrays only, never shell strings |
 | `helpers/debug.ts` | (added with `e2e/debug.spec.ts`) minimal attach clients that resume a debuggee waiting for its debugger: DAP for debugpy (`initialize`, `attach`, `configurationDone`), the Chrome DevTools protocol for Node (`Runtime.runIfWaitingForDebugger`), delve's JSON-RPC API v2 (`RPCServer.Command {name: "continue"}`) |
@@ -751,7 +771,15 @@ Every test carries the FEATURES.md ids it covers as tags (`{ tag: ['@SCAN-012'] 
 ### 8.1 API (`api/`)
 
 One spec per tag of [api](api.md) §4: `health`, `info`, `account`, `api-keys`, `users`, `credentials`,
-`tasks`, `task-files`, `git` (import with candidates, private repository with a credential, pull with
+`groups` (`GROUP`: group administration and membership with their limits, spaces of every resource kind, names
+unique per space and qualified names, the space selectors of lists, references bound to a space, moves with their
+conflicts and cascades, group script runs and the restart secrets of another member, the policies of a group space
+(worker cap, privileged permission, notifications of every member), `groupInUse` and the `groupDelete` job, and the
+user purge, which keeps what the user created in groups, waits while a group scan runs on a personal task and keeps
+the personal upload such a scan uses; `api/groups-kit.ts` holds the members of a worker, the group requests by
+operationId and the release of a test's groups, whose resources a member moves into its personal space before the
+admin deletes the group), `tasks`, `task-files`, `git` (import with candidates, private
+repository with a credential, pull with
 divergence; URLs with userinfo, `ext::`, `file://` or a leading `-` rejected, redirects not followed, the
 imported folder contains no `.git` and no token, error messages redacted; the private-host rule is a
 vitest case because the test stack sets `SCANTOR_GIT_ALLOW_PRIVATE=true`), `uploads`, `revisions`,
@@ -800,9 +828,9 @@ the tunnel URL.
 | `passkeys.spec.ts` | on `freshUser`: add passkey on the account page, sign in with passkey (virtual authenticator), last-credential guard |
 | `setup.spec.ts` | setup page against a throwaway zero-user orchestrator (§8.6): token from the log, password and passkey paths, token removed from the URL |
 | `consent.spec.ts` | consent page ([mcp](mcp.md) §3.3): client name with "unverified" badge, redirect origin, account email; access level radio ("Read and write" preselected, "Read only" grants only `scantor:read`, "Admin" absent for users and never preselected for admins, unrequested levels disabled); deny |
-| `navigation.spec.ts` | sidebar items per role, collapse and theme persisted, mobile drawer, Scans badge |
+| `navigation.spec.ts` | sidebar items per role (the Admin group with Groups for admins only), collapse and theme persisted, mobile drawer, Scans badge |
 | `overview.spec.ts` | overview page: first-run empty state, active scans, needs attention, recent scans and tasks, platform health for admins |
-| `tasks.spec.ts` | list filters, wizard (scaffold, git with candidates, upload with `workspaceDirty`), task tabs, unpublished badge, publish → live build log, git pull with divergence, delete with `taskInUse` |
+| `tasks.spec.ts` | list filters (the group filter, the Group and "Created by" columns), wizard (scaffold, git with candidates, upload with `workspaceDirty`), task tabs, unpublished badge, publish → live build log, git pull with divergence, delete with `taskInUse` |
 | `revisions.spec.ts` | build log phases, errors of a failed revision, describe view (schema tables, raw JSON); the "Bundle" button (enabled only for ready, unprivileged revisions, the reason as tooltip) and `BundleModal` (warning, create, state and elapsed time until ready, platform, size, expiry, file, the copyable commands, the download as a gzip attachment) |
 | `test-run.spec.ts` | schema-driven forms, SSE log and analyses, cancel, files, schema-changed banner |
 | `schema-form.spec.ts` | every widget of [ui](ui.md) §6.2 on `schema-zoo`, JSON fallback, "Edit as JSON" round trip, server `configInvalid` mapping |
@@ -812,11 +840,13 @@ the tunnel URL.
 | `scan-health.spec.ts` | conditions rendering (`crashLoop` from a task whose connector is OOM-killed at import, before its handshake (`crashy` `exit` ends the connector after its handshake, which the runtime records as a `crash` analysis error and respawns), `workersPending` from an impossible node selector, `breakerTripped` with resume) |
 | `admin-nodes.spec.ts` | add node shows the token once with join commands, rotate and revoke, built-in node restrictions, node detail |
 | `admin-users.spec.ts` | create, edit, ban (the "cancel all their scans" box is pre-checked), unban, delete with job progress, self-protection |
+| `admin-groups.spec.ts` | the admin pages of groups ([ui](ui.md) §5.25): the groups list with its search and "New group", the group page with its settings, resources and members, and a delete that a group still holding resources refuses (409 `groupInUse`); every test creates and deletes its own groups and users |
+| `groups.spec.ts` | the dashboard of a group member (`UI-GROUP`, [ui](ui.md) §5.25): the wizard and `/scripts/new` creating in a group (also with `?group=`), the group filter, group badges and "Created by" on the tasks, scripts and scans lists, the account's groups; the new-scan form defaulting to the group of the revision's task (and `?group=personal`); "Move task", "Move script", "Move scan" and "Move credential" into a group and back, a taken name staying in the dialog, the credentials page showing one space at a time; and, on a fresh user, the editor asking for a restart after the user joined a group, which mounts the group workspace and opens its task folder |
 | `account.spec.ts` / `access.spec.ts` / `credentials.spec.ts` | profile, password, sessions (on `freshUser`); API key shown once with export, alias and API-key MCP snippets, OAuth MCP command, OAuth app revoke; credentials CRUD |
 | `editor.spec.ts` | on `freshUser`: editor starts, iframe loads the code-server workbench from the editor origin, new-tab session, stop |
 | `admin-tools.spec.ts` | tool links set the tools cookie and reach each GUI through forwardAuth; non-admin gets nothing |
 | `tunnel.spec.ts` | the dashboard through the stand-in Cloudflare Tunnel (§7.3) with a session of both origins (`helpers/tunnel.ts` `writeTunnelState`; the tunnel URL's requests are sent from Node like the public URL's): the login form on the tunnel URL, the "Tunnel URL" badge and the hidden Editor link, `/editor` redirected to the overview with its toast and no editor request, the admin tools page's alert in place of the tool cards (API links, health and jobs stay, and so does its navigation entry), a revision's disabled "Download source" with its tooltip, the access page's MCP endpoint, hint and key snippets per origin |
-| `scripts.spec.ts` | the script pages of [ui](ui.md) §5.21–§5.24: list and search, create, files tab, the run form (scan picker, schema form or JSON, secrets, sample and full run), the run page (progress, log polling, outputs, cancel, run again, resume), "Run script" from the scan page, `/editor?script=` |
+| `scripts.spec.ts` | the script pages of [ui](ui.md) §5.21–§5.24: list and search (the group filter and the Group column), create, files tab, the run form (scan picker, schema form or JSON, secrets, sample and full run), the run page (progress, log polling, outputs, cancel, run again, resume), "Run script" from the scan page, `/editor?script=` |
 | `a11y.spec.ts` | on every page: every `button` has an accessible name; canonical names of [ui](ui.md) §11 exist |
 | `headers.spec.ts` | the required headers of [ui](ui.md) §13 on every page and on `/api/*` (`Cache-Control: no-store`), `frame-ancestors 'none'` on `/login`, `/setup` and `/oauth/consent`, the editor host's headers; no CSP violation in the console on any page (this decides the inline-script option of [ui](ui.md) §13); no request leaves the dashboard, S3 and editor origins |
 
@@ -837,7 +867,7 @@ the tunnel URL.
 | `remote-node.spec.ts` | `nodeSelector.pool = "remote"`: image pulled from the public registry host with a node token over TLS with the test CA (`SCANTOR_CA_CERT`), AMQPS and presigned S3 through Traefik (the public endpoint profile), results ingested, worker logs on demand |
 | `backpressure.spec.ts` | 20 000-analysis `power`-style scan with `SCANTOR_SCAN_QUEUE_MAX_READY=500` completes with exact counts |
 | `limits.spec.ts` | oversized result → non-retryable `validation`; too many files; analysis config over the limit fails scheduling; workers/processes above the instance caps → 400; test-run `limit`/`maxAttempts` bounds; concurrent waits and queries above their caps → 429. The build timeout and image-size cap are covered by vitest (pipeline driver with a fake `scantor task build`, §4.2) and `internal/taskpipe` integration tests, because a short build timeout on the shared stack would break every other build |
-| `cli.spec.ts` | CLI through the shim: `validate`, `push`, `dev run` (local) and `dev run --remote`, `scans start/watch/pause/resume/cancel`, `uploads create` with a list-template scan, `analyses query`, `export`, `files get`, `scripts init/push/run --follow/runs …` and `scantor push` of a script folder; `revisions bundle` (download verified against the API's SHA-256, the commands on stderr, reuse, `--force`, `--no-download`, `-o json`); `-o json` NDJSON; exit codes 0/1/2/3; `localhost` rewrite |
+| `cli.spec.ts` | CLI through the shim: `validate`, `push`, `dev run` (local) and `dev run --remote`, `scans start/watch/pause/resume/cancel`, `uploads create` with a list-template scan, `analyses query`, `export`, `files get`, `scripts init/push/run --follow/runs …` and `scantor push` of a script folder; `revisions bundle` (download verified against the API's SHA-256, the commands on stderr, reuse, `--force`, `--no-download`, `-o json`); `-o json` NDJSON; exit codes 0/1/2/3; `localhost` rewrite; the group scenario (`CLI-018`…`CLI-022`): an admin's `groups create` (members by email and id), `update`, `members add|remove` and `delete` (exit 2 with `groupInUse` and its counts), members' `groups list|get` and `whoami`, `push --group`, `revisions get`, `scans start` and `scans get` by qualified names (`%2F` through the shim and Traefik), `tasks move` and `scans move` with `--group` or `--personal`, and a non-member's `notFound` |
 | `bundles.spec.ts` | the recipient side of bundles ([runtime](runtime.md) §15.7–§15.9): a bundle of `tasks/echo` and of the `bundle-probe` fixture is downloaded, loaded into the remote node's DinD, which stands in for a machine with only Docker, and run there: defaults, results directory and file owners; config, settings, `--processes` and `--limit` overrides with secrets masked; `--describe` (human and `-o json`); a local file at an upload field; retries, failures and log tails; SIGINT and `docker stop`; a missing mount and a non-empty `--out`; streaming of an unlimited schedule and `-o json` events; a run under `--network none` |
 | `debug.spec.ts` | `scantor dev debug` for every language: the debug port opens, `helpers/debug.ts` attaches and resumes, the analysis completes. For Go this proves that `dlv exec` passes fds 3/4 to the debuggee (otherwise the connector must use `SCANTOR_PROTOCOL_IN_FD`/`SCANTOR_PROTOCOL_OUT_FD`, [protocol](protocol.md) §10) |
 | `scaffold-matrix.spec.ts` | §6 |
@@ -869,11 +899,28 @@ expectations per scope and the additional generated cases (create references, li
 editor key, injection, the MCP half, ordering) are specified in [security](security.md) §7; this section
 fixes the mechanics:
 
-- The `authz-setup` project (`authz/seed.setup.ts`) seeds tenants **A** and **B** and the admin's
-  credentials through the API (two sign-ins through the limiter; the admin reuses the global setup
-  session), uses `remote-1` as node N1, derives
-  worker tokens with `helpers/keys.ts`, completes a sample script run of A's script `alpha` and keeps its token, and writes every id and credential to `.auth/authz.json`; the
-  `authz-teardown` project deletes A and B. The generated tests read that file and run in parallel.
+- The `authz-setup` project (`authz/seed.setup.ts`) seeds tenants **A** and **B**, the users **M** and **X**, group
+  **G** and the admin's credentials through the API (four sign-ins through the limiter, one each for A, B, M and X;
+  the admin reuses the global setup session), uses `remote-1` as node N1, derives worker tokens with
+  `helpers/keys.ts`, completes a sample script run of A's script `alpha` and keeps its token, and writes the files of
+  its run (`runFile`, `helpers/authz-seed.ts`): the session of each user in `.auth/authz-<run>-<a|b|m|x>.json` and
+  every id and credential in `.auth/authz-<run>-seed.json` (credentials, so never in `test-results`), where `<run>`
+  is a hash of the run's output directory, so concurrent runs against a kept-alive stack never share tenants. The
+  `authz-teardown` project deletes G and the users. The generated tests read the seed file and run in parallel.
+- Groups ([security](security.md) §7): the seed also creates the users **M** (a member of G only, with no personal
+  resources) and **X**, and the group **G** (admin-created, named with the run's prefix `authz-<run>`, members A, M
+  and X). G's space holds a resource of every kind, made by different members (A's task `alpha`, the name of A's
+  personal task too, its ready revision, upload, credential, script and export; M's test run, scan, script run and
+  bundle; X's upload and X's scan of G's revision, cancelled at once), and X is removed from G before the seed ends,
+  as the ex-member. G's representations, read as M,
+  are fingerprinted like A's, so neither B's nor X's attempts may change them. Group resources outlive the purge of
+  their creators: the teardown empties and deletes every group with the run's prefix (also one a failed case left
+  behind) before it deletes A, B, M and X.
+- The principals `mSession`, `mKey`, `xSession` and `xKey` join those of A and B (`helpers/authz-matrix.ts`).
+  `idsOfG` gives G's ids: A's parameter map with every space-bound id replaced by G's resource (account-scoped and
+  platform ids stay A's), and `{group}` is G in both maps. A factory in `authz/requests.ts` may add an `intoGroup`
+  variant, a create or move whose target space is `{group}`, which the target-space cases use for the operations
+  that take one (a `group` in the body or the query, `takesTargetSpace`).
 - `authz/requests.ts` is the parameter map and the body map: values for every path parameter name and a
   factory per `operationId` that receives the seeded ids. The matrix fails for an operation whose
   parameters, request body or required query parameters have no entry, so new routes cannot skip it.
@@ -995,6 +1042,11 @@ Isolation and idempotency:
    survive in the cache volume.
 7. Tests keep `workers ≤ 2` and `processes ≤ 2` unless they test scaling, so parallel scans fit the
    built-in node.
+8. Groups are global, not per tenant, and a group space outlives the purge of its members. A test that needs a
+   group creates its own with a `unique()` name (the authz seed: the run's prefix) and members from its own users,
+   and removes the group with everything in it at teardown (`deleteGroupAndResources`, or a member moves the
+   resources into a personal space first); it never asserts on the list of all groups and never uses another
+   test's group.
 
 Flake avoidance (agentor's pitfalls):
 
@@ -1098,6 +1150,12 @@ surface). Listing loads every spec and helper, and those are written for the run
 instead; inside the test runner (`docker exec scantor-test-runner node scripts/test-index.mjs --check`) it
 works too. No document anywhere (README, CLAUDE.md, docs, FEATURES.md) contains hand-kept test or feature
 counts. CI runs `just test-index --check`.
+
+Groups and spaces have two areas of their own: `GROUP` for the behaviour of groups, spaces, qualified names and
+moves through the API, the CLI, MCP, end-to-end scans and the security specs, and `UI-GROUP` for the dashboard's
+group filter, selects, badges and move dialogs. The admin pages of groups stay in `UI-ADMIN`, and the matrix's group
+principals in `AUTHZ`; lines of a resource kind's own area that spoke of "the caller's own" resources are
+reworded for spaces where they stay.
 
 Every change that adds or changes behaviour updates FEATURES.md, adds or adjusts tagged tests and
 regenerates the index in the same commit ([development](development.md) §13).
@@ -1253,6 +1311,10 @@ job passes.
     resolves as `cloudflared` on `scantor-tunnel`, the `Host` and the appended `X-Forwarded-For`, and a proxy with that
     network alias reproduces all three; the stack's own Traefik image costs no pull, and the real service's compose
     rules are covered by `lint-compose` (§11).
+17. **Tests own their groups**: a group is a global object whose space outlives the purge of its members by design
+    ([data model](data-model.md) §5), so the per-worker tenant teardown cannot clean it. Each test (and the authz
+    seed, by its run prefix) creates and deletes its groups itself, instead of a shared per-worker group whose
+    leftovers would couple the tests of a worker.
 
 ## 15. Future extensions
 

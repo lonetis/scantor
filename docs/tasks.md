@@ -5,7 +5,7 @@ This document is the task authoring contract: the structure of a task folder, th
 connector (Python, TypeScript, JavaScript, Go) including `ctx`, files and errors, the rules for the
 JSON Schemas a task exports, the describe output, the Dockerfile policy, the task pipeline
 (`scantor task pack | check-static | build`) with its NDJSON events, structured errors and limits,
-revisions, test runs, scaffolds, the workspace model and git import. It is the reference for the
+revisions, test runs, scaffolds, the workspace model (with spaces and moves) and git import. It is the reference for the
 connector authors, the `internal/taskpipe`, `internal/workspace` and `internal/manifest` packages, the
 orchestrator's revision and test-run jobs, the scaffolds and the user guides in `docs/guide/`. The
 wire format between runtime and connector processes is in [protocol](protocol.md); templates are in
@@ -18,10 +18,12 @@ wire format between runtime and connector processes is in [protocol](protocol.md
  author (editor · CLI · MCP · git)                 scantor binary (one implementation)
         │ edit                                      ┌──────────────────────────────────────────┐
         ▼                                           │ task pack ─► check-static ─► build ─►    │
- workspace/<userId>/<taskName>/  ──snapshot──────►  │ describe ─► check ─► push (by digest)    │
+ workspace/<space>/<taskName>/   ──snapshot──────►  │ describe ─► check ─► push (by digest)    │
         │                                           └──────────────────────────────────────────┘
         ├── test run (draft image, local mode, not pushed)            │ NDJSON events, BuildError[]
         └── publish ──► revision echo@3 (queued → building → ready | failed) ──► scans pin it
+
+ <space> = <userId> (a personal space) or groups/<groupId> (a group space, revision refs team-a/echo@3)
 ```
 
 A task is source code plus a Dockerfile. The platform never interprets user code itself: it builds the
@@ -83,7 +85,7 @@ through `yaml.schemas`, so completion works offline.
 | Field | Type | Req | Default | Validation | Meaning |
 |---|---|---|---|---|---|
 | `scantor` | integer | ✓ | – | `const 1` | manifest format version |
-| `name` | string | ✓ | – | `^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`; not a uuid; not `upload`, `import-git`, `new`, `latest` | task name, unique per owner, immutable, equals the workspace folder name |
+| `name` | string | ✓ | – | `^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`; not a uuid; not `upload`, `import-git`, `new`, `latest` | task name, unique per space (personal or group, §13), immutable, equals the workspace folder name |
 | `language` | string | ✓ | – | key of `schemas/languages.json`: `python`, `typescript`, `javascript`, `go` | selects base image and default entry |
 | `description` | string | – | none | ≤ 500 characters | shown in UI, CLI and MCP |
 | `entry` | string | – | `languages.json` `entry` (`main.py`, `main.ts`, `main.js`, `/task/task`) | 1–255 characters, no NUL or backslash; §3.2 | entry file (source languages) or binary path (Go) |
@@ -99,7 +101,7 @@ through `yaml.schemas`, so completion works offline.
 | `defaults.resources.cpus` | number | – | 1 | 0.1 … 64 | CPUs **per process** |
 | `defaults.resources.memory` | byte size | – | `512MiB` | 64MiB … 64GiB, whole MiB | memory **per process** |
 | `defaults.maxAnalysesPerProcess` | integer | – | 1000 | 1 … 1 000 000 | recycle a connector process after this many analyses |
-| `defaults.privileged` | boolean | – | `false` | requires the owner's `canRunPrivileged` | Docker-in-Docker workers (sysbox/privileged nodes only, §8.3); not overridable per scan |
+| `defaults.privileged` | boolean | – | `false` | requires the `canRunPrivileged` of the task's space (§8.3) | Docker-in-Docker workers (sysbox/privileged nodes only, §8.3); not overridable per scan |
 
 Value syntax:
 
@@ -125,7 +127,7 @@ describe (§7). A worker container gets `processes × cpus` CPUs and `processes 
 | M7 | `resources.memory` is a whole number of MiB within bounds | |
 | M8 | `workers ≤ SCANTOR_MAX_WORKERS_PER_SCAN` and `processes ≤ SCANTOR_MAX_PROCESSES_PER_WORKER` as seen in the pipeline's environment (the orchestrator passes its own values; when unset, as for a native CLI, the binary uses compiled-in defaults equal to the `.env.example` defaults) | `/defaults/processes: 200 exceeds this instance's maximum 64` |
 | M9 | with `--expect-name <n>`: `name == n` (the orchestrator passes the task name) | `name "echo2" does not match task "echo"; task names are immutable` |
-| M10 | `privileged: true` only with `--allow-privileged` (the orchestrator passes it iff the owner has `canRunPrivileged`; the CLI always passes it for local builds, §9.1) | `privileged tasks require the canRunPrivileged permission` |
+| M10 | `privileged: true` only with `--allow-privileged` (the orchestrator passes it iff the task's space has `canRunPrivileged`, §8.3; the CLI always passes it for local builds, §9.1) | `privileged tasks require the canRunPrivileged permission` |
 
 Reported line numbers come from the YAML node of the offending value.
 
@@ -1000,7 +1002,7 @@ outermost member the defaults added. A secret sent as `"***"` (a masked response
 | Value | Where | Meaning |
 |---|---|---|
 | `"file"` | object schema in the result | a FileRef; recorded in `fileRefPaths`; the UI renders a download link |
-| `"upload"` | string (or nullable string) field in the task or scan config | an upload id (`POST /api/uploads`); recorded in `uploadPaths`; the scan start checks ownership and existence; templates (`list`) read the upload. User code receives the id only (no fetch API in v1). |
+| `"upload"` | string (or nullable string) field in the task or scan config | an upload id (`POST /api/uploads`); recorded in `uploadPaths`; the scan start checks that the upload exists in the scan's space (a test run: the task's space, §11.1); templates (`list`) read the upload. User code receives the id only (no fetch API in v1). |
 
 ## 7. Describe output
 
@@ -1127,7 +1129,7 @@ credentials are ever passed into a build; the base image is pre-pulled); externa
 
 ### 8.3 Privileged tasks (Docker-in-Docker)
 
-A task with `defaults.privileged: true` (owner needs `canRunPrivileged`, M10) runs its workers only on
+A task with `defaults.privileged: true` (its **space** needs `canRunPrivileged`, M10) runs its workers only on
 nodes whose `SCANTOR_NODE_DIND` is `sysbox` or `privileged` ([nodes](nodes.md) §6.9). The node sets
 `SCANTOR_DIND=1` in such workers; the runtime then starts the inner `dockerd` from `PATH` before the AMQP
 connection and the connector processes, waits until `/var/run/docker.sock` answers (at most 60 s), and
@@ -1143,6 +1145,14 @@ by `SCANTOR_DIND=1`.
 - Describe and check containers, test runs and `scantor dev run` are never privileged and never get
   `SCANTOR_DIND`: Docker-dependent code must not run at import time, and Docker use in `run` is exercised
   by a (small) scan.
+- The flag is the **space policy** (`spacePolicy`, `server/utils/spaces.ts`): for a task in a personal space the
+  user's `canRunPrivileged` (never while the user is banned), for a task in a group space the group's
+  `canRunPrivileged`, set by admins. The publisher's or starter's own flag never counts. It decides
+  `--allow-privileged` of the revision build and of a test run's draft build (whose container stays unprivileged).
+  Starting, restarting, resuming and retrying a scan of a privileged revision check the policy of the **scan's**
+  space the same way ([api](api.md) §4.13), which may differ from the task's. A build whose task's
+  space no longer exists (a purged user, a missing group or one being deleted) fails with the platform error "the
+  task's space no longer exists".
 
 ## 9. Task pipeline
 
@@ -1161,11 +1171,11 @@ the pull of `bundle --pull` (§9.11). Consumers:
 
 | Consumer | Invocation |
 |---|---|
-| orchestrator `revisionBuild` job | the revision's stored S3 snapshot `snapshots/<taskId>/<packSha256>.tar.gz` (taken by `publishRevision`, §10) is streamed into `scantor task build - --tag localhost:${SCANTOR_REGISTRY_PORT}/tasks/<taskId>:<revisionId> --push --push-gate 3 --expect-name <task> [--allow-privileged] --events ndjson` (subprocess of the orchestrator, host Docker socket, fd 3 = the push-gate pipe) |
+| orchestrator `revisionBuild` job | the revision's stored S3 snapshot `snapshots/<taskId>/<packSha256>.tar.gz` (taken by `publishRevision`, §10) is streamed into `scantor task build - --tag localhost:${SCANTOR_REGISTRY_PORT}/tasks/<taskId>:<revisionId> --push --push-gate 3 --expect-name <task> [--allow-privileged] --events ndjson` (subprocess of the orchestrator, host Docker socket, fd 3 = the push-gate pipe; `--allow-privileged` iff the task's space may run privileged, §8.3) |
 | orchestrator `testRun` job | same with `--tag tasks/<taskId>:draft-<packSha256> --skip-check --reuse-existing` and no `--push` |
-| `scantor validate [dir]` | `task build --allow-privileged` with tag `scantor-dev/<name>:<packSha256[0:12]>`, no push, local Docker (local builds run on the user's own Docker; publish re-checks the manifest with the owner's `canRunPrivileged` on the server) |
+| `scantor validate [dir]` | `task build --allow-privileged` with tag `scantor-dev/<name>:<packSha256[0:12]>`, no push, local Docker (local builds run on the user's own Docker; publish re-checks the manifest with the `canRunPrivileged` of the task's space on the server, §8.3) |
 | `scantor dev run` / `scantor dev debug` | as validate (including `--allow-privileged`) with `--skip-check` (`dev debug` adds `--debug-build`), then local mode (§11.4) |
-| `scantor push [dir]` | `task pack` locally, then `POST /api/tasks/upload` (the server runs the full pipeline); inside the editor (`SCANTOR_WORKSPACE` set and the folder inside it) only `POST …/revisions`. A folder with `scantor-script.yaml` is uploaded as a script instead (`POST /api/scripts/upload`, [scripts](scripts.md) §12) |
+| `scantor push [dir] [--group <g>]` | `task pack` locally, then `POST /api/tasks/upload[?group=<g>]` (the server runs the full pipeline in the target space, §13); inside the editor (the folder below `SCANTOR_WORKSPACE` or `SCANTOR_GROUP_WORKSPACES`) only `POST /api/tasks/<task>/revisions`, with `<group>%2F<task>` for a group's folder ([editor](editor.md) §5). A folder with `scantor-script.yaml` is uploaded as a script instead (`POST /api/scripts/upload`, [scripts](scripts.md) §12) |
 | orchestrator `bundle` job | `scantor task bundle - --image localhost:${SCANTOR_REGISTRY_PORT}/tasks/<taskId>:<revisionId> --pull localhost:${SCANTOR_REGISTRY_PORT}/tasks/<taskId>@<digest> --output-fd 3 --events ndjson` with the bundle info on stdin and `SCANTOR_REGISTRY_PUSH_PASSWORD` in the environment; fd 3 is a pipe whose bytes the job streams into `bundles/<taskId>/<bundleId>.tar.gz` (§9.11, [data model](data-model.md) §4.21) |
 | orchestrator `scriptRun` job | the run's stored `script-runs/<runId>/source.tar.gz` streamed into `scantor script build - --tag scripts/<scriptId>:<packSha256> --expect-name <script> --reuse-existing --events ndjson`: the same pack, static step (with `scantor-script.yaml` and rules S1–S6 instead of the task manifest) and build, no describe, check or push ([scripts](scripts.md) §4) |
 
@@ -1449,13 +1459,22 @@ request timeout) cannot hold the build slot and the job beyond the limit.
 - **Numbering**: `publishRevision` and `uploadTask` atomically increment `tasks.revisionSeq`
   (`findOneAndUpdate` with `$inc`); the new value is the revision `number`. Numbers are never reused;
   failed builds consume numbers. References: `echo@3`, `echo@latest` (highest-numbered `ready`), `echo` (=
-  `@latest`), or the revision id ([api](api.md) §1.4).
+  `@latest`), or the revision id ([api](api.md) §1.4). A bare task name always means the caller's personal space;
+  a task of a group space is referenced by its qualified name, `team-a/echo@3`, and its
+  revisions' server-computed `ref` is qualified the same way (`taskName` stays bare).
+- **Space and publisher**: a revision lives in its task's space (`spaceId`/`groupId` copied at insert and cascaded
+  when the task moves, §13.1); its `userId` is the **publisher** (the uploader for `uploadTask`), and so is the
+  `userId` of its `revisionBuild` job. Every current member of a group publishes the group's tasks; the build's
+  privileged flag is the task space's (§8.3), and a build whose task's space no longer exists fails.
 - **Snapshot at publish**: `publishRevision` (also the publish step of `uploadTask`) streams helper
   `scantor workspace snapshot` to S3 (`snapshots/<taskId>/<packSha256>.tar.gz`) before it de-duplicates,
   allocates the number and inserts the revision, so `packSha256` and `snapshotKey` are known at insert.
   The `revisionBuild` job builds from the stored snapshot, never from the live workspace: edits after the
   publish and rebuilds after an expired job lease use exactly the published source. Test runs snapshot
-  the live workspace (§11.1).
+  the live workspace (§11.1). A snapshot counts only when the task, read again after it, is still in the
+  snapshotted space and not being moved (`snapshotTaskToTmp`, §13.1): a task that moved meanwhile is snapshotted once
+  more from its new space, a task being moved is 409 `invalidState` ("task <n> is being moved; retry when the move
+  finished"), and a task that is gone after the snapshot is 404.
 - **De-duplication**: publishing when a `queued`, `building` or `ready` revision of the task has the same
   `packSha256` returns that revision. A `failed` revision does not de-duplicate (a transient failure can
   be retried by publishing again).
@@ -1480,22 +1499,33 @@ request timeout) cannot hold the build slot and the job beyond the limit.
 automatically inside the editor where `SCANTOR_DEV_MODE=remote`; the UI test-run panel) executes the
 **current workspace** without publishing:
 
-1. Insert `testRuns` (`queued`) and a `testRun` job ([data model](data-model.md) §4.3, §6.5).
+1. Insert `testRuns` (`queued`) and a `testRun` job ([data model](data-model.md) §4.3, §6.5), both in the task's
+   space with `userId` = the **starter** (any current member of the task's space, or an admin). The test-run routes
+   (`getTestRun`, `cancelTestRun`, `streamTestRun`, its files) authorise by the run's space, so every member reads
+   and cancels every test run of the space and an ex-member gets 404.
 2. Helper `scantor workspace snapshot` streams the pack into `scantor task build - --tag
    tasks/<taskId>:draft-<packSha256> --skip-check --reuse-existing --expect-name <task>
-   [--allow-privileged]` (`building`; skipped straight to describe when the draft image exists,
+   [--allow-privileged]` (`--allow-privileged` iff the task's space may run privileged, §8.3; `building`; skipped
+   straight to describe when the draft image exists,
    `draftImage.cached: true`). Static checks and describe always run, so the description reflects the
    current runtime. Draft images are never pushed; the test run executes exactly what a publish would
-   build.
+   build. The snapshot follows the rule of a publish (§10): a task that moved meanwhile is snapshotted from its new
+   space, and a task that is being moved fails the run with a `platform` error ("task <n> is being moved; retry
+   when the move finished").
 3. Validate the inputs with ajv against the described schemas (`useDefaults`). Failures end the test run
    `failed` with one BuildError per issue: `{phase: "config", message: "taskConfig /greeting: must be
-   string"}`.
+   string"}`. Uploads the configs reference resolve **only in the task's space** (`findTestRunUploads`): an
+   upload of another space, also one of the starter's or the creator's personal space for a group task, fails the
+   run with `{phase: "config", message: "upload <id> not found"}`. The resolved ids are then stored on the run
+   (internal `uploadIds`); from then until the run ends, moving such an upload into another space is refused
+   (`uploadInUse`). A queued or building run does not block a move yet, but it reads uploads only from its space.
 4. Start the test-run container (§11.2) (`running`); stream its events as SSE (`streamTestRun`) and store
    them (`test-runs/<id>/log.ndjson`), analyses (`testRunAnalyses`) and files (`test-runs/<id>/files/…`,
    uploaded by the job after `CopyFromContainer` of `/scantor/out`). The container's output is untrusted
    (task code can write to the runtime's stdout): the job keeps one result per seq below `limit`, bounds
-   every stored field, validates file ids and paths and counts the files against the owner's storage
-   quota ([data model](data-model.md) §4.4, §8).
+   every stored field, validates file ids and paths and counts the files against the storage quota of the
+   task's space (the user's for a personal task, the group's for a group task; [data model](data-model.md) §4.4,
+   §8).
 5. `completed` when local mode finishes (whatever the analysis outcomes), `failed` on build, describe,
    config, schedule or platform errors and on the total timeout `SCANTOR_TEST_RUN_TIMEOUT`, `cancelled` by
    `cancelTestRun` or the deletion of the task. A cancel stops the job at whatever step it is in: the
@@ -1512,7 +1542,7 @@ retention `SCANTOR_TEST_RUN_RETENTION_DAYS`. The reconciler removes draft images
 ### 11.2 Test-run container
 
 `scantor-t-<testRunId>` on `scantor-egress` (internet only, no platform services), managed labels with
-`scantor.kind=testRun` and `scantor.user=<userId>` (`schemas/managed-labels.json`), the worker hardening
+`scantor.kind=testRun` and `scantor.user=<starter's userId>` (`schemas/managed-labels.json`), the worker hardening
 profile (never privileged, no `SCANTOR_DIND`, §8.3), memory = manifest per-process memory + 256 MiB,
 CPUs = per-process cpus, `PidsLimit` 4096 (fixed: the container runs analyses like a worker, and the
 orchestrator does not read the node-daemon variable `SCANTOR_NODE_PIDS_LIMIT`; [security](security.md)
@@ -1543,7 +1573,7 @@ events and exit codes are defined in [runtime](runtime.md) §15. The consumers f
 | `totalTimeoutMs` | `SCANTOR_TEST_RUN_TIMEOUT` minus the time already spent | none |
 | `debug` | false | true for `dev debug` |
 | `dataSources` | orchestrator `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` | the same variables if set, else compiled-in defaults |
-| `uploads` | referenced uploads, copied from S3 into the injection tar | not supported: a config referencing an upload fails with a clear message |
+| `uploads` | referenced uploads of the task's space (§11.1 step 3), copied from S3 into the injection tar | not supported: a config referencing an upload fails with a clear message |
 | `resolved` | `{}` | `{}` |
 | `limits` | instance limits | compiled-in defaults |
 
@@ -1563,8 +1593,10 @@ resolutions are reported as `resolved` events. A scheduling failure becomes a Bu
   overridable with `SCANTOR_TRANCO_URL`/`SCANTOR_CRUX_URL`/`SCANTOR_CRUX_CACHE_URL`.
 - remote (`--remote` or `SCANTOR_DEV_MODE=remote`): a test run always executes the task's workspace, so
   remote mode first syncs the folder into it with `uploadTask?publish=false` (same 409 `workspaceDirty`
-  rule, `--force` to override; skipped inside the editor, where the folder is the workspace), then calls
-  `testTask`, follows `streamTestRun` and downloads the files.
+  rule, `--force` to override; `--group <g>` syncs into that group's space; skipped inside the editor, where the
+  folder is the workspace), then calls `testTask` on the uploaded task **by its id** (so a same-named task of
+  another space is never hit), follows `streamTestRun` and downloads the files. Inside the editor a folder below
+  `SCANTOR_GROUP_WORKSPACES` runs a test run of the group's task `<group>/<task>` ([editor](editor.md) §5).
 - Exit codes: 0 all analyses succeeded, 1 some failed, 2 validation (pipeline, config or connector
   start), 3 platform ([runtime](runtime.md) §15.4). In remote mode the test run records a connector that
   cannot start, and a scan config the connector rejects, as a `schedule` error (§11.3), so these
@@ -1630,12 +1662,15 @@ an example (or an extended one).
 - CLI: `scantor init [dir] --language <l> [--template <t>] [--name <n>] [--description <d>]`. `dir`
   defaults to `./<name>`; `name` defaults to the slugified base name of `dir`; `template` defaults to
   `single`. Refuses an existing non-empty directory. Prints the next steps (`scantor dev run <dir>`).
-- Server: `createTask {name, language, template, description?}` runs helper `scantor workspace scaffold
-  --task <n> --language <l> --template <t> [--description <d>]` into `<userId>/<name>/` ([editor](editor.md)
-  §9.4), which uses the same renderer. `GET /api/scaffolds` lists `{language, templates: [...templates, "custom"]}`.
+- Server: `createTask {name, language, template, description?, group?}` runs helper `scantor workspace scaffold
+  --task <n> --language <l> --template <t> [--description <d>]` into the workspace of the target space,
+  `<userId>/<name>/` or `groups/<groupId>/<name>/` (§13, [editor](editor.md) §9.4), which uses the same renderer.
+  The scaffold refuses an existing non-empty folder (409 `alreadyExists`). `GET /api/scaffolds` lists
+  `{language, templates: [...templates, "custom"]}`.
 - UI wizard: source (scaffold, git, upload) → language cards (`languages.json`) → template cards
   (`schemas/templates/*.json`: title, description, example analysis config) or "Custom schedule" → name
-  and description → task page with "Open in editor", "Test run" and "Publish" ([ui](ui.md)).
+  and description → task page with "Open in editor", "Test run" and "Publish" ([ui](ui.md)). A group selector
+  above the steps (shown to members of a group and to admins; `?group=` preselects it) picks the target space.
 
 ### 12.3 `AGENTS.md` (rendered)
 
@@ -1659,12 +1694,30 @@ Guide: [[.GuideURL]]
 
 ## 13. Workspace
 
-- **Single source of truth**: `workspace/<taskName>/` (volume `scantor-workspaces`, subpath `<userId>`)
-  is the only input to revisions and test runs. Script folders live beside the tasks in
+- **Spaces**: every task lives in exactly one **space**, the **personal space** of a user or a **group space**
+  (`tasks.spaceId`/`groupId`, [data model](data-model.md) §2.2), and its workspace folder lives in that space's
+  workspace: `<userId>/<taskName>/` or `groups/<groupId>/<taskName>/` in the volume `scantor-workspaces`
+  ([editor](editor.md) §3). Access follows the space: the user, or every current member of the group (admins:
+  every space). `userId` is the immutable creator and authorises nothing.
+- **Names and references**: a task name is unique **per space** (unique index `{spaceId, name}`), so `echo` can
+  exist once in a personal space and once in each group. A bare name always resolves in the caller's personal
+  space, admins included; a group's task is addressed by its **qualified name** `<group>/<name>` (`team-a/echo`,
+  revisions `team-a/echo@3`; the group part is the group's immutable name, sent as `%2F` in a path segment, at most
+  129 characters) or by id ([api](api.md) §1.4). A non-member gets the same 404 for `team-a/echo` as for an unknown
+  name. Bundle image names and file names never carry the group ([security](security.md) BDL-1).
+- **Target space of a create**: `createTask`, `importGitTask` (body `group`) and `uploadTask` (query `?group=`,
+  resolved before the body is read) take a group id or name, or nothing/null for the caller's personal space
+  (`resolveTargetSpace`: a group the caller is a member of, admins any group; otherwise 404 `group not found`). The
+  manifest has no group: `scantor push --group <g>` (or the editor folder) chooses the space. A create into a group
+  that begins to be deleted meanwhile is rolled back (404). Derived documents (revisions, test runs, bundles and
+  their jobs) live in the task's space and record the acting user as `userId`.
+- **Single source of truth**: `workspace/<taskName>/` (volume `scantor-workspaces`, subpath `<userId>` or
+  `groups/<groupId>`) is the only input to revisions and test runs. Script folders live beside the tasks in
   `workspace/.scripts/<scriptName>/` and follow the same helper rules ([scripts](scripts.md) §2.1). The orchestrator process never reads or writes it; every
   operation is a `scantor workspace <op>` helper container ([architecture](architecture.md) §4.1,
   [security](security.md)).
-- **Writers**: the editor (code-server, owner only), MCP/REST file routes (`writeTaskFiles`,
+- **Writers**: the editors of the space's users (code-server: the owner of a personal space, every member's editor
+  for a group space), MCP/REST file routes (`writeTaskFiles`,
   `deleteTaskFile`: helper `write-files`/`delete-files` with the same path rules as extraction), git pull,
   and upload/push (replace). Concurrent writers are last-write-wins per file; there is no locking.
 - **Change detection**: helpers that touch a workspace recompute its pack hash (§9.2) and update
@@ -1689,12 +1742,83 @@ Guide: [[.GuideURL]]
   After the commit `tasks.workspace.lastSyncSha256` = the uploaded hash (git import and pull set it too;
   editor and file-route writes never do), so repeated `scantor push --no-publish` and
   `scantor dev run --remote` cycles from the same folder do not conflict. Then a revision is published
-  unless `publish=false`. A packed upload that contains symlinks (allowed by pack) is rejected by
-  extraction; such tasks are edited in place instead.
-- **Inside the editor**: `scantor push` detects `SCANTOR_WORKSPACE` and a folder inside it and only calls
-  `publishRevision`; `scantor dev run` uses remote mode (`SCANTOR_DEV_MODE=remote`).
+  unless `publish=false`, with the uploader as its `userId`. A packed upload that contains symlinks (allowed by
+  pack) is rejected by extraction; such tasks are edited in place instead.
+- **Upload into a group**: the manifest `name` selects or creates the task in the **target** space. A **new** task
+  of a group space commits with `--expect absent`: a folder of that name without a task document there (another
+  member's untracked work in the editor) is 409 `workspaceDirty` and the new task document is removed again, unless
+  `force=true`. A new personal task commits with `any` as before. While a task of that name is being moved out of
+  the target space, a new task never takes over its folder, not even with `force=true`: the commit expects `absent`,
+  and while the folder is still there the upload is 409 `invalidState` ("a task named <n> is being moved out of this
+  space; retry when the move finished"). An existing task with a move marker is 409 `invalidState` ("task <n> is
+  being moved; retry when the move finished"). After an upload the CLI addresses the task by its id
+  (`push --wait`, `dev run --remote`), never by its bare name.
+- **Inside the editor**: `scantor push` detects `SCANTOR_WORKSPACE` or `SCANTOR_GROUP_WORKSPACES` and a folder
+  inside it and only calls `publishRevision`: a folder `/home/coder/groups/<group>/<task>` publishes the group's
+  task `<group>/<task>` ([editor](editor.md) §5); `--group` there must name the folder's own group (by its name or
+  its id; an id is resolved with `getGroup`).
+  `scantor dev run` uses remote mode (`SCANTOR_DEV_MODE=remote`).
 - **Downloads**: `downloadTaskWorkspace` returns the deterministic pack of the workspace (helper
   `snapshot`); `downloadRevisionSource` the stored snapshot.
+- **Concurrency**: helper operations take a lock per space (editors take none), so two members' helper writes to
+  one group workspace are serialised; helper slots are per acting user ([editor](editor.md) §9.8). Every member and admin may edit the files of, publish, test,
+  bundle, pull, move and delete a group task.
+
+### 13.1 Moving a task
+
+`moveTask` (`POST /api/tasks/{task}/move {group}`, `server/services/tasks/move.ts`; CLI
+`scantor tasks move <task> --group <g> | --personal`; UI "Move task"; not an MCP tool) moves a task into a group the caller is a member of
+(admins: any group) or, with `group: null`, into the **caller's** personal space (admins included). It is
+synchronous and answers 200 with the task in its new space; a target equal to the current space is a no-op (200, no
+event), unless the task is being moved, which is 409 `invalidState` for every target. The task keeps its id, name and
+creator (`userId`). Order:
+
+1. **Mark**: one conditional update (old `spaceId`, not being deleted, no marker) sets the new `spaceId`/`groupId`
+   and the marker `moving: {from, to, at}`. The unique `{spaceId, name}` index reserves the name in the target:
+   409 `alreadyExists` ("a task named <n> already exists in group <g>" or "… in your personal space"). A task
+   being deleted is 404; a task with a marker is 409 `invalidState`.
+2. **Group check**: a group target must still be live (not being deleted), else the move rolls back with 404
+   `group not found`.
+3. **Folder**: helper `move` renames `<name>/` from the source workspace into the target workspace under both
+   spaces' exclusive locks ([editor](editor.md) §9.4, §9.8), acting as the mover. A folder that exists in neither
+   workspace is nothing to move. The move rolls back only on refusals that guarantee the folder did not move: an
+   existing target folder (also another member's untracked one, never overwritten) is 409 `alreadyExists` ("a folder
+   named <n> already exists in the target workspace"), a full target workspace 413 `payloadTooLarge`, a symlink or a
+   non-directory in either path 422 `invalidPath`, and no free helper slot for the mover 429 `tooManyRequests`; each
+   rolls the document back (and cascades the source space again, in case documents created meanwhile followed the
+   target). Any other failure (a helper timeout, lost helper output, Docker failing after the start) may have come
+   after the rename: the marker stays, the request answers with that error (a 5xx), and the task answers 409
+   `invalidState` until the tasks GC settles the move (below).
+4. **Cascade**: revisions, test runs, bundles and the jobs whose subject is the task or one of them get the new
+   `spaceId`/`groupId`.
+5. **Finish**: the marker is removed and the event `task.moved` (`data: {from: {groupId}, to: {groupId}, by}`) is
+   written into the new space.
+
+What stays: scans of the task stay in their spaces (a scan has its own space and is moved with `moveScan`);
+snapshots, images and bundle archives are keyed by the task id and do not move; `source.git.credentialId` is kept,
+and later pulls need a credential of the new space (§14). Revisions, test runs and bundles, with their logs and
+files, follow the task, so the new space's members see them and the old space's members lose access.
+
+While the marker is set, uploads into the task, file writes and deletes (`writeTaskFiles`, `deleteTaskFile`),
+publishes, deletion and further moves answer 409 `invalidState`; reads work. Work that resolved the task just before
+the move follows it (`server/services/tasks/follow.ts`): a publish or test-run snapshot counts only when the task,
+read again after it, is still in the snapshotted space and not being moved; a task that moved meanwhile is snapshotted
+once more from its new space, a task being moved is refused (409 `invalidState`, for a test run a `platform` error),
+and a task gone after the snapshot is 404 (§10). A revision, test run or bundle inserted after the cascade follows
+the task: it and its job take the task's current space, and the task is read again until that space is stable
+(`followTaskSpace`).
+
+Recovery: a crash between the mark and the finish, or a folder move with an unknown outcome, leaves the marker. The
+tasks GC (every 10 minutes, the first time when it acquires its lease) recovers markers older than
+`SCANTOR_HELPER_TIMEOUT` + 60 s + 5 minutes (`staleMoveMs`, `recoverTaskMove`). It first takes the marker over: one
+conditional update sets `moving.at` to the takeover time, so the request that set the marker (if it still runs, for
+example waiting for a space lock) can neither finish nor roll back the move any more. Then it repeats the idempotent
+folder move; done or nothing to move completes the move (`task.moved` with `by: null`), an existing target folder, a
+full target workspace or a rejected path rolls it back, and any other failure leaves the renewed marker, which the
+GC retries only once it is stale again. A request or GC run that finds the marker no longer its own makes the derived
+documents (revisions, test runs, bundles and their jobs) follow the task's current space and writes no `task.moved`
+event. A rollback whose name was taken in the source space meanwhile keeps failing on the unique index and is logged
+until one of the two tasks is deleted.
 
 ## 14. Git import and pull
 
@@ -1702,19 +1826,38 @@ The git helpers, their exact git commands, URL rules (https only, no userinfo, p
 `SCANTOR_GIT_ALLOW_PRIVATE=true`, pinned resolution) and credential passing (`GIT_CONFIG_*` env only) are
 specified in [editor](editor.md) §9.7. The task-level semantics:
 
-- **Import** (`POST /api/tasks/import-git {url, ref = "HEAD", path = ".", credentialId?, select?}`): a
+- **Import** (`POST /api/tasks/import-git {url, ref = "HEAD", path = ".", credentialId?, select?, group?}`): a
   shallow fetch of `ref` (branch, tag, full commit or `HEAD`), no submodules; every `scantor.yaml` under
   `path` (depth ≤ 6) is a candidate, validated and summarised. One valid candidate is imported; several
-  return `200 {imported: [], candidates: [{path, name, language, exists}]}` until `select` names the paths.
-  Each selected folder becomes `<userId>/<name>/` (without `.git`, archive rules apply: a symlink or special
+  return `200 {imported: [], candidates: [{path, name, language, exists}]}` until `select` names the paths
+  (`exists` refers to the target space). `group` selects the target space (§13); `credentialId` must name a git
+  credential **of the target space** (404 `credential not found` otherwise), and clone and commit run in the
+  target space's workspace. Each selected folder becomes `<name>/` in that workspace (without `.git`, archive rules apply: a symlink or special
   file is 422 `invalidPath`, a folder over the caps 413 `payloadTooLarge`) and a task with
   `source: {kind: "git", template: null, git: {url, ref, path, credentialId?, commit, packSha256,
-  pulledAt}}` (409 `alreadyExists` for a taken name); `lastSyncSha256 = packSha256`.
-- **Pull** (`POST /api/tasks/{task}/git/pull {force = false}`), fast-forward only: 409 `gitDiverged` when the
+  pulledAt}}` (409 `alreadyExists` for a name taken in the target space); `lastSyncSha256 = packSha256`.
+- **Pull** (`POST /api/tasks/{task}/git/pull {force = false, credentialId?}`), fast-forward only: 409 `gitDiverged` when the
   workspace changed since the last import/pull (`workspace hash != source.git.packSha256`) or the remote
   history is not a fast-forward of `source.git.commit`, unless `force`. Otherwise the folder is replaced,
   `source.git.{commit, packSha256, pulledAt}` and `lastSyncSha256` are updated, and the response reports
-  `{previousCommit, commit, changed}`. Pull never publishes.
+  `{previousCommit, commit, changed}`. Pull never publishes. Any member of the task's space may pull; the
+  helpers run in the task space's workspace on behalf of the caller.
+- **Credentials per space**: a git credential is used only by tasks of its own space, so no member ever pulls with
+  another member's personal token. A pull uses the credential as follows (`pullCredential`,
+  `server/services/tasks/git.ts`):
+
+| Pull request | Credential used |
+|---|---|
+| `credentialId: <id>` | that credential, which must be in the task's space (404 `credential not found` otherwise); it replaces `source.git.credentialId` once the pull succeeded, also when the remote was unchanged |
+| `credentialId: null` | none (an anonymous pull); `source.git.credentialId` is cleared once the pull succeeded |
+| no `credentialId`, stored credential in the task's space | the stored one |
+| no `credentialId`, stored credential deleted | none (an anonymous pull, as before groups) |
+| no `credentialId`, stored credential exists in another space (the task or the credential was moved) | 409 `invalidState` with `details.reason: "credentialNotInSpace"`, before git runs: the pull never runs silently without the token it was set up with, and never with another space's token; pass `credentialId` (a credential of the task's space, or null) |
+
+The CLI passes the choice as `scantor tasks pull <task> --credential <id>` (a credential of the task's space) or
+`--no-credential` (null); on `credentialNotInSpace` it prints that hint. The UI asks with its credential chooser
+([ui](ui.md) §5.7).
+
 - Revisions of git tasks record `source.git` (§10). `.git` never enters a workspace or a pack.
 
 ## 15. Decisions made in this document
@@ -1775,6 +1918,19 @@ Flagged for lead review:
 22. **Scripts reuse the task pipeline** (§9.1): pack, the static step with a pluggable manifest checker and the
     build are shared with `scantor script build`, and `scantor-script.yaml` joins the forced includes, so a script
     is subject to exactly the Dockerfile policy of a task; D5 extends to `scripts/` ([scripts](scripts.md) §4).
+23. **Task names are unique per space, and a bare name always means the caller's personal space** (§13), admins
+    included: a group task is named `<group>/<name>`, so a name never silently resolves into a group, and the CLI
+    re-addresses an uploaded task by its id.
+24. **Moves are synchronous with a marker** (§13.1): the marker and the new space are set in one conditional
+    update, so the unique index reserves the name before the folder moves; the idempotent folder move lets the GC
+    finish or roll back an interrupted move. Revisions, test runs and bundles follow the task, scans do not (they
+    have their own space and move on their own).
+25. **The privileged flag belongs to the space** (§8.3), never to the acting user: any member publishes a group task,
+    so the publisher's own flag would let a flagged member run privileged code another member wrote.
+26. **Git credentials and test-run uploads are bound to the task's space** (§11.1, §14): a group task never uses a
+    member's personal token or personal upload, and a moved task needs a credential of its new space.
+27. **New group tasks never replace an untracked folder** (`--expect absent`, §13): in a group workspace such a
+    folder is most likely another member's work in progress.
 
 ## 16. Future extensions
 
@@ -1782,7 +1938,7 @@ Flagged for lead review:
 |---|---|
 | `ctx.memo`, `ctx.expectTotal` | `ctx` is per call and versioned through the protocol; `scheduling.resolved` is a keyed map; `stats.expectedTotal` exists |
 | Multi-architecture task builds (buildx) | revisions record `platform`; D6 can allow `--platform` once builds emit an index per platform |
-| Build arguments and build secrets | the pipeline owns the build-arg list; D8 can rewrite `--mount=type=cache` ids per user (`<userId>/<id>`) and accept secrets from the credentials store |
+| Build arguments and build secrets | the pipeline owns the build-arg list; D8 can rewrite `--mount=type=cache` ids per space (`<spaceId>/<id>`) and accept secrets from the credentials store of the task's space |
 | Private base/builder images | registry credentials can be served through a BuildKit session restricted to allow-listed hosts |
 | Per-task capability allowlist (`NET_RAW`, `NET_ADMIN`) | a `defaults.capabilities` manifest key mapped to the worker `capAdd` allowlist ([nodes](nodes.md)) |
 | `ctx.uploads.open(id)` for user code | `uploadPaths` already identifies upload fields; bootstrap already carries presigned upload URLs for the scheduler |
@@ -1790,5 +1946,6 @@ Flagged for lead review:
 | Separate builder nodes | `scantor task build` is stateless and self-contained; a builder node runs it behind the same job kinds |
 | Cron/recurring scans | revisions are immutable and referenced by `name@N`, so a schedule record can pin or follow `@latest` |
 | Per-process multiplexing | `ctx` is never global; protocol messages carry request ids and `parent` |
-| Organisation-shared tasks | ownership checks live in one helper; workspaces are keyed by owner subpath |
+| Read-only group members | access per space is decided in one place (`server/utils/authz.ts`: `resolveTask`, `loadOwned`); a role on the membership would let those helpers refuse writes, and the editor could mount that group workspace read-only |
+| Moving a task together with its scans | `moveTask` and `moveScan` are separate synchronous operations on documents with their own space; a combined move would run both under the task's marker |
 | Privileged test runs (Docker-in-Docker in test runs and `dev run`) | the test-run container uses the worker profile, so it can adopt the DinD profile of [nodes](nodes.md) §6.9 and `SCANTOR_DIND=1` on a dedicated DinD-capable daemon |

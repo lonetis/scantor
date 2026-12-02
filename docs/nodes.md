@@ -118,7 +118,7 @@ version.
 | Node resolver (§6.11) | on the gateway of `scantor-sandbox`, in the master's host network; built-in workers still resolve `orchestrator`, `rabbitmq` and `rustfs` through Docker's embedded DNS | on the gateway of `scantor-workers`, in the node host's network |
 | Registry host in image refs | `localhost:${SCANTOR_REGISTRY_PORT}` (the host daemon's loopback) | `SCANTOR_REGISTRY_PUBLIC_HOST` |
 | Worker URLs (`SCANTOR_URL`, AMQP, S3) | internal profile | public profile ([architecture](architecture.md) §8) |
-| DinD | `SCANTOR_BUILTIN_NODE_DIND`. Keep it `disabled`: enabling DinD here makes every user with `canRunPrivileged` root on the master. | `SCANTOR_NODE_DIND` |
+| DinD | `SCANTOR_BUILTIN_NODE_DIND`. Keep it `disabled`: enabling DinD here makes every user with `canRunPrivileged`, and every member of a group with it, root on the master. | `SCANTOR_NODE_DIND` |
 | Max workers | `SCANTOR_BUILTIN_NODE_MAX_WORKERS`, kept small: the master also runs MongoDB, RabbitMQ, RustFS and builds | `SCANTOR_NODE_MAX_WORKERS` (`0` = number of CPUs) |
 | Daemon overrides (§6.12) | survive orchestrator restarts (the built-in daemon keeps its instance); a restart of the `node` service clears them | cleared when the daemon restarts |
 | Placement preference | the scheduler worker prefers it (§12.4) | spread |
@@ -455,7 +455,7 @@ Field by field:
 | Field | Value | Notes |
 |---|---|---|
 | name | `scantor-w-<workerId>` | Unique per worker. A name conflict means adopt (§6.2). |
-| `Labels` | managed labels from `internal/container.ManagedLabels(kind, ids)` | Run-time labels override image labels with the same key. That neutralises hostile `traefik.*` and `com.docker.compose.*` labels in user images ([security](security.md)). `scantor.spec-hash` is the assignment's `specHash`. |
+| `Labels` | managed labels from `internal/container.ManagedLabels(kind, ids)` | Run-time labels override image labels with the same key. That neutralises hostile `traefik.*` and `com.docker.compose.*` labels in user images ([security](security.md)). `scantor.spec-hash` is the assignment's `specHash`; `scantor.user` is the assignment's `userId`, the creator of the scan, not its space (the node never learns a worker's space). |
 | `Image` | assignment `image`: `<registryHost>/tasks/<taskId>@sha256:<digest>` | Always by digest. The registry host is `localhost:${SCANTOR_REGISTRY_PORT}` on the built-in node and `SCANTOR_REGISTRY_PUBLIC_HOST` elsewhere. Pull flow in §10. |
 | `Entrypoint` / `Cmd` | `["/scantor/scantor", "runtime", "worker"]` / `[]` | When `Entrypoint` is set, Docker does not merge the image `CMD`. `[]` makes that explicit. `WORKDIR` (`/task`) and the image `ENV` (`SCANTOR_LANGUAGE`, `SCANTOR_CONNECTOR_CMD`, …) stay as built. `User` is not set, so the image user applies. |
 | `Env` | the assignment `env` (`SCANTOR_URL`, `SCANTOR_WORKER_TOKEN`), plus `SCANTOR_CA_CERT` and `SCANTOR_ALLOW_INSECURE_TRANSPORT=true` when set on the daemon, plus `SCANTOR_DIND=1` for DinD workers (§6.9) | The runtime removes `SCANTOR_WORKER_TOKEN` from the environment of connector processes ([runtime](runtime.md)). No other variable is ever added. |
@@ -600,10 +600,13 @@ such a network can reach each other, across scans and users, so the opt-in never
 
 ### 6.9 DinD modes
 
-Privileged (Docker-in-Docker) tasks need **both** the user flag `canRunPrivileged` (checked by the
-orchestrator at publish and scan start) **and** a node whose `SCANTOR_NODE_DIND` is not `disabled`.
-Placement only places such workers on matching nodes (§12). Describe and check containers are never
-privileged.
+Privileged (Docker-in-Docker) tasks need **both** the flag `canRunPrivileged` of the space
+([architecture](architecture.md) §2.7) the task or scan lives in, which the orchestrator checks at publish (the
+task's space) and at scan start, restart, resume and retry-failed (the scan's space): the user's flag for a personal
+space, the group's flag for a group space, never the acting user's own flag ([auth](auth.md) §6.2), **and** a node
+whose `SCANTOR_NODE_DIND` is not `disabled`. Placement only places such workers on matching nodes (§12). Describe
+and check containers are never privileged. Moving a creating, running or paused privileged scan into a space without
+the flag is refused (403 `privilegedNotAllowed`), so a move cannot carry privileged workers into another space.
 
 | Mode | Container differences from §6.3 | Requirements | Trust impact |
 |---|---|---|---|
@@ -1543,7 +1546,8 @@ only for local and test use.
 ## 12. Placement (orchestrator)
 
 Placement is part of the reconciler (`orchestrator/server/services/placement`). It is a pure,
-deterministic function from a snapshot (running scans, active workers, nodes, users) to a list of writes.
+deterministic function from a snapshot (running scans, active workers, nodes, the worker caps of the spaces) to a
+list of writes.
 It runs under the `reconciler` lock on the 10 s tick and on change-stream events of `scans` (state,
 settings), `workers` (state) and `nodes` (state, info, cordon), debounced by 500 ms. Healthy workers never
 move: `workers.nodeId` is set once.
@@ -1595,7 +1599,7 @@ removed the last remaining candidates. These reasons are the `workersPending` re
 
 | # | Filter | Reason when it empties the set |
 |---|---|---|
-| 0 | per user: `user.maxWorkers == 0` or active workers of the user (all scans, including those placed earlier in this pass) < `user.maxWorkers` | `userMaxWorkers` (checked before looking at nodes) |
+| 0 | per space: the space of the worker's scan exists, and its `cap` is 0 or the active workers of the space (all its scans, including those placed earlier in this pass) are fewer than `cap` (§12.8) | `userMaxWorkers` for a personal space, `groupMaxWorkers` for a group space (checked before looking at nodes) |
 | 1 | `node.state == online`, not `cordoned`, `tokenHash != null` | `noNodes` |
 | 2 | `node.info.os == revision.platform.os` and `node.info.arch == revision.platform.arch` | `archMismatch` |
 | 3 | `node.pool == settings.nodeSelector.pool` and `node.labels ⊇ settings.nodeSelector.labels` | `selectorMismatch` |
@@ -1624,9 +1628,9 @@ place(snapshot):
   pending := workers where state == pending
              order by (role == scheduler ? 0 : 1), scan.startedAt, worker.createdAt, worker._id
   for w in pending:
-    u := user(w.userId)
-    if u.maxWorkers > 0 and activeCount(u) >= u.maxWorkers:
-        setPending(w, "userMaxWorkers"); continue
+    s := space(w.spaceId)                                   // §12.8; missing = not placeable
+    if s == null or (s.maxWorkers > 0 and activeCount(s) >= s.maxWorkers):
+        setPending(w, w.groupId == null ? "userMaxWorkers" : "groupMaxWorkers"); continue
     cands := nodes; reason := null
     for (f, r) in FILTERS[1..7]:
         next := [n for n in cands if f(n, w)]
@@ -1640,7 +1644,7 @@ place(snapshot):
                                 "spec.dindMode": dind, "spec.specHash": specHash(w, dind),
                                 "processes.assigned": w.processes.desired, stateReason: null}})
     writes += updateOne({_id: n._id}, {$inc: {assignmentsRev: 1}})
-    reserve(n, w); activeCount(u) += 1                      // later decisions in this pass see the usage
+    reserve(n, w); activeCount(s) += 1                      // later decisions in this pass see the usage
   resizeProcesses(snapshot, writes)                         // §12.6
   condition workersPending per scan := {count, reasons: {reason: n}} or cleared
   events: worker.placed for each placement; worker.pending only when a worker's reason changes
@@ -1682,6 +1686,35 @@ The state poll returns `min(desired, applied)` while scaling up and `desired` at
 - No preemption, no rebalancing, no bin-packing. Spread maximises headroom for live scale-up and limits
   the blast radius of a node failure.
 - Capacity is reservation-based (declared per-process resources), not measured usage.
+
+### 12.8 Worker caps per space
+
+Every worker carries the `spaceId` and `groupId` of its scan ([data model](data-model.md) §2.2): copied when §12.1
+inserts it, followed right after the insert when the scan moved meanwhile (`followScanSpace`), and changed when the
+scan is moved, which cascades the scan's new space to its workers. Filter 0 does not trust the copy: it takes the
+space of the worker's scan for the cap and for the active-worker count, because the copy can trail a move that runs
+outside the reconciler lock; every pass realigns copies that differ from their scan's space (`alignWorkerSpaces`
+when the snapshot is loaded). It counts the active workers of a space over all its scans, whoever started them,
+against the cap of that space:
+
+| Space | Cap | Pending reason |
+|---|---|---|
+| personal (`groupId` null) | `maxWorkers` of the user `spaceId` (set from `SCANTOR_USER_MAX_WORKERS` when the user is created, changed by admins with `updateUser`) | `userMaxWorkers` |
+| group | `maxWorkers` of the group (set from `SCANTOR_USER_MAX_WORKERS` when the group is created, changed by admins with `updateGroup`) | `groupMaxWorkers` |
+
+The worker's `stateReason.message` and the `workersPending` message say "the worker limit of the personal space is
+reached" or "the worker limit of the group is reached", the wording of the dashboard ([ui](ui.md) §5.13).
+
+- `0` means unlimited. A group scan never counts against its starter's personal cap, and a personal scan never
+  against a group's.
+- The snapshot loads the caps of every space its workers and scans name in two batched reads (`loadSpaceMaxWorkers`:
+  `authUsers` for the personal spaces, `groups` with `deletingAt: null` for the group spaces), with the semantics of
+  `spacePolicy` ([auth](auth.md) §6.2).
+- A space without a cap does not exist: a purged user, or a group that is missing or being deleted. Its pending
+  workers are never placed and wait with the reason of the space's kind; a missing space is never unlimited. (A user
+  purge cancels the personal scans first, and a group holding scans cannot be deleted, so this is a backstop.)
+- Moving a running scan moves its workers: the next pass counts them in the new space. Workers placed before the move
+  keep running even when the new space is above its cap (no preemption, §12.7); only new placements wait.
 
 ## 13. Operational reference
 
@@ -1784,6 +1817,11 @@ lead review:
     response carries the complete overrides, and the daemon applies them before the desired set without a revision
     check, so a lease takeover or a missed response cannot leave stale overrides in force. They belong to one daemon
     instance, so a daemon restart is a reset, and the node operator limits them with `SCANTOR_NODE_OVERRIDES`.
+22. **Worker caps and the privileged flag belong to the space** (§6.9, §12.8): workers carry their scan's
+    `spaceId`, filter 0 counts them per space, and a group space has its own `maxWorkers` and `canRunPrivileged`
+    instead of borrowing a member's, so the members of a group share one limit whoever starts the scans, and one
+    member's personal limit or permission never applies to group work. A space that no longer exists is not
+    placeable rather than unlimited, because its owner can no longer be asked or charged.
 
 ## 15. Backbone change requests (written here as if applied)
 
@@ -1800,7 +1838,7 @@ lead review:
 | Extension | How the design accommodates it |
 |---|---|
 | Node evacuation (`drain` flag: move workers off a node gracefully) | Placement already supports `draining` and replacements; a `nodes.draining` flag would make the reconciler drain its workers and filter the node like `cordoned`. |
-| Per-user node-pool allowances | Filter 3 gains a check against a user `allowedPools` field; pools and selectors already exist. |
+| Per-space node-pool allowances | Filter 3 gains a check against an `allowedPools` field of the space (the user's for a personal space, the group's for a group space), loaded with the caps of §12.8; pools and selectors already exist. |
 | Scan priorities and preemption | Placement is a pure function over an ordered pending list; a priority key slots into the sort, and a preemption pass could pick victims with the existing victim ordering. |
 | Multi-arch task images | Filter 2 becomes membership in `revision.image.platforms`; pulls by index digest already work. |
 | Separate builder nodes | A node capability flag (`info.builder`) and a job kind dispatched through assignments; the daemon already runs arbitrary containers by spec. |

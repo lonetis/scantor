@@ -17,9 +17,10 @@ firewalls that can only make outbound connections. A task is a folder of code in
 built into its own Docker image. Users author tasks in a browser editor, locally with the CLI, or through
 an LLM agent over MCP; they test them, publish immutable **revisions**, start **scans** that fan out into
 millions of **analyses**, and inspect, query and export the typed **results** through the web UI, the
-CLI, the REST API or MCP. **Scripts** evaluate the results and files of a user's scans on the master in one
-container per run (§11.7, [scripts](scripts.md)). **Bundles** let a revision run outside the platform with only
-Docker (§11.8).
+CLI, the REST API or MCP. **Scripts** evaluate the results and files of the scans of one space on the master in
+one container per run (§11.7, [scripts](scripts.md)). **Bundles** let a revision run outside the platform with only
+Docker (§11.8). Every task, script, scan, upload and git credential lives in a **space**: its creator's personal
+space, or the space of an admin-managed **group** whose members share it (§2.7, §11.10, D28).
 
 Principles (in priority order when they conflict):
 
@@ -71,7 +72,7 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 
 | Term | Definition | Not |
 |---|---|---|
-| **task** | A user-owned folder with a strict structure: manifest `scantor.yaml`, a `Dockerfile` (`FROM ${SCANTOR_BASE}`), and an entry file that defines the config/result types and the `schedule`/`run` functions with the connector API. Extra files are allowed. Identified by a server id and a `name` slug unique per owner. | job, plugin, module |
+| **task** | A folder of one space (§2.7) with a strict structure: manifest `scantor.yaml`, a `Dockerfile` (`FROM ${SCANTOR_BASE}`), and an entry file that defines the config/result types and the `schedule`/`run` functions with the connector API. Extra files are allowed. Identified by a server id and a `name` slug unique per space; a group's task is addressed by its qualified name (`team-a/echo`). | job, plugin, module |
 | **manifest** | The file `scantor.yaml` at the task root (`scantor: 1`, `name`, `language`, optional `description`, `entry`, `defaults`). Schema: `schemas/task-manifest.schema.json`. | config file |
 | **language** | One row of `schemas/languages.json` (`python`, `typescript`, `javascript`, `go`): base image name, default entry, file extensions. The only language table in the platform. | runtime (reserved) |
 | **base image** | `scantor-base-python`, `scantor-base-js` or `scantor-base-go`: language toolchain + connector + ENV contract. Contains **no** runtime. Every task Dockerfile starts `FROM ${SCANTOR_BASE}`. | runtime image |
@@ -79,9 +80,9 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 | **connector protocol** | Newline-delimited JSON over fd 3 (runtime → connector) and fd 4 (connector → runtime), schema'd in `schemas/protocol/`, version negotiated in the `hello` → `welcome` → `ready` handshake ([protocol](protocol.md) §4). | |
 | **scaffold** | A per-language starter (`scaffolds/<language>/`) that, combined with a template choice, generates a task folder that publishes unchanged. | boilerplate |
 | **template** | A reusable schedule implementation with predefined ScanConfig and AnalysisConfig types (`single`, `list`, `range`, `repeat`, `tranco`, `crux`, `cidr`), implemented once in Go (`internal/templates/<name>`), canonical schema in `schemas/templates/<name>.json` ([templates](templates.md)). Connectors expose typed proxies. | scan template, preset |
-| **workspace** | A user's area on the master (volume `scantor-workspaces`, subpath `<userId>`) holding one working-copy folder per task (`<taskName>/`) and per script (`.scripts/<scriptName>/`). The only input to revisions, test runs and script runs. | repo, sandbox |
-| **workspace helper** | A throwaway container (scantor image) that runs one `scantor workspace …` operation on one user's workspace subpath. The orchestrator process never reads or writes workspace content itself. | |
-| **editor** | A per-user `scantor-editor` container (code-server) that edits that user's workspace in the browser, served on its own origin by a dedicated orchestrator listener (container port 3001). | IDE container |
+| **workspace** | The area of one space on the master, in volume `scantor-workspaces`: subpath `<userId>` for a personal space, `groups/<groupId>` for a group space (the group workspace, §2.7). It holds one working-copy folder per task (`<taskName>/`) and per script (`.scripts/<scriptName>/`) of the space. The only input to revisions, test runs and script runs. | repo, sandbox |
+| **workspace helper** | A throwaway container (scantor image) that runs one `scantor workspace …` operation on one space's workspace subpath on behalf of an acting user (`move` alone mounts the whole volume, §7). The orchestrator process never reads or writes workspace content itself. | |
+| **editor** | A per-user `scantor-editor` container (code-server) that edits that user's personal workspace, and the group workspaces of the groups the user was a member of when it started, in the browser, served on its own origin by a dedicated orchestrator listener (container port 3001). | IDE container |
 | **task revision** (**revision**) | An immutable, numbered (`echo@3`) snapshot of a task's workspace that passed static validation, was built into an image (referenced by digest), and was described (JSON Schemas, defaults, schedule kind). Scans pin a revision. | version, build, release |
 | **draft image** | An unpublished image built from the current workspace for test runs (`tasks/<taskId>:draft-<packSha256>`), never pushed, garbage-collected after a retention period. | |
 | **test run** | A platform-side execution of the current workspace in one container on the master with the runtime in local mode (schedule limited + run), returning results, errors, logs and files without publishing. | dry run |
@@ -126,21 +127,21 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 |---|---|
 | **ingestor** | Orchestrator component that consumes `scantor.results.ingest` and `scantor.dead.ingest`, writes analysis docs with guarded upserts, maintains live counters, runs the circuit breaker and triggers completion. |
 | **reconciler** | Orchestrator component that converges infrastructure to recorded intent: scan topology in RabbitMQ, placement and node assignments, node liveness, scheduler supervision, recounts, completion, stall detection, conditions, garbage collection. Level-triggered every 10 s and on MongoDB change streams. |
-| **job** | A resumable, leased unit of background work in the `jobs` collection (revision build, test run, script run, scan delete, retry-failed, export, task delete, script delete, user purge, notification, bundle), executed by the jobs runner. |
+| **job** | A resumable, leased unit of background work in the `jobs` collection (revision build, test run, script run, scan delete, retry-failed, export, task delete, script delete, user purge, group delete, notification, bundle), executed by the jobs runner. |
 | **lock** | A lease document in the `locks` collection that makes a singleton loop safe if a second orchestrator ever runs. |
 | **recount** | The authoritative aggregation of analysis statuses for one scan; live counters are only hints. |
 | **completion** | The single idempotent conditional update that moves a scan from `running` to `completed` or `failed`. |
 | **tombstone** | The minimal scan document kept after a delete (state `deleted`) until `purgeAfter`, so late results are recognised and dropped. |
-| **principal** | The typed identity of a request: `user` (session, API key, MCP), `node`, `worker`, `scriptRun`, `tools`, `setup`, plus the registry `orchestrator` credential ([auth](auth.md)). |
-| **scope** (`x-scantor-scope`) | The principal kind an API operation accepts: `owner`, `admin`, `public`, `node`, `worker`, `scriptRun`, `setup`, `tools` ([api](api.md)). |
+| **principal** | The typed identity of a request: `user` (session, API key, MCP; it carries the user's group memberships, read fresh for every request), `node`, `worker`, `scriptRun`, `tools`, `setup`, plus the registry `orchestrator` credential ([auth](auth.md)). |
+| **scope** (`x-scantor-scope`) | The principal kind an API operation accepts: `owner` (a user acting on resources of their spaces, §2.7), `admin`, `public`, `node`, `worker`, `scriptRun`, `setup`, `tools` ([api](api.md)). |
 
 ### 2.5 Scripts
 
 | Term | Definition | Not |
 |---|---|---|
-| **script** | A user-owned folder (`scantor-script.yaml`, `Dockerfile` `FROM ${SCANTOR_BASE}`, entry defining `script = Script(run=…)`) at `<userId>/.scripts/<name>/` that evaluates the results and files of the owner's scans on the master. Identified by a server id and a `name` slug unique per owner among scripts (a task may share it). No revisions ([scripts](scripts.md)). | notebook, job, plugin, evaluation |
+| **script** | A folder of one space (`scantor-script.yaml`, `Dockerfile` `FROM ${SCANTOR_BASE}`, entry defining `script = Script(run=…)`) at `.scripts/<name>/` of the space's workspace that evaluates the results and files of the scans of its space on the master. Identified by a server id and a `name` slug unique per space among scripts (a task may share it); a group's script is addressed by its qualified name. No revisions ([scripts](scripts.md)). | notebook, job, plugin, evaluation |
 | **script manifest** | The file `scantor-script.yaml` at the script root (`scantor: 1`, `name`, `language`, optional `description`, `entry`, `defaults` {`timeoutMs`, `resources`}). Schema: `schemas/script-manifest.schema.json`; rules S1–S6. | config file |
-| **script run** | One execution of a script on a snapshot of its folder taken when the run starts: a local build (`scripts/<scriptId>:<packSha256>`, never pushed), one container `scantor-s-<scriptRunId>` on the master, ending `completed`, `failed` or `cancelled`. | job, execution (reserved), run (that is the task operation) |
+| **script run** | One execution of a script on a snapshot of its folder taken when the run starts: a local build (`scripts/<scriptId>:<packSha256>`, never pushed), one container `scantor-s-<scriptRunId>` on the master, ending `completed`, `failed` or `cancelled`. It lives in its script's space and reads only scans of that space; its creator is the user who started it. | job, execution (reserved), run (that is the task operation) |
 | **script runtime API** | `/api/script-runtime/*`, the only platform API a script-run container can call (scope `scriptRun`, accepted only from the `scantor-scripts` network). | |
 | **script-run token** | `ssr_<scriptRunId>.<mac>`: the credential of one script run, HMAC-derived (HKDF label `script-run-token`), never stored, valid only while its run is `running`. | script token |
 | **output** | A file a script run stores (`ctx.outputs`), in S3 under `script-runs/<id>/outputs/`. | artifact, result (that is the analysis output) |
@@ -154,6 +155,19 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 | **bundle run** | One `docker run` of a bundle outside the platform. It ends with plain result files (`results.jsonl`, `files/`, `run.json`) in a run directory under the recipient's mount `/work`. | scan, test run, job, execution, local run |
 | **bundle mode** | The runtime mode `scantor runtime bundle`, the bundle image's entrypoint ([runtime](runtime.md) §15.7); its flags are the recipient's interface. | — |
 | **bundle info** | `/scantor/bundle.json` inside a bundle image: the revision's describe output, its settings defaults and the platform limits, an allowlist validated by `schemas/bundle.schema.json` (Go `internal/bundle`). | |
+
+### 2.7 Spaces and groups
+
+| Term | Definition | Not |
+|---|---|---|
+| **space** | Where a resource lives and who may access it: the **personal space** of one user (space id = the user id) or the **group space** of a group (space id = the group id). Every task, script, scan, upload and git credential is in exactly one space (internal `spaceId`; `groupId` in the API, null for a personal space); revisions, test runs, bundles, script runs, workers, exports, jobs and events are in their parent's space. The privileged permission, the worker cap, the storage quota, the workspace cap and the per-space job caps apply per space. API keys, the editor and notification settings stay per user (D28). | namespace, tenant, scope (that is `x-scantor-scope`) |
+| **group** | An admin-managed set of users, its members, that share one group space. Identified by a uuid and an immutable `name` slug (task-name rules, unique). Admins create, change and delete groups and add and remove members; every member has the same access (no group roles). A group carries the policies of its space (`canRunPrivileged`, `maxWorkers`) and cannot be deleted while its space holds resources. | team, organisation, org, project |
+| **member** | A user in a group's `memberIds`. Access to a group's resources follows current membership, read fresh for every request; resources outlive the member who created them. | |
+| **owner** | Who may access a resource: the user of a personal space, or every current member of a group space; admins access every space. The scope `owner` and the ownership helpers ([auth](auth.md) §9) keep this meaning. `ownerId` in API representations is the user of a personal space and null for a group space. | |
+| **creator** | The user in a document's `userId`: who created it (the publisher of a revision, the starter of a scan, test run or script run, the requester of an export or bundle). Immutable, unchanged by moves, and it authorizes nothing. | owner (that is the space) |
+| **group workspace** | The workspace of a group space: subpath `groups/<groupId>` of `scantor-workspaces`, mounted read-write into the editor of every member at `/home/coder/groups/<groupName>`. A group has no editor home. | shared workspace, team workspace |
+| **qualified name** | `<group>/<name>`, the name of a task or script of a group space (`team-a/echo`; revision `team-a/echo@3`), sent as one path segment with the `/` escaped (`team-a%2Fecho`). A bare name always means the caller's personal space, for admins too. | |
+| **move** | Rebinding a task, script, scan, upload or git credential into another space the mover may create in (one of the mover's groups or the mover's own personal space). Derived documents follow; the creator stays (§11.10). | transfer, copy |
 
 ## 3. System overview
 
@@ -192,16 +206,17 @@ until a shared store exists (§14), so they run in one process. Everything below
 |---|---|---|---|
 | **REST API** | `api` | All `/api/*` routes (Nitro file routes with `defineRouteMeta`), zod validation, error envelope, OpenAPI at `/api/docs/openapi.json` ([api](api.md)). Handlers record intent; they never perform long infrastructure work inline. | all |
 | **MCP server** | `api` | `/mcp` (Streamable HTTP, stateless). Tools generated from the OpenAPI document (curated by `x-mcp`), executed by loopback calls to the REST API with a single-use internal capability ([mcp](mcp.md)). | – |
-| **auth** | `api` | better-auth (`/api/auth/*`, Mongo adapter, admin, passkey, api-key, jwt, mcp, cimd plugins; one instance per configured origin, public URL and tunnel URL, [auth](auth.md) §2.2) plus one global middleware that resolves the typed principal for every request and enforces route prefixes, the operation registry built from the runtime OpenAPI document (deny by default), scopes, bans, CSRF origin checks and body caps ([auth](auth.md) §5). | better-auth collections |
+| **auth** | `api` | better-auth (`/api/auth/*`, Mongo adapter, admin, passkey, api-key, jwt, mcp, cimd plugins; one instance per configured origin, public URL and tunnel URL, [auth](auth.md) §2.2) plus one global middleware that resolves the typed principal for every request and enforces route prefixes, the operation registry built from the runtime OpenAPI document (deny by default), scopes, bans, CSRF origin checks and body caps ([auth](auth.md) §5). A user principal carries the user's group memberships, read fresh for every request and never cached (a failed read is 503 `unavailable`, never 401). | better-auth collections, `groups` |
 | **ingestor** | `ingestor` | Consumes `scantor.results.ingest` (results and attempt events) and `scantor.dead.ingest` (dead-lettered analyses and poison results). Guarded upserts, duplicate handling, live counters, rate window, circuit breaker, completion trigger ([queue](queue.md)). | `analyses`, `scans`, `events` |
-| **reconciler** | `reconciler` | Level-triggered loops (10 s tick + change streams, under `locks`): scan topology ensure/remove, `creating → running`, placement and node assignment revisions, node offline detection and lost workers, scheduler supervision and epochs, periodic recount and completion, stall detection and gap fill, scan conditions, boot sweeps (orphan RabbitMQ users and queues, orphan helper/test-run/build/editor containers), GC (draft images after `SCANTOR_DRAFT_IMAGE_RETENTION`, leftover `scantor-bundle/*` tags of stopped bundle steps, tombstones, registry garbage collection every `SCANTOR_REGISTRY_GC_INTERVAL` under the `registryGc` lock, [deployment](deployment.md) §14.1), editor reaper (idle timeout and editor-key expiry). | `scans`, `workers`, `nodes`, `editors`, `locks` |
-| **jobs runner** | `api` (kinds `revisionBuild`, `testRun`, `scriptRun`, `bundle`) and `reconciler` (kinds `scanDelete`, `scanRetryFailed`, `export`, `taskDelete`, `scriptDelete`, `userPurge`, `notification`) | Claims queued jobs with a lease, executes them with a resumable cursor, retries with backoff, enforces per-kind concurrency (`SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY`) and per-user concurrency where a kind defines it (`SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`; one `bundle` job per user). | `jobs` |
+| **reconciler** | `reconciler` | Level-triggered loops (10 s tick + change streams, under `locks`): scan topology ensure/remove, `creating → running`, placement and node assignment revisions, node offline detection and lost workers, scheduler supervision and epochs, periodic recount and completion, stall detection and gap fill, scan conditions, boot sweeps (orphan RabbitMQ users and queues, orphan helper/test-run/build/editor containers), GC (draft images after `SCANTOR_DRAFT_IMAGE_RETENTION`, leftover `scantor-bundle/*` tags of stopped bundle steps, tombstones, registry garbage collection every `SCANTOR_REGISTRY_GC_INTERVAL` under the `registryGc` lock, [deployment](deployment.md) §14.1; the tasks GC also finishes or rolls back interrupted task moves, §11.10), editor reaper (idle timeout, editor-key expiry, and mounted groups the user is no longer a member of). | `scans`, `workers`, `nodes`, `editors`, `locks` |
+| **jobs runner** | `api` (kinds `revisionBuild`, `testRun`, `scriptRun`, `bundle`) and `reconciler` (kinds `scanDelete`, `scanRetryFailed`, `export`, `taskDelete`, `scriptDelete`, `userPurge`, `groupDelete`, `notification`) | Claims queued jobs with a lease, executes them with a resumable cursor, retries with backoff, enforces per-kind concurrency (`SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY`) and a per-space cap where a kind defines one (`scriptRun`: `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`; `export`: `SCANTOR_USER_MAX_CONCURRENT_QUERIES`; one `bundle` job), keyed by the job's space, so the jobs of one group space share the cap whoever started them. | `jobs` |
 | **task-pipeline driver** | `api` (the publish request, `revisionBuild` / `testRun` jobs) | Stores the revision snapshot from a workspace helper in S3 synchronously at publish (§11.1 step 6); streams the stored snapshot (`revisionBuild`) or a live helper snapshot (`testRun`) into `scantor task build` (spawned as a subprocess of the orchestrator, talking to the host Docker daemon), stores NDJSON build events as the build log, records structured errors and the describe output. Drives `scantor script build` for script runs the same way, and `scantor task bundle` for bundles (the `bundle` job, §11.8), streaming the archive from fd 3 into S3. Never uses dockerode for builds. | `revisions`, `testRuns`, `scriptRuns`, `bundles`, S3 `snapshots/`, `build-logs/`, `script-runs/`, `bundles/` |
-| **workspace helper runner** | `api` | Starts throwaway helper containers (`scantor workspace <op>`, ops in §4.2) as uid 1000:1000 with the user's workspace subpath only, `--network none` (git ops: `scantor-egress`), read-only rootfs, `--cap-drop ALL`, pids/memory/time limits (`SCANTOR_HELPER_PIDS_LIMIT`, `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_TIMEOUT`), at most `SCANTOR_HELPER_CONCURRENCY` at once and `SCANTOR_HELPER_CONCURRENCY_PER_USER` per user, a per-user read/write lock, managed labels; moves data over stdin/stdout only. Exceptions: `prepare` (root, §7), `init`/`purge` (whole volumes, §7) and `list`/`read --archive`, which read a revision snapshot from stdin and mount no volume ([editor](editor.md) §9). | volumes `scantor-workspaces`, `scantor-editor-home` |
-| **editor manager** | `api` | Starts, idles out and stops per-user editor containers; serves the editor origin on a **dedicated HTTP listener on container port 3001** that accepts only the `SCANTOR_EDITOR_URL` host (421 otherwise) and relays HTTP and WebSocket bytes to the user's code-server unix socket; mints a new per-user `editor` API key (`sk_scantor_editor_…`, lifetime `SCANTOR_EDITOR_API_KEY_TTL`) at every editor start and revokes it at every stop (the reaper stops an editor 5 minutes before `editors.apiKeyExpiresAt`); one-time-code cookie handoff ([editor](editor.md) §6–§8). | `editors`, better-auth `apikey` |
+| **workspace helper runner** | `api` | Starts throwaway helper containers (`scantor workspace <op>`, ops in §4.2) as uid 1000:1000 with one space's workspace subpath only (`<userId>` or `groups/<groupId>`; `services/helpers/space.ts` is the only mapping from a document's space to it), `--network none` (git ops: `scantor-egress`), read-only rootfs, `--cap-drop ALL`, pids/memory/time limits (`SCANTOR_HELPER_PIDS_LIMIT`, `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_TIMEOUT`), at most `SCANTOR_HELPER_CONCURRENCY` at once and `SCANTOR_HELPER_CONCURRENCY_PER_USER` per acting user (across the personal and group workspaces), a per-space read/write lock, managed labels; moves data over stdin/stdout only. Exceptions: `prepare` (root, §7), `init`/`purge` (whole volumes, §7), `move` (the whole `scantor-workspaces` volume under the exclusive locks of both spaces, §11.10) and `list`/`read --archive`, which read a revision snapshot from stdin and mount no volume ([editor](editor.md) §9). | volumes `scantor-workspaces`, `scantor-editor-home` |
+| **editor manager** | `api` | Starts, idles out and stops per-user editor containers, each mounting the user's personal workspace and the group workspaces of the user's groups at its start, and stops an editor at once when its user leaves a mounted group or the group is deleted (the `editor` membership hook, stop reason `groupsChanged`); serves the editor origin on a **dedicated HTTP listener on container port 3001** that accepts only the `SCANTOR_EDITOR_URL` host (421 otherwise) and relays HTTP and WebSocket bytes to the user's code-server unix socket; mints a new per-user `editor` API key (`sk_scantor_editor_…`, lifetime `SCANTOR_EDITOR_API_KEY_TTL`) at every editor start and revokes it at every stop (the reaper stops an editor 5 minutes before `editors.apiKeyExpiresAt`); one-time-code cookie handoff ([editor](editor.md) §6–§8). | `editors`, better-auth `apikey` |
 | **registry token server** | `api` | `/api/registry/token` (GET+Basic and POST form flows), ES256 JWTs from an HKDF-derived key; writes the public JWKS file and the registry HTTP secret the registry reads; grants nodes `pull` only on repositories of their current assignments and the orchestrator credential `pull`/`push`/`delete` on `tasks/*` plus catalog ([nodes](nodes.md) §10, [api](api.md) §6). | `nodes`, `workers` |
-| **notifications** | every component that writes events (the event sink); `reconciler` (the `notification` jobs) | Push notifications through the one ntfy server of `SCANTOR_NTFY_URL` (§11.6): an event sink maps each written event onto a trigger, creates one `notification` job per subscribed recipient through a 30 s settings cache, and the job publishes the message with the recipient's topic and token ([api](api.md) §4.3). | `notificationSettings`, `events`, `jobs` |
-| **script runner** | `api` (job `scriptRun`, the script runtime API) and `reconciler` (job `scriptDelete`, component task `scripts-gc` under the `scriptsGc` lock) | Snapshots a script folder at run start, builds it (`scantor script build`), runs it in one hardened container `scantor-s-<id>` on the internal network `scantor-scripts` with the runtime injected, follows its log into `scriptRunLogs`, adopts the container after an orchestrator restart, enforces the timeout, serves `/api/script-runtime/*` (analysis streams, file URLs, progress, checkpoints, outputs, the outcome) and garbage-collects stale runs, orphan containers, old images and expired runs (§11.7, [scripts](scripts.md)). | `scripts`, `scriptRuns`, `scriptRunLogs`, S3 `script-runs/` |
+| **notifications** | every component that writes events (the event sink); `reconciler` (the `notification` jobs) | Push notifications through the one ntfy server of `SCANTOR_NTFY_URL` (§11.6): an event sink maps each written event onto a trigger, creates one `notification` job per subscribed recipient of the subject's space (its owner, or every current member of a group) through a 30 s settings cache, and the job re-checks the recipient's access and publishes the message with the recipient's topic and token ([api](api.md) §4.3). | `notificationSettings`, `events`, `jobs`, `groups` |
+| **groups** | `api` (routes `/api/groups`) and `reconciler` (job `groupDelete`) | Admin-managed groups and their members (`groups.memberIds`, [data model](data-model.md) §4.22), the membership hooks (`registerGroupMembershipHook`, `server/utils/groups.ts`) that domain areas register for a member's removal and a group's deletion (the editor stops), the `groupDelete` job (check that the space is empty, stop the members' editors, purge the group workspace, delete the space's finished jobs and events, delete the group) and user-purge step 5 (remove the user from every group, §11.10). | `groups` |
+| **script runner** | `api` (job `scriptRun`, the script runtime API) and `reconciler` (job `scriptDelete`, component task `scripts-gc` under the `scriptsGc` lock) | Snapshots a script folder at run start, builds it (`scantor script build`), runs it in one hardened container `scantor-s-<id>` on the internal network `scantor-scripts` with the runtime injected, follows its log into `scriptRunLogs`, adopts the container after an orchestrator restart, enforces the timeout, serves `/api/script-runtime/*` (analysis streams, file URLs, progress, checkpoints, outputs, the outcome) and garbage-collects stale runs, orphan containers, old images and expired runs, and settles interrupted script moves (§11.7, [scripts](scripts.md)). | `scripts`, `scriptRuns`, `scriptRunLogs`, S3 `script-runs/` |
 | **metrics** | `api` | `/api/metrics` in Prometheus text format (admin principal, typically an admin API key): scans by state, queue ready/unacked/delayed per scan, ingest rate and lag, workers by state, node heartbeat age, RabbitMQ alarms, jobs by kind/state, HTTP requests ([deployment](deployment.md)). | in-memory + RabbitMQ management API |
 
 Orchestrator boot order (the process exits non-zero on any failure before step 7):
@@ -219,8 +234,9 @@ Orchestrator boot order (the process exits non-zero on any failure before step 7
    `SCANTOR_PUBLIC_URL`, when `SCANTOR_TUNNEL_URL` breaks one of its rules, and when `COMPOSE_PROFILES`
    contains `cloudflare-tunnel` while `SCANTOR_TUNNEL_URL` is empty ([auth](auth.md) §4.5). Only variable names
    are logged.
-2. Connect MongoDB (replica set `rs0`, wait until primary), run migrations under the `migrations` lock,
-   ensure all indexes ([data model](data-model.md)), ensure the read-only `scantor_query` user and, while
+2. Connect MongoDB (replica set `rs0`, wait until primary), run migrations under the `migrations` lock (schema
+   version 2, `spaces`, backfills the space fields of §2.7 and replaces the per-user unique indexes by per-space
+   ones; there is no downgrade), ensure all indexes ([data model](data-model.md)), ensure the read-only `scantor_query` user and, while
    `SCANTOR_EXPOSE_MONGO=true` or `SCANTOR_MONGO_EXPRESS_READONLY=true`, the read-only analytics user
    ([deployment](deployment.md) §4.3).
 3. Initialise better-auth, one instance per configured origin, one after another, so that only the first seeds the
@@ -287,12 +303,12 @@ costs about 5 MB in every injection and bundle ([development](development.md) §
 
 | Role | Command | Who runs it | Where it runs |
 |---|---|---|---|
-| CLI | `scantor <command>` (`init`, `validate`, `dev run`, `dev debug`, `push`, `tasks …`, `revisions …`, `scripts …`, `scans …`, `analyses …`, `export`, `exports …`, `files get`, `uploads …`, `jobs …`, `nodes …`, `templates list \| estimate`, `whoami`, `instance`, `version`) | users, CI, agents | host (native binary or docker shim `scantor.sh`), editor container |
+| CLI | `scantor <command>` (`init`, `validate`, `dev run`, `dev debug`, `push`, `tasks …`, `revisions …`, `scripts …`, `scans …`, `analyses …`, `export`, `exports …`, `files get`, `uploads …`, `credentials …`, `groups …`, `jobs …`, `nodes …`, `templates list \| estimate`, `whoami`, `instance`, `version`) | users, CI, agents | host (native binary or docker shim `scantor.sh`), editor container |
 | node daemon | `scantor node` (`node healthcheck`; hidden: `node egress-apply` of the egress helper, `node resolver serve \| healthcheck \| probe` of the node resolver, [nodes](nodes.md) §6.11) | operators; the daemon starts its egress helper, node resolver and resolver probe itself | built-in node service on the master; `docker run … ghcr.io/lonetis/scantor node` on remote nodes; the hidden commands in containers of the daemon's own image |
 | runtime | `scantor runtime` (hidden; modes `worker`, `local`, `describe`, `check`, `script`, `bundle`) | node daemon (workers), task pipeline (describe/check), CLI `dev run` and test runs (local), `scriptRun` job (script); `bundle` is the entrypoint of bundle images, the one runtime command users start themselves (through `docker run`, §11.8) | inside task and script-run containers at `/scantor/scantor`; baked into bundle images at the same path |
 | task pipeline | `scantor task pack \| check-static \| build \| bundle` (hidden; NDJSON events, structured errors `{phase, file?, line?, message}`; `bundle` derives the bundle image of a revision image and writes its archive to a file descriptor, [tasks](tasks.md) §9.11) | orchestrator (subprocess; `bundle` only from the `bundle` job), CLI `validate`/`push`/`dev run` | orchestrator container; user host |
 | script pipeline | `scantor script build` (hidden; pack → static → build of a script folder, same events and exit codes, never pushed; [scripts](scripts.md) §4) | orchestrator (subprocess of the `scriptRun` job) | orchestrator container |
-| workspace helpers | `scantor workspace` (hidden) `prepare \| init \| purge \| list \| read \| write-files \| delete-files \| scaffold \| extract \| git-clone \| git-pull \| commit \| discard \| snapshot` (`list` and `read` also with `--archive`: a tar.gz on stdin, no volume, used for revision snapshots). `extract` and `git-*` stage into `<userId>/.scantor-staging/<id>`; `commit` replaces a task folder atomically from staging ([editor](editor.md) §9). Folder operations address a task (`--task <name>`) or a script (`--script <name>`, folder `.scripts/<name>`); `extract --kind task\|script` | workspace helper runner | throwaway helper containers (scantor image) |
+| workspace helpers | `scantor workspace` (hidden) `prepare \| init \| purge \| move \| list \| read \| write-files \| delete-files \| scaffold \| extract \| git-clone \| git-pull \| commit \| discard \| snapshot` (`list` and `read` also with `--archive`: a tar.gz on stdin, no volume, used for revision snapshots). `init` and `purge` select one space with `--user <id>` or `--group <id>`; `move --from <space> --to <space>` (`user:<id>` or `group:<id>`) renames one task or script folder from one space's workspace into another's. `extract` and `git-*` stage into the space's `.scantor-staging/<id>`; `commit` replaces a task folder atomically from staging ([editor](editor.md) §9). Folder operations address a task (`--task <name>`) or a script (`--script <name>`, folder `.scripts/<name>`); `extract --kind task\|script` | workspace helper runner | throwaway helper containers (scantor image) |
 | template tools | `scantor templates list \| estimate` | orchestrator (scan-size estimate), CLI | orchestrator container; user host |
 | hidden developer commands | `scantor conformance` (plus `scantor conformance exec` inside the fixture container, [protocol](protocol.md) §12) and `scantor docs cli` (regenerates `docs/guide/cli.md`, also refreshes the guides' snippet includes); not shown in `--help` | `just test-conformance`, `just docs` | containers started by `just`; `conformance exec` inside the conformance fixture containers |
 
@@ -391,14 +407,16 @@ catalog access. Pushes go through the host Docker daemon to `localhost:${SCANTOR
 
 | Volume | Created by | Mounted into | Purpose |
 |---|---|---|---|
-| `scantor-workspaces` | orchestrator boot | editors and workspace helpers (volume subpath `<userId>` only); whole only into `init`/`purge` helpers; never into the orchestrator | user workspaces (`<userId>/<taskName>/`, scripts `<userId>/.scripts/<scriptName>/`, staging `<userId>/.scantor-staging/`) |
-| `scantor-editor-home` | orchestrator boot | editors (subpath `<userId>` at `/home/coder`); whole only into `init`/`purge` helpers | per-user editor home (settings, shell history, caches) |
+| `scantor-workspaces` | orchestrator boot | editors (subpath `<userId>` at `/home/coder/workspace`, plus `groups/<groupId>` at `/home/coder/groups/<groupName>` per group of the user) and workspace helpers (one space's subpath); whole only into `init`/`purge` and `move` helpers; never into the orchestrator | personal workspaces (`<userId>/<taskName>/`, scripts `<userId>/.scripts/<scriptName>/`, staging `<userId>/.scantor-staging/`) and group workspaces (the same layout under `groups/<groupId>/`) |
+| `scantor-editor-home` | orchestrator boot | editors (subpath `<userId>` at `/home/coder`); whole only into `init --user`/`purge --user` helpers | per-user editor home (settings, shell history, caches); groups have none |
 | `scantor-editor-sockets` | compose | orchestrator (whole), each editor (subpath `<userId>`) | code-server unix sockets |
 | `scantor-registry-auth` | compose | orchestrator (rw), registry (ro) | `jwks.json` and `http-secret` (both derived, rewritten at every boot) |
 | data volumes | compose | mongo, rabbitmq, rustfs, registry | persistent state ([deployment](deployment.md) §5) |
 
 Docker requires a volume subpath to exist before it can be mounted; the `init` helper creates the
-`<userId>` directories (1000:1000, mode 0700) before a user's first helper or editor start.
+`<userId>` directories (1000:1000, mode 0700) before a user's first helper or editor start, and `groups/<groupId>`
+in `scantor-workspaces` before a group space's first helper or the first editor start of a member. `init --user` also
+creates the empty directory `groups` in the user's editor home, the mountpoint of the editor's groups tmpfs (§7).
 
 Every volume with persistent data (these two and the compose data volumes of the infrastructure services) can live
 in a host directory instead, chosen per service with its `SCANTOR_*_DATA` variable ([deployment](deployment.md)
@@ -430,7 +448,8 @@ Flat layout; Go module at the repo root.
 │   ├── taskpipe/               pack, check-static (manifest + Dockerfile policy in taskpipe/dockerfile via the
 │   │                           BuildKit parser), build, describe, check, push, local mode for dev run, script builds,
 │   │                           the bundle step (derived image, `docker save` name rewrite, gzip)
-│   ├── workspace/              workspace helper operations (init, extract, write-files, scaffold, git-*, commit, snapshot, ...)
+│   ├── workspace/              workspace helper operations (init, extract, write-files, scaffold, git-*, commit, snapshot,
+│   │                           move, ...) on personal and group workspaces
 │   ├── protocol/               connector protocol message types and codec
 │   ├── conformance/            connector conformance harness and testdata/<language>/<fixture>/ task folders
 │   │                           (fixtures run in the language's base image)
@@ -470,15 +489,16 @@ Flat layout; Go module at the repo root.
 │   ├── server/middleware/      request id, client IP and tunnel classification, security headers, refused tunnel
 │   │                           prefixes, body caps, principal resolution
 │   ├── server/plugins/         00.boot (foundation boot steps, §4.1), 10.components, 20–89 domain plugins (their
-│   │                           boot steps and component tasks; 20.editor-listener on port 3001, 30.tasks,
+│   │                           boot steps and component tasks; 20.editor-listener on port 3001, 25.groups, 30.tasks,
 │   │                           35.scripts, 36.bundles, 40.scans, 50.results, 60.nodes, 70.editor, 80.notifications), 99.start (runs the boot, starts
 │   │                           SCANTOR_COMPONENTS), csp.ts (CSP render hook, [ui](ui.md) §13)
 │   ├── server/services/        domain logic per area: scans, tasks, revisions, test-runs, analyses, exports,
 │   │                           ingestor, reconciler, placement, nodes, runtime, registry, jobs, pipeline, helpers,
 │   │                           editor, tools, query, metrics, mcp, notifications, scripts, script-runs,
-│   │                           script-runtime, bundles, … ([development](development.md) §7)
+│   │                           script-runtime, bundles, groups, … ([development](development.md) §7)
 │   ├── server/utils/           config, errors, zod helpers, pagination, principal, operations, authz (ownership
-│   │                           helpers), keys, secrets, redact, startup-guard, tunnel, mongo, s3, amqp, labels, boot,
+│   │                           helpers by space), groups (memberships, membership hooks), spaces (policies per
+│   │                           space), keys, secrets, redact, startup-guard, tunnel, mongo, s3, amqp, labels, boot,
 │   │                           jobs, locks, event-sinks, …
 │   ├── shared/                 types, zod request schemas and utilities shared by app and server
 │   ├── test/                   vitest unit tests (paths mirror server/, [testing](testing.md) §1) and opt-in
@@ -592,9 +612,13 @@ Docker's DNS, so a task can resolve names differently in a test run than in a sc
 |---|---|---|
 | **Z0 platform core** | orchestrator, mongo, rabbitmq (admin), rustfs (root keys), registry, built-in node daemon and its node resolver | everything; both orchestrator and node daemon hold the host Docker socket (root on the master); the node resolver holds no credential, but it runs on the host network and answers the master workers' queries ([security](security.md) §6.23) |
 | **Z1 admin tools** | mongo-express, RabbitMQ management, RustFS console, Traefik dashboard | admin-only via forwardAuth `scantor_tools` cookie plus their own credentials; bound to `SCANTOR_ADMIN_BIND_ADDRESS` without Traefik |
-| **Z2 user code, master** | master workers, editors, test-run containers, script-run containers, describe/check containers, BuildKit RUN steps, workspace helpers | only their own scan's credentials (per-scan AMQP user, presigned URLs, worker token), their own run's script-run token, or the owner's editor API key; never infra root credentials |
+| **Z2 user code, master** | master workers, editors, test-run containers, script-run containers, describe/check containers, BuildKit RUN steps, workspace helpers | only their own scan's credentials (per-scan AMQP user, presigned URLs, worker token), their own run's script-run token, or the editor user's editor API key; never infra root credentials |
 | **Z3 remote node** | remote node daemon, its node resolver and its workers | a node sees everything about the scans placed on it (configs including secrets, worker tokens, per-scan AMQP credentials); only add nodes you trust like the master. Master admins can change the node's daemon overrides within what the node operator allows (`SCANTOR_NODE_OVERRIDES`, D27) |
-| **Z4 users** | browsers, CLI, MCP clients, through the public URL or the tunnel URL | their own resources; admins everything |
+| **Z4 users** | browsers, CLI, MCP clients, through the public URL or the tunnel URL | the resources of their spaces (their personal space and the spaces of their groups); admins everything |
+
+Members of a group trust each other like collaborators on a shared repository: every member's editor mounts the
+group workspace read-write as the same uid 1000, so code one member puts there runs in another member's editor, with
+that member's editor key, once that member runs or trusts it ([security](security.md), [editor](editor.md)).
 
 The tunnel (`cloudflared`) belongs to no zone that holds platform credentials: its only secret is its tunnel token,
 and its requests are Z4 requests. It shares a network (`scantor-tunnel`) with the orchestrator only, so whatever its
@@ -615,7 +639,7 @@ reachable.
 | orchestrator | – | cred (app user + `scantor_query`) | cred (admin) | cred (admin) | cred (root keys) | cred (orchestrator credential) | socket | yes |
 | built-in node daemon | `SCANTOR_INTERNAL_URL`, node principal | – | – | – | – | via host daemon at `localhost:${SCANTOR_REGISTRY_PORT}`, node principal | socket | via daemon (GHCR pulls) |
 | master worker | `SCANTOR_INTERNAL_URL`, worker principal (`/api/runtime/*` only) | – | cred (`scan-<scanId>`) | net only (untagged users get 401) | presigned PUT only | – | – | yes, minus deny list |
-| editor | `SCANTOR_INTERNAL_URL`, owner's `editor` API key | – | net only | net only | net only | – | – | yes |
+| editor | `SCANTOR_INTERNAL_URL`, its user's `editor` API key | – | net only | net only | net only | – | – | yes |
 | test-run container | – | – | – | – | – | – | – | yes, minus deny list |
 | script-run container | `SCANTOR_INTERNAL_URL`, script-run principal (`/api/script-runtime/*` only, peer in `scantor-scripts`) | – | – | – | presigned GET and UploadPart only (`SCANTOR_S3_INTERNAL_URL`) | – | – | – |
 | git workspace helper | – | – | – | – | – | – | – | yes (https only) |
@@ -657,7 +681,8 @@ Every container scantor creates gets managed labels from one function (Go `inter
 `schemas/managed-labels.json`), which override image labels: `traefik.enable=false`,
 `com.docker.compose.project=scantor-managed`, `com.docker.compose.service=`, `scantor.managed=true`,
 `scantor.kind=<kind>` (the container kinds below, plus `network` for the networks scantor creates, §6.1) and
-identity labels (`scantor.worker`, `scantor.scan`, `scantor.user`, `scantor.node`,
+identity labels (`scantor.worker`, `scantor.scan`, `scantor.user` (the creator of a worker's scan, a test run or a
+script run, the user of an editor, the acting user of a helper), `scantor.node`,
 `scantor.spec-hash`, `scantor.op` on helpers, and `scantor.script-run` on script-run containers). Static validation rejects image `LABEL` keys matching
 `^(traefik\.|com\.docker\.compose\.|scantor\.)` and keys containing `$`; a post-build check applies the same
 pattern to inherited labels ([security](security.md) §6.1). Containers are identified only by labels
@@ -666,11 +691,11 @@ scantor set **and** their name prefix.
 | Kind (`scantor.kind`) | Name | Created by | Image | User / privileges | Network |
 |---|---|---|---|---|---|
 | `worker` | `scantor-w-<workerId>` | node daemon | task image by digest + injected runtime | image user; worker hardening profile ([nodes](nodes.md) §6.3) | `scantor-sandbox` (built-in) / `scantor-workers` (remote) |
-| `helper` | `scantor-h-<uuid>` | workspace helper runner | scantor image | 1000:1000, `CapDrop ALL`, read-only rootfs, subpath `<userId>` of `scantor-workspaces` only (`list`/`read --archive`: no volume). `prepare`/`init`/`purge`: the whole `scantor-workspaces` and `scantor-editor-home` volumes; `init` and `purge` (1000:1000, no capabilities) create or remove one validated `<userId>` directory, and `prepare` (0:0 with `CapAdd` `CHOWN`, `FOWNER`, once per orchestrator process) gives the two volume roots to 1000:1000; none reads content | none; `scantor-egress` for `git-clone`/`git-pull` |
+| `helper` | `scantor-h-<uuid>` | workspace helper runner | scantor image | 1000:1000, `CapDrop ALL`, read-only rootfs, one space's subpath of `scantor-workspaces` only (`<userId>` or `groups/<groupId>`; `list`/`read --archive`: no volume). `prepare` and `init`/`purge --user`: the whole `scantor-workspaces` and `scantor-editor-home` volumes; `init`/`purge --group` and `move`: the whole `scantor-workspaces` volume only. `init` and `purge` (1000:1000, no capabilities) create or remove one validated `<userId>` or `groups/<groupId>` directory, `move` (1000:1000, no capabilities) renames one folder between two validated spaces without following symlinks, and `prepare` (0:0 with `CapAdd` `CHOWN`, `FOWNER`, once per orchestrator process) gives the two volume roots to 1000:1000; none reads content | none; `scantor-egress` for `git-clone`/`git-pull` |
 | `build` | `scantor-b-<uuid>` | task pipeline (describe/check); runtime-binary extraction ([tasks](tasks.md) §9.6: created, never started, removed after `CopyFromContainer`) | task or draft image + injected runtime; the scantor image for extraction | worker hardening profile, never privileged | none |
 | `testRun` | `scantor-t-<testRunId>` | jobs runner (`testRun`) | draft image + injected runtime | worker hardening profile, never privileged | `scantor-egress` |
 | `scriptRun` | `scantor-s-<scriptRunId>` | jobs runner (`scriptRun`) | local script image by id + injected runtime (`runtime script`) | image user; `CapDrop ALL`, no `CapAdd`, `no-new-privileges`, `Init`, `PidsLimit 4096`, memory + 256 MiB, `OomScoreAdj 1000`, `local` logs 5 × 50 MiB, restart policy `no`, no mounts, never privileged ([scripts](scripts.md) §6.4) | `scantor-scripts` |
-| `editor` | `scantor-editor-<userId>` | editor manager | scantor-editor | 1000:1000, `CapDrop ALL`, read-only rootfs, no Docker socket ([editor](editor.md) §4) | `scantor-sandbox` |
+| `editor` | `scantor-editor-<userId>` | editor manager | scantor-editor | 1000:1000, `CapDrop ALL`, read-only rootfs, no Docker socket; the personal workspace, and a root-owned tmpfs `/home/coder/groups` holding one subpath mount `groups/<groupId>` per group of the user at the start ([editor](editor.md) §4) | `scantor-sandbox` |
 | `egressHelper` | `scantor-netpol-<nodeId>` | node daemon (one-shot) | the daemon's own scantor image | 0:0, `CapDrop ALL` + `CapAdd` `NET_ADMIN`, `NET_RAW`, read-only rootfs; tmpfs `/run`, bind `/run/xtables.lock` when present, `local` logs 1 MiB, `UsernsMode host` only under userns-remap ([nodes](nodes.md) §9) | host |
 | `resolver` | `scantor-dns-<nodeId>-<hash12>` (first 12 hex digits of its spec hash, label `scantor.spec-hash`) | node daemon (long-running, one per node; two only during a replacement) | the daemon's own scantor image (`scantor node resolver serve`) | 0:0, `CapDrop ALL` + `CapAdd` `NET_BIND_SERVICE`, `no-new-privileges`, read-only rootfs, tmpfs `/run`, memory 2 × cache + 768 MiB, `PidsLimit 1024`, restart policy `no` (the daemon restarts it), `UsernsMode host` only under userns-remap, no mounts ([nodes](nodes.md) §6.11) | host, bound only to `<worker network gateway>:53` |
 | `resolverProbe` | `scantor-dnsprobe-<nodeId>` | node daemon (one-shot) | the daemon's own scantor image (`scantor node resolver probe`) | 65534:65534, `CapDrop ALL`, `no-new-privileges`, read-only rootfs, 64 MiB, `PidsLimit 128`, `local` logs 1 MiB | the worker network (`HostConfig.Dns` = the gateway: the workers' path) |
@@ -802,7 +827,7 @@ secret (API keys and node tokens are stored as hashes and survive); it is a disa
 
 | Role | Variables |
 |---|---|
-| CLI | credentials `SCANTOR_URL`, `SCANTOR_TOKEN` (the only credential source: no login command, no credentials file); `SCANTOR_CA_CERT` (custom CA for `SCANTOR_URL`); mode selectors `SCANTOR_DEV_MODE` (`local`\|`remote`) and `SCANTOR_WORKSPACE` (set in the editor: inside this tree `scantor push` only publishes); for local builds and runs (`validate`, `dev run`, `dev debug`) the optional overrides `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` (template data sources), `SCANTOR_IMAGE_PREFIX` + `SCANTOR_IMAGE_TAG` (image references, §4.2) and `SCANTOR_MAX_WORKERS_PER_SCAN`, `SCANTOR_MAX_PROCESSES_PER_WORKER` (manifest rule M8, [tasks](tasks.md) §3.2). The CLI section of `.env.example` lists them all |
+| CLI | credentials `SCANTOR_URL`, `SCANTOR_TOKEN` (the only credential source: no login command, no credentials file); `SCANTOR_CA_CERT` (custom CA for `SCANTOR_URL`); mode selectors `SCANTOR_DEV_MODE` (`local`\|`remote`), `SCANTOR_WORKSPACE` (set in the editor: inside this tree `scantor push` only publishes) and `SCANTOR_GROUP_WORKSPACES` (set in the editor: below it, `<group>/<task>` and `<group>/.scripts/<name>` are the folders of the group's task `<group>/<task>` and script `<group>/<name>`, on which `push`, `dev run` and `scripts run` act); for local builds and runs (`validate`, `dev run`, `dev debug`) the optional overrides `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` (template data sources), `SCANTOR_IMAGE_PREFIX` + `SCANTOR_IMAGE_TAG` (image references, §4.2) and `SCANTOR_MAX_WORKERS_PER_SCAN`, `SCANTOR_MAX_PROCESSES_PER_WORKER` (manifest rule M8, [tasks](tasks.md) §3.2). The CLI section of `.env.example` lists them all |
 | task pipeline (`scantor task …`, `scantor script build`, `scantor templates …`) | the CLI overrides above plus the pipeline limits of [tasks](tasks.md) §9.10, `SCANTOR_PUBLIC_URL` and `SCANTOR_REGISTRY_PUBLIC_HOST` (registry hosts rejected by Dockerfile rule D5, [tasks](tasks.md) §8.2; a native CLI leaves them unset and the server re-checks on publish) and, for `build --push` and for the pull of `bundle --pull` only, `SCANTOR_REGISTRY_PUSH_PASSWORD`: the derived password of the registry `orchestrator` credential (HKDF label `registry-push`, §9), which the bundle step sends only to the registry host of `--pull` and never writes into an image. The subprocess never receives `SCANTOR_SECRET` (least privilege). `SCANTOR_REGISTRY_PUSH_PASSWORD` is an internal contract set only by the orchestrator, like `SCANTOR_WORKER_TOKEN`, and is not configuration. The orchestrator passes its own values to every subprocess; a native CLI leaves them unset and the binary uses compiled-in defaults equal to the `.env.example` defaults |
 | node daemon | `SCANTOR_URL`, `SCANTOR_NODE_TOKEN` or (built-in node) `SCANTOR_NODE_BUILTIN=true` + `SCANTOR_SECRET`, the daemon variables of [nodes](nodes.md) §2 (`SCANTOR_NODE_MAX_WORKERS`, `_DIND`, `_EGRESS_DENY`, `_PIDS_LIMIT`, `_SHM_SIZE`, `_NOFILE`, `_WORKER_LOG_MAX_SIZE`, `_WORKER_LOG_MAX_FILES`, `_IMAGE_RETENTION`, `_PULL_TIMEOUT`, the node resolver's `SCANTOR_NODE_DNS_MODE`, `_DNS_UPSTREAMS`, `_DNS_ROOT_SERVERS`, `_DNS_LOCAL_DOMAINS`, `_DNS_CACHE_SIZE`, `_DNS_MAX_LOOKUPS`, `_DNS_UPSTREAM_QPS`, `_DNS_AUTHORITATIVE_QPS`, and `SCANTOR_NODE_OVERRIDES`; `SCANTOR_NODE_OFFLINE_AFTER`, `_STATUS_INTERVAL`, `_ASSIGNMENTS_WAIT` and `_MIN_FREE_DISK` are orchestrator variables delivered in the hello `config`), `SCANTOR_CA_CERT`, `SCANTOR_ALLOW_INSECURE_TRANSPORT`, `SCANTOR_LOG_LEVEL`, `SCANTOR_LOG_FORMAT` ([nodes](nodes.md) §2); everything else comes from the hello response and the assignments, which also carry the daemon overrides (D27). The node resolver reads no `SCANTOR_*` variable: the daemon passes its whole configuration (log level and format included) as `--config`, and its container environment holds only `GOMAXPROCS` and `GOMEMLIMIT` ([nodes](nodes.md) §6.11) |
 | runtime | only what the node daemon puts into the worker environment (`SCANTOR_URL`, `SCANTOR_WORKER_TOKEN`, optional `SCANTOR_CA_CERT` and `SCANTOR_ALLOW_INSECURE_TRANSPORT`, and `SCANTOR_DIND=1` on DinD workers) plus the base-image ENV contract; everything else comes from `/api/runtime/bootstrap` (worker mode) or the local spec (local mode). Script mode reads only `SCANTOR_SCRIPT_CMD` and passes the container environment (`SCANTOR_URL`, `SCANTOR_SCRIPT_TOKEN`) unchanged to the script. Bundle mode reads its configuration from `/scantor/bundle.json` and its flags, plus the optional `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` and `SCANTOR_CA_CERT` that a recipient passes with `docker run -e` ([runtime](runtime.md) §3.2) |
@@ -816,19 +841,24 @@ objects refer to [queue](queue.md).
 
 ```
  scaffold ─┐
- git import ┼──► workspace/<userId>/<taskName>/ ──► test run (draft image, local mode) ──► publish ──► revision ready
- upload/push┘          ▲ editor / MCP file tools / CLI push
+ git import ┼──► workspace/<space>/<taskName>/ ──► test run (draft image, local mode) ──► publish ──► revision ready
+ upload/push┘          ▲ editor / MCP file tools / CLI push        (<space> = <userId> or groups/<groupId>)
 ```
 
-1. **Create from scaffold** (UI wizard, MCP `create_task`, `POST /api/tasks {name, language, template}`):
-   the API inserts the `tasks` doc (`source.kind=scaffold`) and runs helpers `init` (once per user) and
-   `scantor workspace scaffold --task <n> --language <l> --template <t> [--description <d>]`, which renders
-   the embedded scaffold into `<userId>/<name>/` and returns the workspace summary. The response includes
+Every create takes an optional `group` (body field, or `?group=` on uploads): omitted or null is the caller's
+personal space, a group must be one the caller is a member of (admins: any group). Task names are unique per space,
+and every later step works on the workspace of the task's space on behalf of the acting user (§11.10).
+
+1. **Create from scaffold** (UI wizard, MCP `create_task`, `POST /api/tasks {name, language, template, group?}`):
+   the API inserts the `tasks` doc (`source.kind=scaffold`) into the target space and runs helpers `init` (once per
+   space) and `scantor workspace scaffold --task <n> --language <l> --template <t> [--description <d>]`, which
+   renders the embedded scaffold into `<space>/<name>/` and returns the workspace summary. The response includes
    the cached workspace pack hash.
-2. **Import from git** (`POST /api/tasks/import-git {url, ref, path, credentialId?, select?}`): https only,
+2. **Import from git** (`POST /api/tasks/import-git {url, ref, path, credentialId?, select?, group?}`; the credential
+   must be one of the target space, and so must a stored credential at every later pull): https only,
    no userinfo, private/loopback hosts rejected (and the validated address pinned) unless
    `SCANTOR_GIT_ALLOW_PRIVATE=true`. Helper `git-clone` on `scantor-egress` fetches shallow into
-   `<userId>/.scantor-staging/<id>` (no submodules, hooks or redirects; the token passed only via
+   `<space>/.scantor-staging/<id>` (no submodules, hooks or redirects; the token passed only via
    `GIT_CONFIG_*` env) and lists every `scantor.yaml` under `path`. One valid manifest → imported; several →
    returned as candidates until `select` is given. Each selected folder is moved in with `commit --from
    <path> --expect absent`; the task records `source.git {url, ref, path, credentialId?, commit,
@@ -838,18 +868,22 @@ objects refer to [queue](queue.md).
    remote history is not a fast-forward, unless `force`. Otherwise `commit` replaces the folder and
    `source.git.{commit, packSha256, pulledAt}` and `workspace.lastSyncSha256` are updated. Pull never
    publishes ([tasks](tasks.md) §14, [editor](editor.md) §9.7).
-3. **Upload / push** (`POST /api/tasks/upload`, CLI `scantor push`): the tar.gz streams (cap
+3. **Upload / push** (`POST /api/tasks/upload?group=`, CLI `scantor push [--group <g>]`): the target space is
+   resolved before the body is read. The tar.gz streams (cap
    `SCANTOR_TASK_MAX_PACK_BYTES`) into helper `extract`, which extracts into a staging directory and enforces
    the archive rules (no absolute paths, `..`, NUL, backslashes; regular files and directories only; at
    most `SCANTOR_TASK_MAX_FILES` files, `SCANTOR_TASK_MAX_BYTES` uncompressed and
-   `SCANTOR_WORKSPACE_MAX_BYTES` per user) and reports the manifest. The task is found or created by
-   manifest `name`. Conflict rule ([tasks](tasks.md) §13): there is **no conflict** when the task folder does
+   `SCANTOR_WORKSPACE_MAX_BYTES` per workspace) and reports the manifest. The task is found or created by
+   manifest `name` in the target space; a new task of a group space never replaces a folder of that name that no
+   task owns (`commit --expect absent`, else 409 `workspaceDirty` unless `force=true`). Conflict rule ([tasks](tasks.md) §13): there is **no conflict** when the task folder does
    not exist, or when the current workspace hash equals the uploaded hash, `latestRevision.packSha256` (any
    state) or `tasks.workspace.lastSyncSha256`; otherwise the call fails with 409 `workspaceDirty` unless
    `force=true`. Helper `commit --expect <current hash>` then replaces the folder atomically (a concurrent
    edit between check and commit still fails), `workspace.lastSyncSha256` becomes the uploaded hash, and a
    revision is published unless `publish=false`. Inside the editor, `scantor push` detects
-   `SCANTOR_WORKSPACE` and only publishes.
+   `SCANTOR_WORKSPACE` (or, for a group's folder, `SCANTOR_GROUP_WORKSPACES`) and only publishes. After an
+   upload the CLI addresses the task by its id, never by its bare name, so a same-named task of another space is
+   never hit.
 4. **Edit**: in the editor (code-server behind the editor listener on `SCANTOR_EDITOR_URL`, workspace
    mounted read-write), through MCP/REST file routes (`writeTaskFiles`, `deleteTaskFile`; helpers
    `write-files`/`delete-files`), or locally followed by push. Editor and file-route writes never change
@@ -860,11 +894,12 @@ objects refer to [queue](queue.md).
    folder with `uploadTask?publish=false`): creates a `testRuns` doc and a `testRun` job. The job streams the
    helper `snapshot` into `scantor task build - --tag tasks/<taskId>:draft-<packSha256> --skip-check
    --reuse-existing --expect-name <task> [--allow-privileged]` without push (`--allow-privileged` is
-   passed iff the owner has `canRunPrivileged`, as for revision builds; the test-run container itself is
+   passed iff the task's space may run privileged revisions, as for revision builds: the user's `canRunPrivileged`
+   for a personal space, the group's for a group space; the test-run container itself is
    never privileged): static checks and describe always run, the image
    build is skipped when the content-addressed draft image already exists (`draftImage.cached`), and the
    type check is skipped. The job validates the inputs with ajv against the described schemas (failures:
-   BuildErrors with phase `config`), then runs one container `scantor-t-<testRunId>` on `scantor-egress`
+   BuildErrors with phase `config`; referenced uploads must be uploads of the task's space), then runs one container `scantor-t-<testRunId>` on `scantor-egress`
    with `scantor runtime local --spec /scantor/in/spec.json` ([runtime](runtime.md) §15): the manifest's
    per-process resources, `processes=1` and a total timeout (`SCANTOR_TEST_RUN_TIMEOUT`). Results, structured
    errors (a scheduling failure is a BuildError with phase `schedule`), logs and files are stored
@@ -889,8 +924,8 @@ objects refer to [queue](queue.md).
    reach the revision and a job restarted from scratch after a lease expiry rebuilds exactly the recorded
    content:
    - `pack`/`static`: manifest schema, `manifest.name == task.name`, required files, Dockerfile
-     policy (BuildKit parser), forbidden labels; privileged manifests require `user.canRunPrivileged`
-     (`--allow-privileged`).
+     policy (BuildKit parser), forbidden labels; privileged manifests require the `canRunPrivileged` of the
+     task's space (`--allow-privileged`), never the publisher's own flag.
    - `build`: BuildKit via the Engine API on the host daemon, build arg `SCANTOR_BASE` pinned by digest,
      timeout `SCANTOR_BUILD_TIMEOUT`, size check `SCANTOR_MAX_IMAGE_BYTES`, post-build label check; no
      registry credentials are passed into builds.
@@ -920,16 +955,19 @@ POST /api/scans ─► scans{creating} ─► reconciler: exchanges✓ queue sca
    ingestor: scantor.results.ingest ─► guarded upserts analyses ─► hint counters ─► recount ─► completion
 ```
 
-1. **Start** (`POST /api/scans {revision: "echo@latest", taskConfig, scanConfig, settings}`): resolve the
-   revision reference (must be owned by the caller and `ready`); reject privileged revisions for users
-   without `canRunPrivileged` (403); reject while a RabbitMQ alarm is active (503 `brokerAlarm`); validate
+1. **Start** (`POST /api/scans {revision: "echo@latest", taskConfig, scanConfig, settings, group?}`): resolve the
+   revision reference (`echo@3` or `team-a/echo@3`; its task must be in the caller's personal space or in a group the
+   caller is a member of, admins any group, and the revision `ready`); choose the scan's space (`group` omitted: the
+   task's space; null: the caller's personal space; a group); reject privileged revisions when that space may not
+   run them (403); reject while a RabbitMQ alarm is active (503 `brokerAlarm`); validate
    task and scan config with ajv (`useDefaults`) against the revision schemas and store the effective
    configs (`writeOnly` values encrypted and masked); merge settings over the manifest defaults and
-   validate limits; verify referenced uploads (`"x-scantor": "upload"` fields); for template schedules run
+   validate limits; verify referenced uploads (`"x-scantor": "upload"` fields; uploads of the scan's space only); for template schedules run
    `scantor templates estimate <name> --config - [--upload <id>=<lines>]…`, whose semantic template
    validation failures (exit 2) become 422 `configInvalid`, and require `confirm=true` above
    `SCANTOR_SCAN_CONFIRM_THRESHOLD`; reject above `SCANTOR_MAX_ANALYSES_PER_SCAN` ([api](api.md) §5.1).
-   Insert the scan with `state=creating`, `round=1`, `scheduling.state=pending`, `scheduling.epoch=0`.
+   Insert the scan with `state=creating`, `round=1`, `scheduling.state=pending`, `scheduling.epoch=0`, the chosen
+   space and the caller as creator (a group that started being deleted meanwhile removes it again, 404).
 2. **Topology** (reconciler, level-triggered): ensure exchanges `scantor.analyses`, `scantor.results`,
    `scantor.dead`; declare quorum queue `scantor.scan.<scanId>` (`x-delivery-limit`
    `SCANTOR_DELIVERY_LIMIT`, DLX `scantor.dead`, at-least-once dead-lettering, `x-overflow=reject-publish`,
@@ -941,7 +979,8 @@ POST /api/scans ─► scans{creating} ─► reconciler: exchanges✓ queue sca
    plus `settings.workers` runners. Hard filters: node online and not cordoned, architecture equals
    `revision.platform.arch`, pool/labels match `settings.nodeSelector`, DinD mode for privileged
    revisions, node worker capacity, reserved CPU/memory (per process × processes), free disk ≥
-   `SCANTOR_NODE_MIN_FREE_DISK`, per-user `maxWorkers`. Score: least allocated ratio, ties by node id;
+   `SCANTOR_NODE_MIN_FREE_DISK`, the `maxWorkers` of the scan's space (the user's for a personal space, the
+   group's for a group space; a missing user or group places nothing). Score: least allocated ratio, ties by node id;
    the scheduler prefers the built-in node; healthy workers never move. Unplaceable workers stay
    `pending` with a reason (scan condition `workersPending`). A placed worker becomes `assigned` and the
    node's `assignmentsRev` increments. New images respect `SCANTOR_PLACEMENT_MAX_CONCURRENT_PULLS`.
@@ -1029,8 +1068,9 @@ All lifecycle routes only change intent in MongoDB (plus a job where noted); the
 | **scale** (`scaleScan {workers?, processes?}`) | `creating`, `running`, `paused` | `settings.workers` / `settings.processes` | workers: runners added, or the least-busy runners (from in-memory `busy[]`) drained. processes up: assignment raises limits (`ContainerUpdate`) → node reports applied → state poll returns the new `processes`. processes down: state poll returns the lower value at once → runtime drains slots → reports → assignment lowers limits. |
 | **cancel** (`cancelScan`) | `creating`, `running`, `paused` | `state=cancelled`, `completedAt` | Reconciler in this order: delete RabbitMQ user `scan-<id>` (force-closes every worker connection), delete the queue (drops ready, delayed, unacked), remove workers, set `pending`/`retrying` analyses to `cancelled`, recount (never-run seqs count as cancelled implicitly). Results already in the ingest queue are still recorded. |
 | **retry-failed** (`retryFailedAnalyses`) | `running`, `completed`, `failed`, `cancelled`, with `scheduling.state ∈ {done, failed}` and no active retry job | `round=R+1`, `scheduling.state=retrying`, `state=running` (if terminal), `completedAt=null`, job `scanRetryFailed` | Topology re-ensured. The job (cursor by seq): for a previously cancelled scan, first materialise never-run seqs as `cancelled` docs; then set every `failed` or `lost` doc with a stored config to `{status: pending, round: R+1, attempt: 0}` (`cancelled` docs and gap-filled `lost` docs without a config are never retried; restart the scan instead); then publish those configs with `round: R+1, attempt: 1` using the scheduler's nack-and-wait loop; finally `scheduling.state` returns to `failed` if `scheduling.error` is set, else `done`, and completion is checked. |
-| **restart** (`restartScan`) | any except `deleting`, `deleted` | creates a **new** scan (clone): same revision, same effective configs (including secrets), same settings with optional `workers`/`processes`/`name` overrides, `clonedFrom` | Normal start flow; templates resolve again. The original is untouched. 409 `revisionUnavailable` if the revision was deleted. |
-| **delete** (`deleteScan`) | `completed`, `failed`, `cancelled` | `state=deleting`, job `scanDelete` | Job: cancel the active script runs that read the scan (§11.7), then ensure the RabbitMQ user, then the queue, absent; delete workers docs, analyses in 10 000-doc batches by seq (after 10 s of batches the job gives its slot to due deletions and continues after them; two run at once), S3 prefix `files/<scanId>/`, the scan's exports and events; after a settle delay of 2 × `SCANTOR_INGEST_FLUSH_INTERVAL` + 10 s (the job defers itself for it and holds no slot meanwhile), a final `analyses.deleteMany({scanId})` sweep removes any result the ingestor wrote in the instant before its scan-state cache saw `deleting` ([queue](queue.md) §6.3); then `state=deleted`, `purgeAfter = now + SCANTOR_TOMBSTONE_DAYS`. The ingestor drops results for the scan from then on; MongoDB TTL purges the tombstone. |
+| **restart** (`restartScan`) | any except `deleting`, `deleted` | creates a **new** scan (clone) in the original's space with the acting user as creator: same revision, same effective configs (including secrets), same settings with optional `workers`/`processes`/`name` overrides, `clonedFrom` | Normal start flow; templates resolve again. The original is untouched. 409 `revisionUnavailable` if the revision was deleted; 404 when the actor can no longer access the revision's task or a referenced upload left the scan's space. |
+| **delete** (`deleteScan`) | `completed`, `failed`, `cancelled` | `state=deleting`, job `scanDelete` | Job: cancel the active script runs that read the scan (§11.7), then ensure the RabbitMQ user, then the queue, absent; delete workers docs, analyses in 10 000-doc batches by seq (after 10 s of batches the job gives its slot to due deletions and continues after them; two run at once), S3 prefix `files/<scanId>/`, the scan's exports and events; after a settle delay of 2 × `SCANTOR_INGEST_FLUSH_INTERVAL` + 10 s (the job defers itself for it and holds no slot meanwhile), a final `analyses.deleteMany({scanId})` sweep removes any result the ingestor wrote in the instant before its scan-state cache saw `deleting` ([queue](queue.md) §6.3); then the uploads a user purge kept for the scan (in the personal space of a user who is gone or being deleted) are deleted once no other live scan references them, and `state=deleted`, `purgeAfter = now + SCANTOR_TOMBSTONE_DAYS`. The ingestor drops results for the scan from then on; MongoDB TTL purges the tombstone. |
+| **move** (`moveScan {group}`) | any except `deleting`, `deleted`, and not while an unfinished script run reads the scan | conditional update of `spaceId`/`groupId` to a space the mover may create in (a group of the mover, or the mover's personal space); the script runs are counted again after it and a run inserted meanwhile rolls the move back (409); then the same update on its workers, exports, the jobs of the scan and its exports, and its events; event `scan.moved` in the new space | Nothing else changes: analyses, files, the queue and the RabbitMQ user stay, and the creator stays. Placement counts the scan's workers against the new space's cap from the next pass (§11.10). An active privileged scan cannot move into a space that may not run it (403 `privilegedNotAllowed`). |
 
 ### 11.4 Node join and offline handling
 
@@ -1084,8 +1124,8 @@ All lifecycle routes only change intent in MongoDB (plus a job where noted); the
 2. Only after a **successful** outcome, the runtime calls `POST /api/runtime/uploads/presign {seq, round,
    attempt, executionId, files: [{fileId, name, size, sha256, contentType}]}` once for all registered files.
    The orchestrator takes the scan id from the worker token, validates the runtime-generated `fileId`s
-   (uuid v4, unique within the call), checks the limits and the per-user storage quota
-   (`SCANTOR_USER_STORAGE_QUOTA_BYTES`), generates the keys
+   (uuid v4, unique within the call), checks the limits and the storage quota of the scan's space
+   (`SCANTOR_USER_STORAGE_QUOTA_BYTES`, measured per personal space and per group space), generates the keys
    `files/<scanId>/<seq>/<executionId>/<fileId>/<safeName>` itself, and presigns PUTs (expiry
    `SCANTOR_UPLOAD_TIMEOUT`) for the node's S3 endpoint with `Content-Type` and `Content-Length` signed.
 3. The runtime PUTs the bytes directly to RustFS (at most 4 in parallel, retried within the delivery's
@@ -1094,7 +1134,7 @@ All lifecycle routes only change intent in MongoDB (plus a job where noted); the
    execution (FileRefs without keys); the ingestor recomputes the keys with the same function as the
    presign route and stores them on the analysis. Files of losing duplicate executions remain under their
    own `executionId` prefix until the scan is deleted.
-4. Download: `GET /api/analyses/{analysisId}/files/{fileId}` checks ownership through the scan and returns
+4. Download: `GET /api/analyses/{analysisId}/files/{fileId}` checks access through the scan's space and returns
    a presigned GET for `SCANTOR_S3_PUBLIC_URL` (10 minutes, created per request) with
    `Content-Disposition: attachment; filename*=UTF-8''…` and `Content-Type: application/octet-stream`,
    except png/jpeg/gif/webp which are served inline with the forced image type. `?redirect=true` answers
@@ -1114,12 +1154,15 @@ event writer (writeEvent, writeEvents, recordEvents)
   → events.insert            (the timeline, data model §4.11)
   → publishEvents            (server/utils/event-sinks.ts; returns at once)
       notifications sink: accept = triggerOf(event) ≠ null and SCANTOR_NTFY_URL set   (no I/O)
-      consume: recipients = owner, or the subscribed admins (owner-less node events)
+      consume: recipients = the users of the subject's current space (read fresh): the user of a personal space,
+               every current member of a live group; the subscribed admins for owner-less node events
                per recipient with an enabled channel subscribed to the trigger (30 s cache):
-               createJob {kind: notification, userId: recipient, subject: {notification, <uuid>}, params: {trigger, event}}
+               createJob {kind: notification, userId: recipient, spaceId: recipient, subject: {notification, <uuid>},
+                          params: {trigger, event}}
 jobs runner (reconciler, 4 at once)
   → read the recipient's settings fresh: disabled, unsubscribed, no longer admin, feature off → succeed (skipped)
-  → build the message (scan name and counts read with the recipient as owner)
+  → re-check the recipient's access to the subject's current space (admin power does not count) → else skipped
+  → build the message (scan name and counts read within that space; a group subject's title starts with "<group>: ")
   → POST <SCANTOR_NTFY_URL>/ {topic, title, message, priority, tags, click}   (Bearer token, no redirects, 10 s)
   → record lastDelivery; 408/429/5xx/unreachable → retry with backoff; other answers → failed
 ```
@@ -1128,7 +1171,9 @@ jobs runner (reconciler, 4 at once)
    and its failures are logged. Events written by a direct insert (the ingestor's security events) notify
    nobody.
 2. A job per recipient keeps deliveries independent: one user's broken token never delays another's, and a
-   restart resumes the queued jobs. A delivery that the user disabled in the meantime is skipped.
+   restart resumes the queued jobs. A delivery that the user disabled in the meantime is skipped, and so is one
+   whose recipient left the group or lost the subject to a move before it was sent. Each member of a group
+   receives the group's events under that member's own trigger settings.
 3. The ntfy server is the operator's configuration only. Users choose a topic and an optional access token
    on their account page; the orchestrator therefore never sends a request to an address a user chose
    ([security](security.md) NTF-1).
@@ -1137,10 +1182,10 @@ jobs runner (reconciler, 4 at once)
 
 ```
 startScriptRun {scans, config, secrets, settings}           (UI run form, MCP start_script_run, CLI scripts run)
-  → checks: script, owner's scans, config size, settings caps → helper snapshot --script → S3 tmp
+  → checks: script, scans of the script's space, config size, settings caps → helper snapshot --script → S3 tmp
   → config schema (describe of this pack), MCP confirmation → script-runs/<id>/source.tar.gz
-  → scriptRuns.insert (queued, secrets sealed) + job scriptRun → 201
-jobs runner (api, SCANTOR_SCRIPT_RUN_CONCURRENCY per process, …_PER_USER per user)
+  → scriptRuns.insert (queued, script's space, creator = starter, secrets sealed) + job scriptRun → 201
+jobs runner (api, SCANTOR_SCRIPT_RUN_CONCURRENCY per process, …_PER_USER per space)
   → building: scantor script build - < source.tar.gz → image scripts/<scriptId>:<packSha256> (local)
   → create scantor-s-<id> (scantor-scripts, hardened, runtime injected, SCANTOR_URL + ssr_ token)
   → running (conditional update, then start) → follow the log into scriptRunLogs, wait, enforce the timeout
@@ -1155,13 +1200,18 @@ exit → completed (0) │ failed (reported error, crash, OOM, timeout) → even
    unchanged code reuses its content-addressed image.
 3. The container's only credential is its run's token, valid while the run is `running`, and the script runtime
    API accepts it only from a peer in `scantor-scripts`; every route re-checks that each scan is one of the run's
-   and still the owner's. Analyses stream in seq windows with checkpoint lines, files and outputs move as
-   presigned internal S3 requests, never through the orchestrator.
+   and still in the run's space, and the token holds only while that space may run code (a personal space whose
+   user exists and is not banned, a group that is not being deleted). Analyses stream in seq windows with checkpoint
+   lines, files and outputs move as presigned internal S3 requests, never through the orchestrator.
 4. An orchestrator stop detaches: the container keeps running, the job is requeued with its attempt refunded,
    and the next claim adopts the container by its recorded id and resumes the log from a Docker timestamp cursor.
 5. Cancelling (by the user, a scan or script deletion, a lockout or a purge) stops the container with a 60 s
    grace; the reconciler's `scripts-gc` fails runs without a job, removes orphan containers and old images, and
    deletes runs after `SCANTOR_SCRIPT_RUN_RETENTION_DAYS` ([scripts](scripts.md) §6).
+6. A run lives in its script's space: members of a group run each other's group scripts on the group's scans, and
+   the outputs count against the space's storage quota. A restart re-seals the original's secrets only for the user
+   who started the original; anyone else passes them again, so one member's secrets never reach code another member
+   started ([scripts](scripts.md) §5).
 
 ### 11.8 Bundles
 
@@ -1170,7 +1220,7 @@ createRevisionBundle (revision page "Bundle", CLI revisions bundle)          (ow
   → resolveTask + resolveTaskRevision; ready and not privileged (409 revisionNotReady / bundleUnsupported)
   → an active, or ready + unexpired + same scantorVersion bundle is returned (200)
   → otherwise: old job cancelled, object and document deleted → bundles.insert (queued) + job bundle → 201
-jobs runner (api, SCANTOR_BUILD_CONCURRENCY build slots shared with builds, 1 per user)
+jobs runner (api, SCANTOR_BUILD_CONCURRENCY build slots shared with builds, 1 per space)
   → running: scantor task bundle - --image <revision tag> --pull localhost:<port>/tasks/<taskId>@<digest>
              --output-fd 3 --events ndjson                (stdin: bundle info, env: + push password)
        → inspect --image, else pull --pull → check linux/<arch> of image, info and daemon
@@ -1191,7 +1241,8 @@ recipient: docker load -i <file> → docker run --rm -v "$PWD:/work" localhost/s
    re-marshalled form into the image. It holds no secrets, credentials, master URLs, ids or operator data-source
    overrides ([security](security.md) §6.21).
 2. The image is derived with BuildKit from the revision image the scans run, so the bundle holds exactly those
-   layers plus one; the master never tags the public name, so two users' `echo:3` bundles cannot collide. The
+   layers plus one; the master never tags the public name, so the `echo:3` bundles of two spaces cannot collide. The
+   image and file names never carry the group (`team-a/echo@3` gives `localhost/scantor/echo:3`). The
    step pulls the revision by digest when the built-in node's image GC removed the local tag.
 3. A bundle is single-architecture: the baked runtime is the daemon's native binary, so the revision image, the
    bundle info and the daemon must share one `linux/<arch>`.
@@ -1238,6 +1289,78 @@ request hook   security headers of the tunnel origin: HSTS, frame-src 'none', no
    bodies by plan, so `wait` through the tunnel, which sends nothing until it ends, is clamped to 90 s ([api](api.md)
    §1.9) and large uploads may need the public URL ([deployment](deployment.md) §10.2).
 
+### 11.10 Spaces, groups and moves
+
+```
+admin    createGroup {name, description?, memberIds?, canRunPrivileged?, maxWorkers?} → groups.insert
+         addGroupMember │ removeGroupMember ─removal─► membership hooks (editor: stop when it mounts the group)
+request  10.auth: groupIds = groups.find({memberIds: user, deletingAt: null})   (fresh, never cached; failure → 503)
+         spacesOf = [user id, …groupIds]
+create   {…, group?} → resolveTargetSpace → insert {spaceId, groupId, userId: caller}
+         → group still live? else remove the document, 404
+read     accessFilter (lists) │ loadOwned (by id) │ resolveTask, resolveScript (id, name, <group>/<name>); else 404
+move     {group | null} → resolveTargetSpace → conditional update of spaceId/groupId
+         (tasks, scripts: + moving marker → helper move of the folder) → cascade → <kind>.moved
+delete   deleteGroup → 409 groupInUse while the space holds resources │ deletingAt + job groupDelete:
+         check → editors (hooks, deleted) → workspace (purge --group) → history (finished jobs, events) → group
+```
+
+1. **Memberships** are read fresh for every user request in `10.auth`, never from the 30 s user cache or an MCP
+   capability snapshot, so a removal applies to the next request; a failed read is 503 `unavailable`, never 401.
+   Long-polls (`wait`) and SSE streams already open may serve an ex-member until they end. A user is in at most 100
+   groups and a group has at most 500 members, which bounds every `$in` filter over a caller's spaces.
+2. **Access** goes through the ownership helpers of `server/utils/authz.ts` only ([auth](auth.md) §9): lists filter
+   with `accessFilter` (users: their spaces; admins: everything; the selectors `group`, `userId` for one personal
+   space and `mine` for the caller's own spaces), single documents load with `{_id, spaceId ∈ spacesOf}` (admins
+   `{_id}`), and names resolve in one space: a bare name in the caller's personal space (admins too),
+   `<group>/<name>` in a group of the caller (admins: any group). The reference lists `listUploads` and
+   `listCredentials` filter with `referenceFilter`: one space only, by default the caller's personal space, with `group`
+   a group of the caller (admins: any group), with `userId` that user's personal space (admins; users only their own
+   id), so a picker shows exactly what a create in that space accepts. Another space's resource is 404, and error
+   details never carry ids of spaces the caller cannot access.
+3. **Creates and references**: a create lands in the caller's personal space or in a group of the caller
+   (`resolveTargetSpace`); a create into a group checks after its insert that the group is not being deleted and
+   removes the new document otherwise, which closes the race with `deleteGroup`. A reference inside a create must
+   lie in the target space (`spaceRef`): the uploads of a scan or a test run, the git credential of an import or a
+   pull, the scans of a script run. A scan's revision is the one cross-space reference: its task may be in any space
+   the caller can create in, and the scan lands in the task's space unless `group` names another. Derived
+   documents copy their parent's space, and their `userId` is the acting user. A derived document inserted from a
+   parent read just before a move follows its parent right after the insert: revisions, test runs and bundles (with
+   their jobs) through `followTaskSpace`, workers, exports and the jobs of a scan through `followScanSpace` (write,
+   then read the parent again until its space is stable). Placement also realigns a worker whose space differs from
+   its scan's in every pass, and a task snapshot counts only when the task, read again after it, is still in the
+   snapshotted space and not being moved.
+4. **Policies per space** (`spacePolicy`, `server/utils/spaces.ts`): a personal space takes `canRunPrivileged` and
+   `maxWorkers` from its user (never privileged while the user is banned), a group space from its group. Placement
+   caps the active workers of each space and leaves the workers of a missing user or group pending (reasons
+   `userMaxWorkers`, `groupMaxWorkers`). The storage quota,
+   the workspace cap and the per-space job caps are measured per space; helper slots count per acting user. Bans,
+   lockouts and the user purge act on the user's personal space only: the purge first removes the user from every
+   group, and the group resources the user created stay with the group.
+5. **Moves** (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`, body `{group}`, null = the
+   mover's own personal space; no MCP tools): the mover must access the resource and be able to create in the target.
+   A task or script move sets the new space and a `moving` marker in one conditional update (the unique
+   `{spaceId, name}` index reserves the name), renames the folder with the whole-volume helper `move` under the
+   exclusive locks of both spaces, taken in sorted order (a rename across two subpath mounts fails with `EXDEV`),
+   cascades the space to its revisions, test runs and bundles, or its script runs, and their jobs, then clears the
+   marker. Only refusals that prove the folder did not move roll the move back; a crash or a folder move with an
+   unknown outcome leaves the marker, which the tasks GC or the scripts GC takes over once it is stale and then
+   finishes or rolls back ([tasks](tasks.md) §13.1, [scripts](scripts.md) §6.10). A task's scans stay
+   in their spaces. Scan, upload and credential moves change metadata only (§11.3). Every move writes `<kind>.moved`
+   into the new space; the creator never changes, and the members of the old space lose access at once. A taken
+   name or folder, a resource being moved or deleted, an active script run, and an upload or credential still used
+   outside the target space refuse the move with 409 ([api](api.md)).
+6. **Editor**: an editor mounts the group workspaces of the user's memberships at its start (§7), so a group the user
+   joins later shows only after a restart (`getEditor.restartRequired`). Removal from a mounted group, or its
+   deletion, stops the running editor synchronously through the `editor` membership hook (stop reason
+   `groupsChanged`), because a bind mount outlives the membership; the reaper stops an editor whose mounted groups
+   are no longer all memberships as a backstop ([editor](editor.md) §6).
+7. **Deletion**: `deleteGroup` answers 409 `groupInUse` with counts while the space holds tasks, scripts, scans,
+   uploads or credentials, without marking the group; otherwise it marks the group (`deletingAt`, invisible to members
+   from then on) and counts again (a document that appeared meanwhile clears the mark and gives 409), and the
+   `groupDelete` job (reconciler, one at a time) stops the members' editors, purges `groups/<groupId>`, deletes the
+   space's finished jobs and its events, and deletes the group. A failure clears the mark, so the group reappears.
+
 ## 12. Key decisions
 
 | # | Decision | Rationale |
@@ -1255,7 +1378,7 @@ request hook   security headers of the tunnel origin: HSTS, frame-src 'none', no
 | D11 | Registry native token auth with the orchestrator as token server; pulls by digest; no `/v2` proxy. | Blobs never pass through Node; per-assignment pull grants. |
 | D12 | Worker tokens, AMQP passwords and the built-in node token are HMAC/HKDF-derived from `SCANTOR_SECRET`. | Nothing secret to store, rotate or leak from the database. |
 | D13 | The orchestrator process never touches workspace content; throwaway helper containers do. | Tar/zip slip, symlink and git CVEs cannot reach the process holding the Docker socket and root credentials. |
-| D14 | Editor on a separate origin served by a dedicated orchestrator listener (container port 3001), code-server on a unix socket only, owner-only, rotating `editor` API key that never carries admin power. | Workspace JS cannot ride the dashboard session; nothing listens on a network; nothing but the editor is reachable on the editor origin. |
+| D14 | Editor on a separate origin served by a dedicated orchestrator listener (container port 3001), code-server on a unix socket only, reachable by its user only, rotating `editor` API key that never carries admin power. | Workspace JS cannot ride the dashboard session; nothing listens on a network; nothing but the editor is reachable on the editor origin. |
 | D15 | better-auth with the Mongo adapter (string uuid ids), `disableSignUp`, setup token for the first admin. | Proven auth stack; no open registration; no setup takeover. |
 | D16 | MCP tools generated from OpenAPI and curated with `x-mcp`, without a fixed cap ([mcp](mcp.md) §10 decision 12); OAuth scopes `scantor:read`, `scantor:write`, `scantor:admin`. | One source of truth; good tool selection; least privilege for agents. |
 | D17 | MongoDB single-node replica set with `--noscripting`; user queries via a read-only user with a recursive allowlist. | Transactions and change streams; no server-side JS; no cross-tenant query escapes. |
@@ -1264,11 +1387,12 @@ request hook   security headers of the tunnel origin: HSTS, frame-src 'none', no
 | D20 | Restart clones into a new scan; delete is tombstoned. | No id reuse, no mixing of old and new in-flight messages, no resurrection by late results. |
 | D21 | All platform JSON is camelCase; ids are uuid v4 strings except analysis ids. | One convention across TS, Go, Python and Mongo. |
 | D22 | Environment-only configuration, documented only in `.env.example`; insecure dev secrets refused in public deployments. The one exception is daemon overrides (D27): admin-set, per daemon instance, never persisted on the node. | Project rule; secure by default. |
-| D23 | Scripts are revision-less folders run on the master in one container per run, on an internal network with a run-scoped token, reading scans through a dedicated streaming API. | Evaluations iterate quickly on large data sets at internal bandwidth; the container can read only its owner's chosen scans and reach nothing else ([scripts](scripts.md) §15). |
+| D23 | Scripts are revision-less folders run on the master in one container per run, on an internal network with a run-scoped token, reading scans through a dedicated streaming API. | Evaluations iterate quickly on large data sets at internal bandwidth; the container can read only the chosen scans of its script's space and reach nothing else ([scripts](scripts.md) §15). |
 | D24 | Bundles bake the runtime into a derived revision image, a deliberate exception to D2. | A recipient has only Docker, so nothing could inject the runtime; the bundle records `scantorVersion`, a create rebuilds when it differs from the orchestrator's, and runtime fixes reach a bundle only when it is recreated ([runtime](runtime.md) §15.7). |
 | D25 | An optional Cloudflare Tunnel serves only the dashboard, the REST API and `/mcp` at a second https origin, `SCANTOR_TUNNEL_URL`. Its route targets `orchestrator:3000`, never Traefik, and cloudflared shares a network (`scantor-tunnel`) with the orchestrator alone; a tunnel request is recognised by socket peer and `Host` together; better-auth runs one instance per origin. | A master behind a firewall becomes reachable for users and web-hosted MCP clients without open ports, while the editor, S3, the registry, AMQP, the admin tools and the nodes stay on their own URLs. Per-origin instances keep the issuer, MCP resource, CSRF origin and passkey rpID exact for each origin. Traefik's entrypoints overwrite `X-Forwarded-For`, so a route through Traefik would lose the client address (§11.9). The tunnel's routes live in the Cloudflare account, out of scantor's sight, so the network, not the route, bounds what the tunnel can reach. |
 | D26 | Every node runs one node resolver: a host-network container of the daemon's own image (`scantor node resolver serve`, zdns linked into the single binary) bound only to port 53 of the worker network's gateway, in mode `recursive` (upstream servers), `iterative` (from the root servers) or `disabled` (Docker's DNS). Workers created while it is `ready` get it as their only `HostConfig.Dns` server, fixed for their life; the master's endpoint hosts and private names go through the host nameservers. Its health gates its blue/green replacement and the worker DNS choice, the one exception to "health is informational". | Thousands of worker processes per cluster share one cache and one fan-out per node instead of one stub per process, iterative mode gives scans resolution independent of a provider, and the upstream rate limits keep a fast scan from being blocked. Readiness requires a working upstream check and a probe through the workers' own path, so a firewalled node or a mistyped upstream falls back to Docker's DNS instead of failing every lookup. Port 53 is forced because Docker's `Dns` has no port; binding only the gateway never opens a resolver on the LAN. |
 | D27 | Daemon overrides: an admin replaces selected values of the daemon configuration (worker limits and settings, log level, every `dns.*` value) of one running daemon instance through `PATCH /api/nodes/{nodeId}/daemon-overrides`; they reach the daemon with its assignments and end when the instance stops (a hello with a new instance clears them). The daemon reports its whole daemon configuration (values and sources, never secrets), and the node operator limits the overridable keys with `SCANTOR_NODE_OVERRIDES`. | Admins tune capacity and name resolution of running nodes from the UI, the CLI or an agent without touching the node host, while the node's environment stays the operator's persistent source of truth: a restart restores it, security variables are never overridable, and an operator can refuse overrides entirely. |
+| D28 | Spaces and groups (§2.7, §11.10): every task, script, scan, upload and git credential lives in exactly one space, the personal space of a user or the group space of an admin-managed group whose members all have the same access. Documents carry an internal `spaceId` (the user id or the group id) and `groupId`; derived documents carry their parent's, and `userId` stays the immutable creator. Authorization, caps, quotas, notifications and purges key on the space, never on `userId`. A reference in a create must lie in the target space. A group's tasks and scripts live in its own group workspace with names unique per group and are addressed as `<group>/<name>`. Group resources outlive their creator, and a group that holds resources cannot be deleted. Members and admins move a resource into another space they may create in, and its derived documents follow. | Sharing without copying: a group's tasks, revisions, scans and results stay one set of documents that every current member reaches, and leaving a group revokes access with the next request. One `spaceId` field keeps every access check a single indexed equality or `$in` over the caller's spaces in the one place that decides access (`authz.ts`), with the 404 rule unchanged; the extra `groupId` tells a group space from a personal one without a lookup. Keeping `userId` as the creator preserves the creator in every view, the analyses query scope (`{scanId, userId}`) and the immutability of `userId` ([data model](data-model.md) §7, invariant 10), while nothing authorizes by it. Same-space references keep one space's code from reading another space's uploads or pulling with another space's git token. A separate group workspace, not a folder in a member's workspace, keeps group code alive when its creator leaves and gives each group its own cap and lock. Resources outliving their creator keep a member's departure or deletion from breaking the group's work. Moves rebind instead of copying, so revisions, test runs, bundles, script runs and results move with one metadata cascade plus at most one folder rename. |
 
 ## 13. Decisions made in this document
 
@@ -1363,13 +1487,24 @@ items stand as written. Items 13–16 record round-1 rulings that this document 
     `maxWorkers` of a node record keeps its JSON key and is called the admin worker limit; placement capacity is
     the smaller of the daemon's value (override included) and that limit, so an admin can now raise a node above
     its operator's `SCANTOR_NODE_MAX_WORKERS` unless the operator disallows the `maxWorkers` override.
+24. **Spaces and groups** (D28, §2.7, §11.10): the collection `groups` ([data model](data-model.md) §4.22) and the
+    space fields `spaceId`/`groupId` on every top-level and derived document, schema version 2 (migration `spaces`:
+    backfill and per-space unique indexes, no downgrade), the routes under `/api/groups` (`listGroups` is the only
+    MCP tool among them; the others are admin operations, `getGroup` also for members), the five `move<Kind>` routes
+    (`x-destructive`, no MCP tools), `getScanRevision` (a scan's pinned revision, read through the scan), the error
+    code `groupInUse`, the pending reason `groupMaxWorkers`, the job kind `groupDelete` (reconciler), the events
+    `<kind>.moved`, the membership hook seam `registerGroupMembershipHook`, the helper operation `move` and
+    `init`/`purge --group`, the editor's groups tmpfs and stop reason `groupsChanged`, the CLI variable
+    `SCANTOR_GROUP_WORKSPACES`, and the bound of every `{task}` and `{script}` reference (`QUALIFIED_NAME_MAX_LENGTH`,
+    two names and the separator). No new principal, scope, container kind or network exists; the user principal
+    gains its memberships, and the scope `owner` now means a user acting on resources of their spaces.
 
 ## 14. Future extensions
 
 | Extension | How the design accommodates it |
 |---|---|
 | Multi-replica orchestrator | `locks` leases, leased jobs, change-stream caches and `SCANTOR_COMPONENTS` already make loops singleton-safe; the MCP internal capabilities, editor one-time codes and SSE in-process streams need a shared store, and so do two pieces of process-local state that today require `api` and `reconciler` in one process: the in-flight store (`services/inflight.ts`, filled only by the runtime state polls the `api` component serves, read by the reconciler's stall detection, the retry-failed settle and the scale-in victim choice) and the metrics registry (the ingest, breaker and job counters live in the process that runs them, while `/api/metrics` is served by `api`). The editor listener and helper runner must stay on the host that holds the Docker socket and the editor sockets. |
-| Separate ingestor/reconciler services | Same image with `SCANTOR_COMPONENTS=ingestor,reconciler` as a second compose service, once the in-flight store is shared (until then a reconciler without `api` sees no busy runner: it would record analyses in flight as lost and drain busy runners on scale-in) and the metrics of every process are collected (until then `/api/metrics` lacks the counters of the other process). |
+| Separate ingestor/reconciler services | Same image with `SCANTOR_COMPONENTS=ingestor,reconciler` as a second compose service, once the in-flight store is shared (until then a reconciler without `api` sees no busy runner: it would record analyses in flight as lost and drain busy runners on scale-in) and the metrics of every process are collected (until then `/api/metrics` lacks the counters of the other process); the `groupDelete` job, a reconciler job, stops members' editors through the editor manager of the `api` component, which would then need a cross-process call. |
 | STS-scoped S3 credentials and multipart uploads > 5 GiB | `bootstrap.uploads.mode` is an enum (`presigned` today); keys are already per scan prefix. |
 | `ctx.memo`, `ctx.expectTotal` | `scheduling.resolved` is a keyed map; `stats.expectedTotal` exists; new connector protocol messages are versioned. |
 | Multi-arch task builds (buildx), registry S3 backend | Revisions record `platform`; placement already filters on architecture; images are referenced by digest. |
@@ -1379,11 +1514,16 @@ items stand as written. Items 13–16 record round-1 rulings that this document 
 | Scan priorities | Placement is a pure function; RabbitMQ quorum queues support priorities. |
 | More notification channels (webhooks, email, chat) | `notificationSettings` holds one field per channel kind beside `ntfy`, triggers are one shared catalog, and the `notification` job can dispatch by channel; a webhook channel needs the SSRF guard of git imports, because its URL would come from the user. |
 | Prometheus/Grafana containers | `/api/metrics` is already Prometheus text; add an opt-in compose profile. |
-| Per-user node-pool allowances | `nodes.pool` and `settings.nodeSelector` exist; add an allowed-pools list to users and a placement filter. |
+| Per-space node-pool allowances | `nodes.pool` and `settings.nodeSelector` exist; add an allowed-pools list to users and groups, read with the other policies of a space (`spacePolicy`), and a placement filter. |
 | Additional languages | Add a connector + base image, a `languages.json` row, a scaffold, toolchain in the editor stage ([development](development.md)). |
-| Workspace and editor-home quotas | Helpers already measure workspace sizes and enforce `SCANTOR_WORKSPACE_MAX_BYTES`; per-user volumes or XFS project quotas on the `<userId>` directories would add hard limits. |
+| Workspace and editor-home quotas | Helpers already measure workspace sizes and enforce `SCANTOR_WORKSPACE_MAX_BYTES` per workspace; per-space volumes or XFS project quotas on the `<userId>` and `groups/<groupId>` directories would add hard limits. |
 | Script extensions (scheduled scripts, local runs, more languages, opt-in egress) | [scripts](scripts.md) §16: runs are created by one service function, the SDK reads only two variables, languages are rows of `languages.json`, and the container's network list is one field of its spec. |
 | Bundle extensions (configs chosen at creation, for example from a test run; `scantor dev bundle <dir>` without the platform; `--resume` from `run.json`; a retry heap and schedule restarts; multi-arch and DinD bundles; a bundle list and a DELETE route) | The bundle info has a version (`v`) and an allowlist schema, `run.json` keeps the template resolutions, the bundle step takes the info on stdin from any producer, and bundles are a singular sub-resource whose documents already carry ids ([runtime](runtime.md) §19, [data model](data-model.md) §12). |
 | Revision retention | Task images are tagged per revision and referenced by digest; a retention job could delete manifests of revisions no scan references, and registry GC already reclaims blobs. |
 | Cloudflare Access in front of the tunnel URL | Tunnel requests are recognised in one place (`server/utils/tunnel.ts`); verifying the `Cf-Access-Jwt-Assertion` header against the team's keys there would add an identity check before scantor's own authentication, without touching better-auth or the public origin. |
 | Node resolver extensions (encrypted upstreams, test runs through a resolver, a resolver choice per scan, persistent daemon overrides) | The resolver's configuration is one versioned JSON document (`--config`) and its spec hash covers it, so new upstream kinds replace it blue/green; a test run would need only `HostConfig.Dns` and a listen address on `scantor-egress`; overrides are already a keyed, bounded document per node, which a persistent variant would store without an instance id ([nodes](nodes.md) §16). |
+| Group roles (for example members who may read but not change, or group maintainers who manage members instead of admins) | Every access decision goes through the ownership helpers of `authz.ts` with the request's memberships (`spacesOf`); a role per member beside `memberIds` and an access level passed to `loadOwned`, `accessFilter` and `resolveTargetSpace` would add roles without touching the documents of any space. |
+| Opting out of a group's notifications | Recipients of a group event are computed in one place (the notifications sink's fan-out over the current members) and filtered by each member's own settings; a list of muted groups in `notificationSettings` would filter them there. |
+| Group quotas beyond the per-space caps (a storage quota, workspace cap or script-run cap set per group) | Storage, workspace and job caps are already measured per space, and a group document already carries its space's policies (`canRunPrivileged`, `maxWorkers`), read by `spacePolicy`; per-group values would be more fields read in the same place. |
+| Cross-space script evaluation (one run reading the scans of several of the starter's spaces) | A run's scans are checked against its space in two helpers only (`loadScansForScriptRun` at start, `loadRunScan` on every runtime request); a run would record its spaces and check them, with the starter's current memberships, in the same two places. |
+| Renaming a group | Documents reference a group only by id (`groupId`), and group names are resolved at read time; the name lives only in qualified names, editor mount paths (`/home/coder/groups/<name>`, so running editors of members would restart) and notification titles. |

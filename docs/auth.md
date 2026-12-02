@@ -4,11 +4,11 @@ This document specifies how scantor decides who is calling and what that caller 
 better-auth configuration (MongoDB adapter, plugins, sessions, rate limits) and the key derivation from
 `SCANTOR_SECRET`. It covers the public URL, the tunnel URL, trusted origins and proxy handling, and the typed
 principals together with the single global middleware that recognises them and binds them to route prefixes. It also
-covers roles and per-user limits, first-admin bootstrap, API keys for the CLI and the editor, the ownership
-helpers that every route uses, and the machine credentials: node tokens, worker tokens, the registry token
-server, the admin-tools cookie and the editor cookie. The REST surface is in [api](api.md), persistent fields
-in [data model](data-model.md), the MCP layer in [mcp](mcp.md), and the threat model with all mitigations and
-their tests in [security](security.md).
+covers roles, groups and the limits of personal and group spaces, first-admin bootstrap, API keys for the CLI and
+the editor, the ownership helpers that every route uses, and the machine credentials: node tokens, worker tokens, the
+registry token server, the admin-tools cookie and the editor cookie. The REST surface is in [api](api.md),
+persistent fields in [data model](data-model.md), the MCP layer in [mcp](mcp.md), and the threat model with all
+mitigations and their tests in [security](security.md).
 
 ## 1. Overview
 
@@ -24,6 +24,7 @@ request
   ├─ 10.auth            (/api/* only)
   │     ├─ route prefix  → which credential kind is parsed (§5.3)
   │     ├─ credential    → principal (§5.2)                         401 unauthorized
+  │     ├─ memberships   → live groups of user principals (§5.5)    503 unavailable
   │     ├─ operation     → OpenAPI operation registry (§5.4)         404 notFound / 405
   │     ├─ scope check   → x-scantor-scope, x-session-only, MCP scope 403 adminRequired | sessionRequired | forbidden
   │     ├─ ban check     → user principals                          403 banned
@@ -32,7 +33,7 @@ request
   │
   └─ route handler
         requireUser / requireAdmin / requireNode / requireWorker / requireScriptRun / …   (typed principal, defence in depth)
-        loadOwned / resolveTask / resolveRevisionRef                   404 for anything not visible
+        accessFilter / loadOwned / resolveTask / spaceRef              404 for anything outside the caller's spaces
         action
 ```
 
@@ -62,7 +63,14 @@ MCP resource) uses the request's origin.
 MCP OAuth access tokens are not principals of the REST API. They are verified only on `/mcp`, which turns
 them into `user` principals via `mcp` ([mcp](mcp.md)).
 
-## 2. better-auth configuration
+Authorization is by **space** ([architecture](architecture.md) §2.7). Every task, script, scan, upload and git
+credential lives in exactly one space, and everything derived from them lives in their parent's space. A space is
+the **personal space** of one user or the **group space** of a **group**, an admin-managed set of users (its
+**members**, §6.5). A user principal carries the ids of the user's live groups, read fresh for every request (§5.5).
+A user reaches their personal space and the spaces of their groups; admins reach every space (§9). A group task or
+script is addressed by its **qualified name** `<group>/<name>`, and a bare name always means the caller's personal
+space. Account-level things stay personal: sessions, API keys, OAuth grants, notification settings and the editor,
+which mounts the personal workspace and the group workspaces of the user's groups ([editor](editor.md) §6.5).
 
 ### 2.1 Packages
 
@@ -600,13 +608,16 @@ type UserPrincipal = {
   via: 'session' | 'apiKey' | 'mcp'
   user: UserRef
   isAdmin: boolean                       // effective admin power, §5.6
+  groupIds: string[]                     // the user's live groups, read fresh for this request (§5.5)
   sessionId?: string                     // via session
+  sessionCreatedAt?: Date                // via session (passkey freshness guard, §6.4)
   apiKey?: { id: string; configId: 'default' | 'editor' }   // via apiKey (also inside mcp via API key)
   mcp?: { clientId: string | null; level: 'read' | 'write' | 'admin'; operationId: string }   // via mcp
 }
+type CredentialPrincipal = Omit<UserPrincipal, 'groupIds'>   // a credential before 10.auth adds the memberships
 type NodePrincipal = { kind: 'node'; node: { id: string; name: string; builtIn: boolean; endpointProfile: 'internal' | 'public'; pool: string } }
 type WorkerPrincipal = { kind: 'worker'; worker: { id: string; scanId: string; userId: string; role: 'scheduler' | 'runner'; nodeId: string; epoch: number } }
-type ScriptRunPrincipal = { kind: 'scriptRun'; scriptRun: { id: string; userId: string; scriptId: string; scanIds: string[]; limit: number | null } }
+type ScriptRunPrincipal = { kind: 'scriptRun'; scriptRun: { id: string; userId: string; spaceId: string; groupId: string | null; scriptId: string; scanIds: string[]; limit: number | null } }
 type RegistryPrincipal = { kind: 'registry'; subject: 'orchestrator' }   // token route only; nodes use NodePrincipal
 type ToolsPrincipal = { kind: 'tools'; user: UserRef }
 type SetupPrincipal = { kind: 'setup' }
@@ -615,11 +626,17 @@ type Principal = UserPrincipal | NodePrincipal | WorkerPrincipal | ScriptRunPrin
 
 The middleware stores it as `event.context.principal`; nothing else in `event.context` carries identity.
 
+`groupIds` and the user's own id are the spaces the caller can access (`spacesOf`, §9). A `CredentialPrincipal` is
+what a session, an API key or an internal capability resolves to before the middleware adds the memberships, what
+`/mcp` authenticates, and what an internal capability carries; no principal is ever built from memberships stored
+elsewhere. The `userId` of a worker and of a script-run principal names the creator (the user who started the scan or
+the run), never the space: a script run acts in `spaceId`, its script's space (§10.5).
+
 ### 5.2 Credential recognition
 
 | Credential | Exact recognition | Validation | Failure |
 |---|---|---|---|
-| internal capability | header `x-scantor-internal-auth` matching `^sic_[A-Za-z0-9_-]{43}$` | the request arrived on a connection of this process's loopback listener (`isLoopbackListenerSocket`), never on the dashboard listener, and its TCP peer address is loopback (`127.0.0.1`, `::1`); entry exists in the in-memory map and is unexpired (60 s); request method and pathname equal the values bound at mint time; entry deleted on first use (single use), whatever the outcome. The user is re-read through the user cache. | 401 `unauthorized` |
+| internal capability | header `x-scantor-internal-auth` matching `^sic_[A-Za-z0-9_-]{43}$` | the request arrived on a connection of this process's loopback listener (`isLoopbackListenerSocket`), never on the dashboard listener, and its TCP peer address is loopback (`127.0.0.1`, `::1`); entry exists in the in-memory map and is unexpired (60 s); request method and pathname equal the values bound at mint time; entry deleted on first use (single use), whatever the outcome. The user is re-read through the user cache; the capability carries no memberships, so they are read for this request (§5.5). | 401 `unauthorized` |
 | API key | header `x-api-key`, or `Authorization: Bearer` whose value starts with `sk_scantor_` | `auth.api.getSession({ headers: new Headers({ 'x-api-key': key }) })`. The api-key plugin hook hashes the key (SHA-256, base64url), looks it up, and checks `enabled` and `expiresAt` (expired keys are deleted). The returned session carries the fresh user. `configId` = `editor` iff the key matches `^sk_scantor_editor_[A-Za-z]{64}$`, else `default`. | 401 `unauthorized` (never falls back to the cookie) |
 | session cookie | better-auth session cookie present | `auth.api.getSession({ headers: new Headers({ cookie }) })` on the instance of the request's origin (§2.2): DB lookup of session and user | 401 `unauthorized` |
 | node token | `Authorization: Bearer snt_…` (or Basic `node:snt_…` on the token route) | §10.1 | 401 `unauthorized` |
@@ -741,7 +758,13 @@ instead of the 403 of its peer check.
    apply, and unlike them it has no version check (the script SDK sends no `X-Scantor-Version`). `/api/setup/*` follows §7.2 instead. On `/api/registry/token` and
    `/api/tools/forward-auth` the middleware only resolves the operation (step 4). These routes parse their
    credential themselves (Basic credentials, the `scantor_tools` cookie), enforce their scope and answer as
-   §10.4 and §11 specify.
+   §10.4 and §11 specify. On user routes an accepted credential gives a `CredentialPrincipal`, and the middleware
+   then adds the user's memberships: `groupIdsOf(userId)` (`server/utils/groups.ts`) reads the ids of the groups
+   whose `memberIds` contain the user and that are not being deleted (`deletingAt: null`), one indexed query
+   (`{memberIds: 1}`) per request. It is never served from the user cache (§5.7) or from an internal capability, so
+   a removal from a group applies to the user's next request (§6.5), while a request already in flight, such as a
+   `wait`, keeps the memberships it started with (§5.7). A rejected credential triggers no lookup; a
+   lookup that fails is logged and answered with 503 `unavailable`, never 401, like the credential lookups (§5.2).
 4. Look up the operation (§5.4): 404, 405 or 403 as listed.
 5. For `user` principals: if the user is banned (`banned === true` and
    `banExpires == null || banExpires > now`), return 403 `banned`. The tools route checks bans itself (§11).
@@ -765,8 +788,8 @@ isAdmin = user.role === 'admin'
 ```
 
 - The `editor` API key never carries admin power. It lives inside a container that runs workspace code, which
-  may come from untrusted git repositories. An admin's editor key therefore acts as a plain user: no admin
-  routes, no ownership bypass.
+  may come from untrusted git repositories or from another member of a group. An admin's editor key therefore acts
+  as a plain user: no admin routes, no ownership bypass, only the admin's personal space and groups.
 - MCP sessions get admin power only with the OAuth scope `scantor:admin` (or with a `default` API key of an
   admin, [mcp](mcp.md) §3.7).
 - Sessions and `default` API keys of admins carry full admin power.
@@ -775,10 +798,19 @@ isAdmin = user.role === 'admin'
 
 `orchestrator/server/utils/user-cache.ts` caches `{id, email, name, role, banned, banExpires,
 canRunPrivileged, maxWorkers}` per user id for at most 30 s. It is used by the internal capability, tools and
-editor cookie paths, by placement (`maxWorkers`) and by the MCP endpoint. Sessions and API keys read the user
+editor cookie paths, by the policies of personal spaces (`spacePolicy`, §6.2: placement's `maxWorkers` and the
+privileged checks), by the script-run token check (§10.5) and by the MCP endpoint. Sessions and API keys read the user
 fresh through `getSession`. Every user mutation done by scantor (`updateUser`, `banUser`, `unbanUser`,
 `setUserPassword`, `deleteUser`) invalidates the entry in-process. The upper bound for any role or ban change
 to take effect on any user principal is therefore 30 s.
+
+Group memberships are never cached: neither in this cache, nor in an internal capability, nor in an MCP session.
+Every user request reads them anew (§5.5), so a removal from a group takes effect on the user's next request.
+Requests already in flight keep the memberships they started with until they end, a bounded window: a `wait`
+long-poll ([api](api.md) §1.9, at most 120 s), an open `streamTestRun` (until its test run ends), an inline export or
+a download stream that has started (until it is sent), and presigned URLs handed out before the removal (10 minutes,
+[security](security.md) DL-1). The editor is the one long-lived access that no request-level check covers: its bind
+mounts outlive a membership, so losing a group stops it (§6.5).
 
 Effects of `banUser` (`POST /api/users/{userId}/ban`), all done by `server/utils/users.ts` in this order:
 
@@ -787,17 +819,21 @@ Effects of `banUser` (`POST /api/users/{userId}/ban`), all done by `server/utils
 3. delete all API keys of both configurations (`ctx.adapter.deleteMany({ model: 'apikey', where: referenceId = userId })`);
 4. delete OAuth access tokens, refresh tokens and consents of the user (MCP clients are cut off at once);
 5. stop the user's editor (which deletes its `editor` key) ([editor](editor.md));
-6. if `cancelScans: true`, cancel every non-terminal scan of the user (the UI pre-checks this option).
+6. cancel the active script runs of the user's personal space;
+7. if `cancelScans: true`, cancel every non-terminal scan of the user's personal space (the UI pre-checks this option).
 
-Steps 5 and 6 are lockout hooks that domain plugins register (`registerUserLockoutHook`, orders 50 and 60). Every
+Steps 5–7 are lockout hooks that domain plugins register (`registerUserLockoutHook`, orders 50, 55 and 60). Every
 hook runs, also when an earlier one failed. A failed hook makes `banUser` answer 500 after all of them ran; the ban
-itself and steps 1–4 are in place, and repeating the ban runs the hooks again. `deleteUser` runs steps 1–5 with
+itself and steps 1–4 are in place, and repeating the ban runs the hooks again. `deleteUser` runs steps 1–6 with
 `banReason: "deleted"`; a failed hook there is logged and does not stop the deletion, because the `userPurge` job's
-steps 10 and 20 cancel the scans and stop the editor again ([data model](data-model.md) §5).
+steps 10, 15 and 20 cancel the scans and script runs and stop the editor again ([data model](data-model.md) §5).
+The hooks touch only the personal space: scans and script runs of a group space keep running whoever started them,
+because they belong to the group (§6.5, §10.5).
 
 A banned user is rejected on every **user principal** (session, API key, MCP over OAuth or API key, tools
-cookie, editor cookie). Worker tokens are not user principals: the scans of a banned user keep running unless
-`cancelScans` was chosen. `unbanUser` only clears the flag; keys, sessions and OAuth grants stay deleted.
+cookie, editor cookie). Worker tokens are not user principals: the scans of a banned user's personal space keep
+running unless `cancelScans` was chosen, and group scans always do. A banned user's personal space never runs
+privileged revisions (§6.2). `unbanUser` only clears the flag; keys, sessions and OAuth grants stay deleted.
 
 ## 6. Users and roles
 
@@ -806,23 +842,40 @@ cookie, editor cookie). Worker tokens are not user principals: the scans of a ba
 | Capability | `user` | `admin` (effective, §5.6) |
 |---|---|---|
 | own tasks, revisions, test runs, scans, analyses, files, uploads, exports, credentials, API keys, editor | yes | yes |
-| read and act on other users' resources (by id; lists with `userId` filter) | no (404) | yes |
-| `/api/users/*`, `/api/nodes/*`, `/api/metrics`, `createToolsSession` | no (403 `adminRequired`) | yes |
-| open another user's editor | no | no (editor routes always act on the caller) |
+| the resources of a group space the user is a **member** of: read, create, change, run, move and delete them, whoever created them | yes (no group roles, §6.5) | yes, for every group |
+| create in or move into a group space | only the user's own groups (404 for any other group) | any live group |
+| read and act on other users' personal resources (by id; lists with `userId` filter) | no (404) | yes |
+| list their groups (`listGroups`), read a group (`getGroup`) | only their own groups (members' names, no emails) | every group (with emails and usage counts) |
+| `/api/users/*`, `/api/nodes/*`, `/api/metrics`, `createToolsSession`, group management (`createGroup`, `updateGroup`, `deleteGroup`, `addGroupMember`, `removeGroupMember`) | no (403 `adminRequired`) | yes |
+| open another user's editor, or a group folder in the editor without being a member | no | no (editor routes always act on the caller, by membership only) |
 
 A non-admin passing a `userId` query parameter other than their own on a list operation gets 403
-`adminRequired`. Admins cannot demote, ban, delete or set the password of themselves through `/api/users`
+`adminRequired`; a `group` selector or a qualified name of a group the caller is not a member of is 404, as if the
+group did not exist (§9). Admins cannot demote, ban, delete or set the password of themselves through `/api/users`
 (400 `badRequest`), so at least one admin always remains.
 
 ### 6.2 `canRunPrivileged` and `maxWorkers`
 
-Both are better-auth additional fields declared with `input: false`, so better-auth's own `update-user`
-endpoint cannot set them. Only `createUser` and `updateUser` (admin) write them through `ctx.internalAdapter`.
+Both exist once per space: on the user for the personal space and on the group for a group space (§6.5).
+`spacePolicy({spaceId, groupId})` (`server/utils/spaces.ts`) returns the pair of a space, and every check below asks
+it for the space of the task or scan, never for the acting user: a member or an admin acting on a group's task or
+scan uses the group's values, and a group's values never depend on its members. On users both are better-auth
+additional fields declared with `input: false`, so better-auth's own `update-user` endpoint cannot set them. Only
+`createUser` and `updateUser` (admin) write them through `ctx.internalAdapter`; on groups only `createGroup` and
+`updateGroup` (admin) write them.
 
 | Field | Default at creation | Enforced at |
 |---|---|---|
-| `canRunPrivileged` (boolean) | `false` | `publishRevision` / `uploadTask` (check-static rejects a privileged manifest: revision `failed`, `errors[{phase: "static", message: "privileged tasks require canRunPrivileged"}]`), `startScan`, `restartScan`, `resumeScan`, `retryFailedAnalyses` (403 `privilegedNotAllowed` for privileged revisions). Test runs, describe and check never run privileged. Revoking the flag does not stop running workers; admins cancel those scans explicitly. |
-| `maxWorkers` (integer ≥ 0, `0` = unlimited) | `SCANTOR_USER_MAX_WORKERS` read at creation time (later changes of the variable do not touch existing users) | placement: a user's active workers across all scans never exceed it; unplaceable workers stay `pending` with reason `userMaxWorkers` ([nodes](nodes.md)) |
+| `canRunPrivileged` (boolean) | `false` (users and groups) | the task's space at `publishRevision` / `uploadTask` (only such a space gets the build's `--allow-privileged`; otherwise check-static rejects a privileged manifest: revision `failed`, `errors[{phase: "static", message: "privileged tasks require the canRunPrivileged permission"}]`) and at test-run draft builds; the scan's space at `startScan`, `restartScan`, `resumeScan`, `retryFailedAnalyses` and at `moveScan` of a `creating`, `running` or `paused` scan (403 `privilegedNotAllowed` for privileged revisions). Test runs, describe and check never run privileged. Revoking the flag does not stop running workers; admins cancel those scans explicitly. |
+| `maxWorkers` (integer ≥ 0, `0` = unlimited) | `SCANTOR_USER_MAX_WORKERS` read at the creation of the user or the group (later changes of the variable do not touch existing users and groups) | placement: a space's active workers across all its scans never exceed it; unplaceable workers stay `pending` with reason `userMaxWorkers` (personal space) or `groupMaxWorkers` (group space) ([nodes](nodes.md)) |
+
+A personal space whose user is banned never runs privileged revisions (its worker cap is unchanged), so a restart
+inside the cache window cannot run one. A space that no longer exists (a purged user, a missing group or one being
+deleted) runs nothing: placement leaves its workers `pending` instead of treating it as unlimited, and a revision
+build or test run of its tasks fails with "the task's space no longer exists". A user's values come through the user
+cache (≤ 30 s, §5.7), a group's are read fresh. The storage quota (`SCANTOR_USER_STORAGE_QUOTA_BYTES`) and the job
+concurrency of exports, bundles and script runs apply per space too, while helper slots
+(`SCANTOR_HELPER_CONCURRENCY_PER_USER`) count per acting user ([data model](data-model.md) §8).
 
 ### 6.3 User management
 
@@ -831,11 +884,11 @@ endpoint cannot set them. Only `createUser` and `updateUser` (admin) write them 
 | Operation | Implementation |
 |---|---|
 | `createUser` | normalise the email (lowercase), check length bounds, then `auth.api.createUser({ body: { email, name, password?, role, data: { canRunPrivileged, maxWorkers } } })` **without headers**. The admin plugin skips its session check only for server-side calls without headers. 409 `alreadyExists` on a duplicate email. `password` is optional in the API, but a user without one cannot sign in until an admin calls `setUserPassword`, so the UI always asks for an initial password. |
-| `updateUser` | `ctx.internalAdapter.updateUser(id, {name?, email?, role?, canRunPrivileged?, maxWorkers?})`; invalidate cache |
+| `updateUser` | `ctx.internalAdapter.updateUser(id, {name?, email?, role?, canRunPrivileged?, maxWorkers?})` (the last two are the personal space's, §6.2); invalidate cache |
 | `setUserPassword` | hash with `ctx.password.hash`; `updatePassword` or `createAccount`; revoke the user's sessions |
 | `banUser` / `unbanUser` | §5.7 |
-| `deleteUser` | immediately apply steps 1–5 of `banUser` with `banReason: "deleted"` (the user is locked out while the purge runs), then create the `userPurge` job, which finally calls `ctx.internalAdapter.deleteUser(id)` ([data model](data-model.md) §5) |
-| `getAccount` | user fields plus the credential summary (§2.3) |
+| `deleteUser` | immediately apply steps 1–6 of `banUser` with `banReason: "deleted"` (the user is locked out while the purge runs), then create the `userPurge` job (its `userId` is the acting admin, its space the purged user's personal space), which finally calls `ctx.internalAdapter.deleteUser(id)` ([data model](data-model.md) §5). The job's first step removes the user from every group (a later `addGroupMember` of that user is 409 while the job is active); every other step deletes only the **personal space** (`spaceId: userId, groupId: null`) and what derives from it, S3 objects one document at a time by their stored key. Resources the user created in group spaces stay with their groups, their `userId` still naming the deleted creator; group scans and script runs the user started keep running. A personal upload that a live scan of another space still references stays in place, in the deleted user's personal space where only admins reach it, and is never rebound to another space: the scan keeps running and retrying but cannot be restarted (404), and the upload is deleted once no live scan references it. The purge waits at step 60 (deferred, rechecked every 60 s) while a scan of another space still runs on a revision of the user's personal task. |
+| `getAccount` | user fields plus the credential summary (§2.3) and the user's live groups (`groups: [{id, name}]`, read fresh) |
 | `setAccountPassword` / `removeAccountPassword` | session only; §6.4 |
 
 ### 6.4 Credential invariant and the passkey guard
@@ -852,6 +905,49 @@ account routes enforce:
 
 The guard matches the path better-auth routes (dot segments resolved), never the raw request path, so a spelling
 such as `/api/auth/passkey/./delete-passkey` cannot skip it; `01.path` refuses such paths anyway (§5.5).
+
+### 6.5 Groups
+
+A group is an admin-managed set of users, its members, who share one group space ([data model](data-model.md) §4.22).
+Every member has the same access to the group space as a user to their personal space: read, create, change, run,
+move and delete, whoever created the resource. There are no group roles. A group is addressed by its id or by its
+`name`, an immutable slug (task-name rules, not uuid-shaped, unique). `orchestrator/server/services/groups/`
+implements the routes of tag `groups` ([api](api.md) §4):
+
+| Operation | Who | Rules |
+|---|---|---|
+| `listGroups` | everyone (MCP tool `list_groups`, level read) | users: their live groups; admins: every group, also those being deleted (`deleting: true`), optionally those with member `userId` (non-admins: only their own id, else 403 `adminRequired`); `q` is a name prefix. Items carry a member count, never member identities. |
+| `getGroup` | members and admins, anyone else 404 | members get the ids and names of the members, the space's `canRunPrivileged` and `maxWorkers`; only admins also get the members' emails and the `usage` counts, and only admins reach a group that is being deleted. Not an MCP tool. |
+| `createGroup` | admins (`x-admin-only`, no MCP tool, as for every row below) | 409 `alreadyExists` for a taken name; `canRunPrivileged` and `maxWorkers` as in §6.2; the initial members pass the checks of `addGroupMember`, and a group whose members fail the check after the insert is deleted again |
+| `updateGroup` | admins | description, `canRunPrivileged`, `maxWorkers`; never the name |
+| `addGroupMember` | admins | idempotent; 404 for an unknown user; 409 `invalidState` while the user is being deleted, when the group has `GROUP_MAX_MEMBERS` (500) members (part of the update filter) or the user is in `USER_MAX_GROUPS` (100) groups (checked before and after the write: an add that overshot, for example concurrent adds to other groups, or that raced the user's deletion, is undone and runs the membership hooks) |
+| `removeGroupMember` | admins | pulls the user, then runs the membership hooks before it answers 204; they run also when the user was no longer a member, so repeating a removal retries a failed hook |
+| `deleteGroup` | admins | counts the space's documents first: while a task or script (also one being deleted or moved out), a scan (until `deleted`), an upload or a credential remains, the answer is 409 `groupInUse` with the counts, and the group is not touched (no `deletingAt`, not even briefly). Otherwise it marks the group (`deletingAt`): from then on it is 404 for everyone except admins in `listGroups`, `getGroup` and `deleteGroup`, and nothing is created in, moved into or read through it. Then it counts again under the mark: a document that appeared meanwhile clears the mark and gives 409 `groupInUse`; otherwise 202 with a `groupDelete` job. Any failure in between clears the mark unless the job exists; a repeated request answers with the active job or resumes a mark that has none. |
+
+The `groupDelete` job (reconciler component, concurrency 1) checks once more that the space is empty, runs the
+membership hooks of every member, purges the group workspace `groups/<groupId>` with a helper, deletes the finished
+jobs and the events of the space, and finally deletes the group document; a failed job clears the mark. A create or
+a move into a group checks after its write that the group is still live (`isLiveGroup`) and rolls itself back with
+404 otherwise: the deletion marks before it counts, so either the count sees the new document or the document sees the
+mark.
+
+Membership hooks (`registerGroupMembershipHook({name, order, run(userId, groupId, change)})` in
+`server/utils/groups.ts`, `change` = `removed` or `deleted`) run when a user loses a group. Every hook runs, also after
+an earlier one failed, and a failure fails the request or the job, so repeating it retries. The editor registers the
+one hook today (order 50). What losing a group means:
+
+| Path | Effect |
+|---|---|
+| new requests (session, API key, MCP) | the group is no longer in `groupIds` (§5.5): its resources, its qualified names and `?group=` selectors are 404 from the next request on, also for resources the user created |
+| the editor | stopped by the hook before the removal answers (reason `groupsChanged`) when it mounts the group, which also deletes its `editor` key, sessions and pending one-time codes; the reaper stops an editor whose mounted groups are not all current memberships within 60 s, as a backstop ([editor](editor.md) §6.5) |
+| requests in flight | keep the memberships they started with until they end (§5.7) |
+| work the user started in the group | continues: scans, test runs, script runs, exports and jobs belong to the group space, and a group script run's token does not depend on its starter (§10.5) |
+| notifications | none for the group any more: delivery checks the recipient's access again ([security](security.md) NTF-3) |
+| the user's account | unchanged: sessions, API keys, OAuth grants, notification settings and the personal space are the user's own |
+
+Adding a member never restarts a running editor: `getEditor` reports `restartRequired`, and opening a folder of a
+group the editor does not mount yet is 409 `invalidState` with `details.restartRequired`. A deleted user leaves every
+group in the first step of the purge (§6.3) without running the hooks, because the lockout already stopped the editor.
 
 ## 7. First admin
 
@@ -1004,7 +1100,13 @@ like every API key (§5.2).
 
 ## 9. Ownership helpers
 
-`orchestrator/server/utils/authz.ts`. Route handlers never inspect `event.context.principal` directly.
+`orchestrator/server/utils/authz.ts`. Route handlers never inspect `event.context.principal` directly. "Owner" means
+the space (§1): a user accesses the spaces `spacesOf(p) = [p.user.id, ...p.groupIds]`, the personal space and the live
+groups the user is a member of in this request (§5.5); admins (effective admin power, §5.6) access every space. Every
+task, script, scan, upload and credential and every document derived from them carries `spaceId` (internal, never in
+the API: the user id of a personal space or the group id) and `groupId` (the group id, or null for a personal space);
+the helpers filter on `spaceId`. `userId` names the creator, never changes and authorizes nothing
+([data model](data-model.md) §5).
 
 | Helper | Returns / throws |
 |---|---|
@@ -1012,35 +1114,60 @@ like every API key (§5.2).
 | `requireAdmin(event)` | `UserPrincipal` with `isAdmin`, else 403 `adminRequired` |
 | `requireSession(event)` | `UserPrincipal` with `via = session`, else 403 `sessionRequired` (duplicates the central `x-session-only` check) |
 | `requireNode(event)`, `requireWorker(event, { role? })`, `requireScriptRun(event)`, `requireTools(event)`, `requireSetup(event)` | typed principal; worker routes pass `role: 'scheduler'` (403 `forbidden` for runners) and check the epoch (409 `staleEpoch`) |
-| `ownerFilter(p, requestedUserId?)` | `{}` for admins (or `{userId: requestedUserId}` when given); `{userId: p.user.id}` for users; a non-admin's foreign `requestedUserId` gives 403 `adminRequired` |
-| `callerFilter(p)` | `{userId: p.user.id}`, for admins too: the filter of the caller-only lists `listCredentials` and `listUploads` ([api](api.md) §1.3) |
-| `loadOwned(coll, id, p, opts?)` | validates `id` with `z.uuid()` (malformed gives 404), runs **one** query `{_id: id}` (admin) or `{_id: id, userId: p.user.id}` (user), applies `opts.visible(doc)` (for example tasks with `deletingAt` are invisible), else 404 `notFound` |
-| `resolveTask(p, ref)` | uuid → `loadOwned(tasks)`; slug → `{userId: p.user.id, name: ref, deletingAt: null}`. A name lookup never crosses users, even for admins (admins address other users' tasks by id). |
-| `resolveRevisionRef(p, ref)` | `<task>@<N>`, `<task>@latest`, `<task>`, or a uuid tried as a revision id (via `loadOwned(revisions)`) and then as a task id (`@latest`) ([api](api.md) §1.4) |
-| `loadOwnedScan(p, scanId)`, `loadOwnedAnalysis(p, analysisId)` | an analysis id `^(<uuid>)-(\d{1,16})$` loads the owned scan first, then `analyses.findOne({_id, scanId})` |
-| `resolveScript(p, ref)` | like `resolveTask` for `scripts`: uuid → `loadOwned` (scripts with `deletingAt` invisible); slug → `{userId: p.user.id, name: ref, deletingAt: null}`, never across users |
-| `loadOwnedScriptRun(p, scriptRunId)` | `loadOwned(scriptRuns)`; a run is owned by its script's owner |
-| `loadScansForScriptRun(script, scanIds)` | the scans of a new script run: deduplicated in request order, `{_id: {$in}, userId: script.userId, state ∉ {deleting, deleted}}`, any missing one 404. Deliberately no admin bypass: an admin starting another user's script can bind only that user's scans |
-| `loadRunScan(p, scanId)`, `loadRunAnalysis(p, analysisId)` | script runtime API: the scan must be in `p.scriptRun.scanIds` and a live scan of `p.scriptRun.userId` (else 404); an analysis id is parsed with the analysis-id regex and loaded `{_id, scanId}` after that check |
-| `ownedRef(p, coll, id)` | for references inside create bodies (revision, uploads, credential): always the **caller's** documents, even for admins acting on their own behalf; anything else gives 404 |
+| `spacesOf(p)` | `[p.user.id, ...p.groupIds]` |
+| `resolveGroup(p, ref, opts?: { includeDeleting?: boolean })` | `{group}` and group selectors: `ref` is an id or a name, validated as a uuid or a slug before any filter; a live group the caller is a member of (checked against the request's own `groupIds`, so all checks of one request agree), any live group for admins; `includeDeleting` lets admins reach a group that is being deleted (only `getGroup` and `deleteGroup` pass it). Anything else (unknown, being deleted, a group of others) is the same 404 `notFound` ("group not found"). |
+| `resolveTargetSpace(p, group)` | where a create or a move lands: `undefined` or `null` → the caller's personal space `{spaceId: p.user.id, groupId: null}`, also for admins; an id or a name → `resolveGroup` → `{spaceId: G, groupId: G, group}` |
+| `accessFilter(p, {group?, userId?, mine?})` | the space filter of every list of spaced resources; at most one selector (400 `validationFailed`). Users: `{spaceId: {$in: spacesOf(p)}}`; `userId` = their own id → their personal space `{spaceId, groupId: null}`; another id → 403 `adminRequired`; `group` → `{spaceId: G}` of a member group, else 404. Admins: `{}`, or the selected space (any user's personal space, any live group), or with `mine=true` their own spaces. A `userId` that is not a uuid is 400 before any filter. |
+| `referenceFilter(p, {group?, userId?})` | the reference lists `listCredentials` and `listUploads`: the items of **one** space, by default the caller's personal space (admins too), with `group` a member group (admins: any live group), else 404, with `userId` that user's personal space (admins: any user, so they can pick the references of another user's personal task; users: only their own id, else 403 `adminRequired`; a non-uuid is 400). Both selectors are 400 `validationFailed`. They list exactly what a create in that space may reference. Listing only: `spaceRef` and `resolveTargetSpace` are unchanged, so a create still lands only in the caller's personal space or a group. |
+| `loadOwned(coll, id, p, opts?)` | validates `id` as a uuid (malformed gives 404), runs **one** query `{_id: id}` (admin) or `{_id: id, spaceId: {$in: spacesOf(p)}}` (user), applies `opts.visible(doc)` (for example tasks with `deletingAt` are invisible), else 404 `notFound`. A document with `spaceId: null` (a system job) matches no user's spaces. |
+| `spaceRef(coll, id, targetSpaceId, what)` | a reference inside a create body: `{_id: id, spaceId: targetSpaceId}`, where `targetSpaceId` is the space of the resource being created; anything else 404. Never "anything the caller can see" and never widened by admin power. Scan start and restart (uploads), test runs (uploads) and git import and pull (`credentialForGit`) apply the same `{_id, spaceId}` filter. |
+| `resolveTask(p, ref)` | uuid → `loadOwned(tasks)`; `<group>/<name>` (split at the first `/`, both parts slugs) → the group as in `resolveGroup` (members; admins any live group), then `{spaceId: G, name, deletingAt: null}`; a bare name → `{spaceId: p.user.id, name, deletingAt: null}`, the personal space only, also for admins (they address other spaces by id or qualified name). A group the caller cannot see gives the same 404 as an unknown name. |
+| `resolveScript(p, ref)` | like `resolveTask` for `scripts` (scripts with `deletingAt` invisible) |
+| `resolveTaskRevision(task, ref)` | `{revision}` of a resolved task: a number, `latest` (highest-numbered ready revision) or a revision id of that task |
+| `resolveRevisionRef(p, ref)` | `<task>@<N>`, `<task>@latest` or `<task>` with `<task>` possibly qualified (`team-a/echo@3`, split at the last `@`), or a uuid tried as a revision id of an accessible space (`{_id, spaceId: {$in: spacesOf(p)}}`, admins any) and then as a task id (`@latest`) ([api](api.md) §1.4). Because an admin's bare revision id resolves any revision, also one of another user's personal space, a create reference never calls it directly: `services/revisions/resolve.ts` narrows it to the spaces the caller may create in (rule 5). |
+| `loadOwnedScan(p, scanId)`, `loadOwnedAnalysis(p, analysisId)` | an analysis id `^(<uuid>)-(\d{1,16})$` loads the accessible scan first, then `analyses.findOne({_id, scanId})` |
+| `loadOwnedScriptRun(p, scriptRunId)` | `loadOwned(scriptRuns)`: a run lives in its script's space, so every member of that space and admins see it, whoever started it |
+| `loadScansForScriptRun(script, scanIds)` | the scans of a new script run: deduplicated in request order, `{_id: {$in}, spaceId: script.spaceId, state ∉ {deleting, deleted}}`, any missing one 404. Deliberately no admin bypass: a run reads only scans of its script's space, whoever starts it |
+| `loadRunScan(p, scanId)`, `loadRunAnalysis(p, analysisId)` | script runtime API: the scan must be in `p.scriptRun.scanIds`, lie in the run's space `p.scriptRun.spaceId` and be live (else 404; a scan moved out of the space is 404 from then on); an analysis id is parsed with the analysis-id regex and loaded `{_id, scanId}` after that check |
 
 Rules:
 
-1. Order: authenticate (401), then visibility (404), then operation permission (403). A resource of another
-   user is **404 `notFound`**, never 403. Admin-only operations check admin power before any lookup, so a
-   non-admin gets 403 `adminRequired` for every id.
-2. `userId` of new documents comes from the principal (top-level creates) or from the parent document
-   (derived creates); request bodies never carry it ([data model](data-model.md) §1).
-3. Request objects are never placed into MongoDB filters. Ids are parsed with zod before use. The query API
-   has its own allowlist ([api](api.md) §5.2).
-4. Lists use `ownerFilter`; single resources use `loadOwned` and its variants. The only lists that filter by
-   the caller's own id instead, also for admins, are `listCredentials` and `listUploads` ([api](api.md) §1.3):
-   their items can only be referenced by their owner (`ownedRef`). They use `callerFilter`. A handler that touches an owned
-   collection without one of these helpers is a review blocker. The authorization matrix test catches the
-   effect ([security](security.md) §7). Account-level documents keyed by the user id (`editors`,
-   `notificationSettings`) are read and written only by `principal.user.id`, also for admins; their routes take no
-   id at all.
-5. Admin-only notification triggers (`nodeAvailability`) need effective admin power when they are saved and
+1. Order: authenticate (401), then visibility (404), then operation permission (403). A resource of a space the
+   caller cannot access is **404 `notFound`**, never 403, and so is a group the caller is not a member of, whether
+   it is named by `{group}`, a `group` selector or body field, or a qualified name. Admin-only operations check
+   admin power before any lookup, so a non-admin gets 403 `adminRequired` for every id.
+2. Top-level creates land in the space the request chooses (`group`, through `resolveTargetSpace`; `startScan`
+   defaults to the space of the revision's task), derived creates in their parent's space. `spaceId` and `groupId`
+   come from that space, `userId` from the principal (the acting user); documents the system derives from a parent
+   (analyses, workers, events) copy the parent's `userId`. Request bodies never carry any of them
+   ([data model](data-model.md) §1).
+3. Request objects are never placed into MongoDB filters. Ids and names are validated (uuid, slug) before use. The
+   query API has its own allowlist ([api](api.md) §5.2).
+4. Lists use `accessFilter`; single resources use `loadOwned` and its variants; the reference lists
+   `listCredentials` and `listUploads` use `referenceFilter` ([api](api.md) §1.3). `accessFilter` and
+   `referenceFilter` are asynchronous: callers always `await` them and never cast the result, because a pending
+   Promise used as a filter matches every document. A handler that touches a spaced collection without one of these
+   helpers is a review blocker. The authorization matrix test catches the effect ([security](security.md) §7).
+   Account-level documents keyed by the user id (`editors`, `notificationSettings`) are read and written only by
+   `principal.user.id`, also for admins; their routes take no id at all.
+5. References stay inside one space. A reference in a create body must lie in the target space of the new resource
+   (`spaceRef`), also for admins acting on their own behalf: a group's task never uses a member's personal
+   credential, and a scan reads only uploads of its own space. A revision referenced by a top-level create
+   (`startScan`) must belong to a task in a space the caller may create in: the personal space or a member group,
+   any live group for admins, never another user's personal space (`services/revisions/resolve.ts`). `restartScan`
+   needs the actor to access the revision's task at that moment; script runs bind only scans of their script's space
+   (`loadScansForScriptRun`); `estimateTemplate`, which creates nothing, reads uploads of every space the caller can
+   access (admins: of every space, like the `startScan` they prepare).
+6. Moves (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`, all `x-destructive`, none an MCP
+   tool): the caller must access the resource (404) and be able to create in the target (`resolveTargetSpace`;
+   `null` is always the caller's own personal space, also for admins). The update is conditional on the old
+   `spaceId`, a group target is checked again after it, `userId` never changes, and derived documents follow
+   ([security](security.md) GRP-7; procedures in [tasks](tasks.md) §13.1 and [scripts](scripts.md) §6.10).
+7. Error details never name documents of a space the caller cannot access: `taskInUse` names the blocking scan only
+   when the caller can access it, `uploadInUse`, `groupInUse` and the conflicts of moves carry counts. Nor do
+   representations: a scan's `revision.ref` names the task's group, and `getScanRevision` its group fields, only for
+   a caller who can access the task's space ([api](api.md) §4.13).
+8. Admin-only notification triggers (`nodeAvailability`) need effective admin power when they are saved and
    again when a notification is delivered ([security](security.md) NTF-3): an `editor` key cannot subscribe to
    them, and an admin who lost the role receives no more node notifications.
 
@@ -1108,12 +1235,12 @@ The credential of one script-run container ([scripts](scripts.md) §9).
 | Aspect | Rule |
 |---|---|
 | format | `ssr_<scriptRunId>.<mac>`, `^ssr_([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$` (`SCRIPT_RUN_TOKEN_PREFIX`, `SCRIPT_RUN_TOKEN_PATTERN`, `parseScriptRunToken` in `server/utils/keys.ts`; Go `keys.ScriptRunToken`, `ParseScriptRunToken`) |
-| derivation | `mac = base64url(HMAC-SHA256(key("script-run-token"), scriptRunId + "\n" + scriptId + "\n" + userId))`, minted (`mintScriptRunToken`) when the container is created |
+| derivation | `mac = base64url(HMAC-SHA256(key("script-run-token"), scriptRunId + "\n" + scriptId + "\n" + userId))`, where `userId` is the run's creator (the user who started it), minted (`mintScriptRunToken`) when the container is created |
 | storage | none; recomputed from the `scriptRuns` document on every request |
-| validation | `resolveScriptRunToken` (`server/utils/script-run-tokens.ts`): parse, `scriptRuns.findOne({_id})` (no cache), `state = running`, recompute the MAC from the document's `scriptId` and `userId`, compare with `timingSafeEqual`, the owner exists and is not banned (user cache, §5.7); else 401 `unauthorized`. Handlers that reload the run require `running` again. |
+| validation | `resolveScriptRunToken` (`server/utils/script-run-tokens.ts`): parse, `scriptRuns.findOne({_id})` (no cache), `state = running`, recompute the MAC from the document's `scriptId` and `userId`, compare with `timingSafeEqual`, and the run's space may still run code (`isScriptRunSpaceAllowed`): a personal space while its user exists and is not banned (user cache, §5.7), a group space while the group exists and is not being deleted; a run without `spaceId`, or with a `groupId` other than its `spaceId`, never. Else 401 `unauthorized`; a lookup that fails is 503 `unavailable`. A group run does not depend on its starter: it goes on when the starter is banned, deleted or removed from the group. Handlers that reload the run require `running` again. |
 | peer restriction | before the token: the socket peer must lie in a subnet of the Docker network `scantor-scripts` (inspected at boot, fail closed while unknown) and must not be a trusted proxy (§4.3), else 403 `forbidden`; in `nuxt dev` only, a single-entry `X-Forwarded-For` stands in for the missing socket peer, so the restriction is advisory in the dev stack ([scripts](scripts.md) §9.3) |
-| principal | `{kind: 'scriptRun', scriptRun: {id, userId, scriptId, scanIds, limit}}`: it acts for the run's owner on the run's scans only; every route loads scans through `loadRunScan` and analyses through `loadRunAnalysis` (§9) |
-| revocation | the run's document leaves `running` (completed, failed, cancelled); a ban rejects the token at once, before the lockout hook cancels the run. A cancel of a running run (by the user, a scan or script deletion, a lockout or a purge) only records a `cancelRequest` while the document stays `running` ([scripts](scripts.md) §6.7), so the token stays valid, on purpose, until the job has stopped the container (60 s stop grace plus the log drain): the script can still store its `.partial` outputs and its checkpoint, although every representation already reports `cancelled`. Queued and building runs have no container and no token yet; every other end revokes the token with the state change |
+| principal | `{kind: 'scriptRun', scriptRun: {id, userId, spaceId, groupId, scriptId, scanIds, limit}}`: it acts in the run's space (its script's space) on the run's scans only, while they are in that space; every route loads scans through `loadRunScan` and analyses through `loadRunAnalysis` (§9) |
+| revocation | the run's document leaves `running` (completed, failed, cancelled); for a personal run, a ban of the space's user rejects the token at once, before the lockout hook cancels the run; for a group run, the group's deletion mark does. A cancel of a running run (by the user, a scan or script deletion, a lockout or a purge) only records a `cancelRequest` while the document stays `running` ([scripts](scripts.md) §6.7), so the token stays valid, on purpose, until the job has stopped the container (60 s stop grace plus the log drain): the script can still store its `.partial` outputs and its checkpoint, although every representation already reports `cancelled`. Queued and building runs have no container and no token yet; every other end revokes the token with the state change |
 | exposure | only in the container's environment (`SCANTOR_SCRIPT_TOKEN`, internal contract); redacted as `ssr_…` in every log (MC-10) and masked out of the run's stored log; never in a representation |
 
 ## 11. Admin tools cookie and forwardAuth
@@ -1190,7 +1317,8 @@ Specified in [mcp](mcp.md) §3:
   exists and is not banned, and the client still has a consent row.
 - API keys (`default` or `editor`) are also accepted on `/mcp`.
 - Tool calls reach the REST API through single-use `sic_…` capabilities (§5.2), each bound to one operation,
-  and carry the principal's MCP level.
+  and carry the principal's MCP level. `/mcp` authenticates a `CredentialPrincipal` without memberships; the REST
+  request of every tool call reads them (§5.5), so a removal from a group applies to the next tool call.
 
 ## 14. Implementation map
 
@@ -1201,20 +1329,24 @@ Specified in [mcp](mcp.md) §3:
 | `orchestrator/server/utils/auth.ts` | better-auth instances per origin (`useAuth(origin)`, `useAuthContext()` of the data instance), plugin configurations, hooks, indexes, the boot-time links of stored OAuth clients to every origin's `/mcp` (`linkOAuthClientsToMcpResources`) |
 | `orchestrator/server/utils/auth-policy.ts` | pure policy: the HTTP allowlist (`isAuthHttpEndpoint`, `authHttpAllowlist`), rate limits, and per origin `configuredOrigins`, `dataAuthOrigin`, `trustedOrigins`, `resolvePasskeyConfig` (with `isRpIdFor`), `resolveMcpConfig`, `anyMcpOAuth`, `mcpOAuthResources`; `isAllowedMcpRedirect` |
 | `orchestrator/server/utils/tunnel.ts` | tunnel requests (§4.5): `classifyRequest`, `requestOriginOf`, `isTunnelRequest`, `originUrlOf`, `TUNNEL_REFUSED_PREFIXES`, `isTunnelRefusedPath`, `TUNNEL_WAIT_MAX_SECONDS` |
-| `orchestrator/server/utils/principal.ts` | principal types, credential parsers, effective role |
+| `orchestrator/server/utils/principal.ts` | principal types (`UserPrincipal` with `groupIds`, `CredentialPrincipal`), credential parsers, effective role |
 | `orchestrator/server/utils/operations.ts` | operation registry and matcher |
-| `orchestrator/server/utils/authz.ts` | `requireUser`, `requireAdmin`, `requireSession`, `requireNode`, `requireWorker`, `requireScriptRun`, `requireTools`, `requireSetup`, `ownerFilter`, `callerFilter`, `loadOwned`, `resolveTask`, `resolveScript`, `resolveRevisionRef`, `loadOwnedScan`, `loadOwnedAnalysis`, `loadOwnedScriptRun`, `loadScansForScriptRun`, `loadRunScan`, `loadRunAnalysis`, `ownedRef` |
+| `orchestrator/server/utils/authz.ts` | `requireUser`, `requireAdmin`, `requireSession`, `requireNode`, `requireWorker`, `requireScriptRun`, `requireTools`, `requireSetup`, `spacesOf`, `resolveGroup`, `resolveTargetSpace`, `accessFilter`, `referenceFilter`, `loadOwned`, `spaceRef`, `resolveTask`, `resolveScript`, `resolveTaskRevision`, `resolveRevisionRef`, `loadOwnedScan`, `loadOwnedAnalysis`, `loadOwnedScriptRun`, `loadScansForScriptRun`, `loadRunScan`, `loadRunAnalysis` |
+| `orchestrator/server/utils/groups.ts` | `groupIdsOf` (the memberships of a request, §5.5), `isLiveGroup`, the membership hooks (`registerGroupMembershipHook`, `runGroupMembershipHooks`) |
+| `orchestrator/server/utils/spaces.ts` | `spacePolicy`: `canRunPrivileged` and `maxWorkers` of a space (§6.2) |
+| `orchestrator/server/services/groups/` | group management (§6.5), `groupUsage`, the `groupDelete` job, purge step 5 (leave every group) |
+| `orchestrator/server/services/revisions/resolve.ts` | revision references of creates: only tasks in a space the caller may create in (§9 rule 5) |
 | `orchestrator/server/utils/user-cache.ts` | 30 s user cache with in-process invalidation |
 | `orchestrator/server/utils/users.ts` | user management wrappers, ban/unban/delete side effects, OAuth app listing and revocation |
 | `orchestrator/server/utils/setup.ts` | `ensureFirstAdmin`, setup token, `spk_` tokens, `resolvePasskeySetupUser`, `completePasskeySetupUser` |
-| `orchestrator/server/utils/node-tokens.ts`, `worker-tokens.ts`, `script-run-tokens.ts` | node token generation/validation; worker and script-run token mint/verify |
+| `orchestrator/server/utils/node-tokens.ts`, `worker-tokens.ts`, `script-run-tokens.ts` | node token generation/validation; worker and script-run token mint/verify, `isScriptRunSpaceAllowed` (§10.5) |
 | `orchestrator/server/utils/script-network.ts` | the subnets of `scantor-scripts` and the peer check of `/api/script-runtime/*` (§10.5) |
 | `orchestrator/server/utils/internal-auth.ts` | `sic_` capability mint/consume |
 | `orchestrator/server/middleware/00.request.ts` | request id, client IP header, 421 for the editor host and for a tunnel mismatch (§4.5) |
 | `orchestrator/server/utils/client-ip.ts`, `trusted-proxy.ts` | client IP from the socket peer or a trusted proxy's `X-Forwarded-For`; the trusted proxy addresses (`SCANTOR_TRUSTED_PROXIES`, `cloudflared`) and their refresh (§4.3), `isHostPeer` (§4.5) |
 | `orchestrator/server/middleware/01.path.ts`, `orchestrator/server/utils/request-path.ts` | canonical request paths (§5.5) |
 | `orchestrator/server/middleware/01.tunnel.ts` | 404 for the refused prefixes on tunnel requests (§4.5) |
-| `orchestrator/server/middleware/10.auth.ts`, `orchestrator/server/utils/credential-lookup.ts` | §5.5; session and API key lookups on the request origin's instance (`lookupSession(credential, origin)`; 401 only for a rejected credential, §5.2) |
+| `orchestrator/server/middleware/10.auth.ts`, `orchestrator/server/utils/credential-lookup.ts` | §5.5 (with the memberships of user principals); session and API key lookups on the request origin's instance (`lookupSession(credential, origin)`; 401 only for a rejected credential, §5.2) |
 | `orchestrator/server/middleware/11.passkey-guard.ts` | §6.4 |
 | `orchestrator/server/services/registry/token.ts` | registry token server |
 | `orchestrator/server/api/tools/session.get.ts`, `forward-auth.get.ts` | §11 |
@@ -1286,12 +1418,38 @@ Decisions made in this document, flagged for lead review:
     server-side `auth.api.*` calls carry no `Host`. Per-origin instances keep the issuer, audience, cookies, CSRF
     origin and passkey rpID exact; the instances share the collections, keys, secret and the in-memory rate
     limiter, and the tunnel instance, whose plugins are a superset, serves as the data instance.
+21. **Authorization by space, with memberships read on every request** (§1, §5.5, §9). Every resource lives in one
+    space and every helper filters on `spaceId ∈ spacesOf(p)`, so personal and group resources share one code path.
+    Memberships cost one indexed query per user request and are never cached, neither in the 30 s user cache nor in
+    an MCP capability, because removing a member must revoke access at the next request; a failed lookup is 503 like
+    the credential lookups, so a database election never looks like a lost membership.
+22. **Groups are admin-managed and flat** (§6.5, user decision): no group roles, so every member may also move and
+    delete the group's resources; account-level things (sessions, API keys, the editor, notification settings) stay
+    personal, and one editor per user mounts all of the user's group workspaces.
+23. **Bare names stay personal, also for admins** (§9). Group tasks and scripts are addressed as `<group>/<name>` or
+    by id, so a group never shadows a personal name and no name lookup crosses spaces implicitly; a qualified name of
+    a group the caller is not a member of is the same 404 as an unknown name.
+24. **References stay inside the target space, and admin power never widens one** (§9 rule 5). A group task cannot
+    use one member's personal git token, a scan reads only uploads of its own space, and a script run only scans of
+    its script's space, so no resource depends on documents that some of its users cannot see.
+25. **The space decides every policy** (§6.2): the privileged flag, the worker cap, the storage quota and the job
+    concurrency are the space's, never the acting user's, and a group's never depend on a member; a banned user's
+    personal space does not run privileged revisions.
+26. **Deleting a group requires an empty space; deleting a user keeps the group's data** (§6.3, §6.5). Neither
+    deletion destroys resources that other members still use: a group's resources must be moved or deleted
+    explicitly first (409 `groupInUse`), and a user's purge deletes only the personal space.
+27. **A script-run restart reuses the original's secrets only for the user who started it** ([scripts](scripts.md)
+    §5, [security](security.md) GRP-11). A restart runs the script's current folder, which every member can change, so a
+    member's secrets never reach code another member started; scan restarts reuse a scan's secrets because the
+    revision they run is immutable.
 
 ## 16. Future extensions
 
 | Extension | How the design accommodates it |
 |---|---|
-| Organisations / shared tasks | Ownership goes only through `ownerFilter`/`loadOwned`; an `ownerRef {kind, id}` and a membership check replace `userId` equality there ([data model](data-model.md) §12). |
+| Group roles (read-only members, group managers) | Access goes only through `spacesOf`, `accessFilter`, `loadOwned` and `resolveTargetSpace` (§9); a role per member on the group document and a write check next to `loadOwned` would add read-only members, and a manager role on the `groups` routes would let members manage a group without admin power. |
+| Sharing one resource with another space | References are confined to one space by `spaceRef` (§9 rule 5); an explicit share list on a document would become a second clause of `loadOwned` for reads, never a widening of references. |
+| Self-service groups and invitations | Group writes are admin-only operations in `services/groups/`; an invitation document accepted by the invitee would call the same `addGroupMember` checks (bounds, user not being deleted). |
 | SSO / OIDC sign-in, social providers | better-auth `socialProviders` or `genericOAuth`; add the related endpoints to the HTTP allowlist (§2.5). `disableSignUp` stays, so accounts must still be provisioned or auto-provisioned by an explicit hook. |
 | Email verification and password reset | Configure `emailAndPassword.sendResetPassword` / `emailVerification` with an SMTP transport and add the endpoints to the HTTP allowlist (§2.5). |
 | TOTP second factor | better-auth `twoFactor` plugin; the credential invariant (§6.4) extends to "at least one primary credential". |

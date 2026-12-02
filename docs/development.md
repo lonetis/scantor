@@ -227,13 +227,13 @@ overview is in [architecture](architecture.md) §5. The packages:
 | Directory | Contents |
 |---|---|
 | `cmd/scantor/` | `main.go` only (below) |
-| `internal/cli/` | the cobra tree, one file per command or group (`init.go`, `validate.go`, `dev.go`, `push.go`, `tasks.go`, `revisions.go`, `scans.go`, `analyses.go`, `exports.go`, `files.go`, `api_uploads.go`, `jobs.go`, `nodes.go` and `nodes_daemon.go` (`nodes daemon-config`, `nodes daemon-overrides set \| reset`), `templates.go`, `scripts.go` and `scripts_runs.go` (the `scripts` group), `bundles.go` (`revisions bundle`), `whoami.go`, `version.go`, and the hidden `task.go`, `script_build.go` (`scantor script build`), `workspace.go`, `runtime.go`, `node.go` (`scantor node`, `node healthcheck` and the hidden `node egress-apply`), `node_resolver.go` (the hidden `node resolver serve \| healthcheck \| probe`), `conformance.go`, `docs.go`); shared API-command helpers `api_common.go` (waits, retries, hints), `api_input.go` (inline/`@file`/stdin JSON), `api_download.go` (verified downloads); `config.go` (`LoadConfig` of the CLI and the task pipeline), `output.go`, `exitcode.go`, `registry.go` (registration seam), `root.go` |
-| `internal/api/` | wire types (`types_*.go`), the typed client (`client.go`, `user.go`, `user_tasks.go`, `user_scripts.go`, `user_bundles.go`, `node.go`, `runtime.go`, `sse.go`), errors and exit classes (`errors.go`), transport policy (`transport.go`), ISO-ms time and clock offset (`time.go`); `testdata/` holds the [api](api.md) examples the round-trip tests read |
+| `internal/cli/` | the cobra tree, one file per command or group (`init.go`, `validate.go`, `dev.go`, `push.go`, `tasks.go`, `revisions.go`, `scans.go`, `analyses.go`, `exports.go`, `files.go`, `api_uploads.go`, `jobs.go`, `nodes.go` and `nodes_daemon.go` (`nodes daemon-config`, `nodes daemon-overrides set \| reset`), `templates.go`, `scripts.go` and `scripts_runs.go` (the `scripts` group), `bundles.go` (`revisions bundle`), `groups.go` (the `groups` group: `list`, `get`, and for admins `create`, `update`, `delete`, `members add \| remove`; its Go identifiers start with `groups` to stay apart from the registry's `registerGroup`), `credentials.go` (`credentials list \| create \| delete \| move`), `whoami.go`, `version.go`, and the hidden `task.go`, `script_build.go` (`scantor script build`), `workspace.go`, `runtime.go`, `node.go` (`scantor node`, `node healthcheck` and the hidden `node egress-apply`), `node_resolver.go` (the hidden `node resolver serve \| healthcheck \| probe`), `conformance.go`, `docs.go`); shared API-command helpers `api_common.go` (waits, retries, hints, and the space helpers: `apiTargetFlags` for `--group`/`--personal` of creates and the `move` commands of `tasks`, `scripts`, `scans`, `uploads` and `credentials`, `apiSpaceListFlags` for the list filters `--group`/`--user`/`--mine`, `apiIsQualifiedRef` and `apiCheckGroupRef`), `api_input.go` (inline/`@file`/stdin JSON), `api_download.go` (verified downloads); `config.go` (`LoadConfig` of the CLI and the task pipeline), `output.go`, `exitcode.go`, `registry.go` (registration seam), `root.go` |
+| `internal/api/` | wire types (`types_*.go`; `types_groups.go` holds `GroupRef`, the embedded `SpaceFields` of every spaced representation, `QualifiedName`/`SplitQualifiedName`, the group types, `SpaceSelector` and `MoveTarget`), the typed client (`client.go`, `user.go`, `user_tasks.go`, `user_scripts.go`, `user_bundles.go`, `user_groups.go` (groups, moves, the user lookup and git credentials), `node.go`, `runtime.go`, `sse.go`; path segments, qualified names `<group>/<name>` included, go through `PathSegment`), errors and exit classes (`errors.go`), transport policy (`transport.go`), ISO-ms time and clock offset (`time.go`); `testdata/` holds the [api](api.md) examples the round-trip tests read |
 | `internal/node/` | the node daemon ([nodes](nodes.md)), one package: `config.go` (`LoadConfig`), `daemon.go` and `host.go` (start-up, the hello loop, Docker host facts), `session.go` (one registered instance: conflict, unauthorized mode, shutdown, the desired set, Docker events, the worker network), `loops.go` (assignments long-poll, status reports, on-demand log tails, image GC, the egress loop), `reconcile.go` (worker recognition per [security](security.md) LBL-5 and the level-triggered reconcile pass), `actor.go` (the per-worker state machine: pull, create, inject, start, limits, exits, removal), `spec.go`, `validate.go`, `dind.go` (container spec, assignment validation, DinD modes), `images.go` (pulls, image GC), `logs.go` (log tails), `netpol.go` (the egress helper and `egress-apply`), `oneshot.go` (one-shot helper containers: the egress helper and the resolver probe), `resolver.go` (the node resolver manager: desired spec, configuration check, container spec, adoption, blue/green replacement, the probe container and the worker DNS choice, [nodes](nodes.md) §6.11), `settings.go` (daemon overrides, the effective settings snapshot and the bounded daemon configuration report, [nodes](nodes.md) §6.12), `health.go` (status file, healthcheck, clock offset), `timing.go` (intervals and backoffs that tests shrink), `statfs_*.go` (free disk). Commands: `scantor node`, `node healthcheck` and the hidden `node egress-apply` in `internal/cli/node.go`, and the hidden `node resolver serve \| healthcheck \| probe` in `internal/cli/node_resolver.go` |
 | `internal/resolver/` | the node resolver process ([nodes](nodes.md) §6.11), the only package that imports zdns and `github.com/zmap/dns`: `types.go` (the configuration, stats and probe result shared with `internal/node`), `config.go` (strict parse, normalisation, server syntax), `server.go` (listeners, ACL, request checks, EDNS, truncation, drain), `handover.go` (the hand-over between two resolvers on one address: reuseport steering of a replacement and of a departing resolver, the socket tables of `/proc/net`), `listen_linux.go` and `listen_other.go` (`SO_REUSEPORT`, the receive buffer and the reuseport BPF program on Linux; stubs elsewhere), `tcp.go` (the client TCP listener: ACL at accept, connection caps, accept backoff), `router.go` (probe name, special names, local route, engine), `engine.go` (recursive, local and iterative lookups on zdns, the CNAME/DNAME chain, the per-lookup query budget, the size of zdns' cache), `dialer.go` (server guard, query budget, per-server rate limits), `capture.go` (captured messages, the recorder, the trimming of iterative replies), `cache.go` (the answer cache bounded by estimated memory), `flight.go` (flights, slots, per-client caps, deadlines), `check.go` (upstream and IPv6 checks), `hostns.go` (host nameservers), `stats.go` (counters, state file), `health.go`, `probe.go`, `logbridge.go` (logrus → `slog`); `resolvertest/` is an in-process authoritative DNS fake on real loopback sockets, used by the unit tests and the test fixtures server |
 | `internal/runtime/` | the runtime ([runtime](runtime.md) §1.3): the root package holds only shared types (`config.go` with `LoadConfig`, `errors.go` with the classified `Error`, `messages.go` with the AMQP bodies of `schemas/messages/`) and imports none of its sub-packages `bootstrap`, `amqpx`, `pool`, `runner`, `scheduler`, `worker`, `local`, `describe`, `check`, `pipeline`, `scerr`, `logtail`, `upload`, `canonical`, `dind`, `health` (heartbeat file and `runtime healthcheck`), `script` (`runtime script`, the supervisor of a script-run container, [scripts](scripts.md) §10), `bundlerun` (`runtime bundle`, bundle mode: flags, prepare, upload files, settings, the results-directory sink, console, `--describe`, the PID 1 reaper, [runtime](runtime.md) §15.7); `internal/runtime/internal/{fakeapi,fakebroker,fakeconn}` are the test fakes (orchestrator, broker, scripted connector) |
 | `internal/taskpipe/` | the task pipeline ([tasks](tasks.md) §9): pack (`pack.go`, `packdir.go`, `packread.go`, `ignore.go`), check-static (`static.go`), build, describe, check and push (`pipeline.go`, `image.go`, `trace.go`, `containerrun.go`, `describe.go`, `push.go`), events and results (`events.go` with the generic `EventOf[R]`, `result.go` with `Result`, `ScriptResult` and `BundleResult`), local mode for `dev run`/`dev debug` (`local.go`, `localevents.go`), the bundle step (`bundle.go`, and `savetar.go` with `RewriteSaveNames`, [tasks](tasks.md) §9.11); script builds reuse pack, static (`CheckScriptStatic`) and build (`BuildScript`, [scripts](scripts.md) §4); `dockerfile/` holds the Dockerfile policy (D1–D11, W1–W3) and the image-reference rules; `testdata/stubruntime/` is the stub runtime of the integration tests |
-| `internal/workspace/` | the workspace helper operations ([editor](editor.md) §9): the (kind, name) → folder mapping of task and script folders (`folder.go`), path rules and caps (`paths.go`, `limits.go`), extract of tar.gz and zip uploads (`extract.go`, `archive.go`), staging and commit (`commit.go`), git (`git.go`), list/read (`browse.go`), write/delete (`files.go`), scaffold rendering (`scaffold.go`, `script_scaffold.go`), prepare/init/purge (`volumes.go`, `owner_*.go`), the pack summary (`pack.go`), events and error codes; its own `LoadConfig` (`config.go`) |
+| `internal/workspace/` | the workspace helper operations ([editor](editor.md) §9): the (kind, name) → folder mapping of task and script folders (`folder.go`), path rules and caps (`paths.go`, `limits.go`), extract of tar.gz and zip uploads (`extract.go`, `archive.go`), staging and commit (`commit.go`), git (`git.go`), list/read (`browse.go`), write/delete (`files.go`), scaffold rendering (`scaffold.go`, `script_scaffold.go`), spaces (`space.go`: a personal workspace `<userId>`, a group workspace `groups/<groupId>`), prepare/init/purge per space (`volumes.go`, `owner_*.go`), the move of a folder between two spaces on the whole `scantor-workspaces` volume (`move.go`, with directory file descriptors and `renameat2(RENAME_NOREPLACE)` in `move_linux.go` and a stub in `move_other.go`), the pack summary (`pack.go`), events and error codes; its own `LoadConfig` (`config.go`) |
 | `internal/bundle/` | the bundle format ([tasks](tasks.md) §9.11): `Info` (the bundle info `/scantor/bundle.json`), `Parse` (schema `schemas/bundle.schema.json`, strict decode, name checks), `Marshal`, and the names `ImageName`, `RevisionRef`, `FileName`, `InfoPath`, `WorkDir` |
 | `internal/templates/` | `registry.go` (`Lookup`, `List`, and the re-exported contract), `datasources.go` (the compiled-in data-source URLs of local and bundle runs), `core/` (the interface, `Definition`, errors, line trimming), `fetch/` (the HTTP policy of [templates](templates.md) §7.2), one package per template (`single`, `list`, `range` (package `ranges`), `repeat`, `tranco`, `crux`, `cidr`), `templatestest/` (fake upstreams and the fixtures runner) |
 | `internal/conformance/` | the conformance harness (`harness.go`, `driver.go`, `exec.go`, `cases.go`, `suite.go`) and `testdata/<language>/<fixture>/` task folders ([protocol](protocol.md) §12) |
@@ -334,30 +334,39 @@ orchestrator/
 │   │                             request origin, 421 for the editor host and for tunnel host/peer mismatches),
 │   │                             01.path (400 for non-canonical paths, auth §5.5), 01.tunnel (404 for the
 │   │                             prefixes refused through the tunnel), 02.body-limit, 10.auth (prefixes,
-│   │                             principals, operation registry, scopes, bans, CSRF), 11.passkey-guard
+│   │                             principals with their group memberships read fresh, operation registry, scopes,
+│   │                             bans, CSRF), 11.passkey-guard
 │   ├── plugins/                  Nitro plugins in file-name order: 00.boot (resets the registries, registers the
 │   │                             foundation boot steps, architecture §4.1), 10.components (foundation component
 │   │                             tasks: the jobs runners, userPurge), 20–89 domain plugins that only register
 │   │                             (boot steps, component tasks, job kinds, userPurge steps, lockout hooks; never
 │   │                             I/O at load): 20.editor-listener (editor origin on container port 3001,
-│   │                             editor §8.1), 30.tasks, 40.scans, 50.results, 60.nodes (also registry and
+│   │                             editor §8.1), 25.groups (job kind groupDelete, purge step 5 that removes the
+│   │                             user from every group), 30.tasks, 40.scans, 50.results, 60.nodes (also registry and
 │   │                             runtime), 35.scripts (boot step 650 for the subnets of scantor-scripts; job kinds
 │   │                             scriptRun and scriptDelete, the scripts-gc component task, purge steps 15 and 65, the
-│   │                             lockout hook, the script-runtime-state flush), 36.bundles (job kind bundle), 70.editor (reaper, purge step, lockout hook), 80.notifications (event sink,
+│   │                             lockout hook, the script-runtime-state flush), 36.bundles (job kind bundle), 70.editor (reaper, purge step, lockout hook, the
+│   │                             group membership hook that stops an editor mounting a lost group), 80.notifications (event sink,
 │   │                             `notification` job kind, purge step); 99.start (runs the boot
 │   │                             steps in order, then starts the SCANTOR_COMPONENTS); security-headers.ts (the
 │   │                             security headers of every response in Nitro's request hook, which runs before
 │   │                             the public assets, and the per-response CSP nonce, ui §13); openapi.ts (narrows
 │   │                             /api/docs/openapi.json to the API operations, api §1.1)
 │   ├── services/<area>/          domain logic (mappers turn documents into API representations): account,
-│   │                             analyses, catalog, configs, credentials, editor, exports, files (inline byte-range
-│   │                             reads of stored files, shared by every content route), helpers, ingestor, jobs,
+│   │                             analyses, catalog, configs, credentials (moveCredential), editor, exports, files (inline byte-range
+│   │                             reads of stored files, shared by every content route), groups (admin routes,
+│   │                             membership limits, usage counts, the groupDelete job, refs.ts with
+│   │                             loadGroupRefs and spaceFieldsOf: the space fields of every representation, one
+│   │                             batched group lookup per response), helpers (space.ts: WorkspaceSpace, the only
+│   │                             mapping of a space to its workspace subpath, helper targets), ingestor, jobs,
 │   │                             mcp, metrics, nodes, notifications, pipeline, placement, query, reconciler, registry, revisions,
-│   │                             runtime, scans, scripts (store, upload, files, delete, purge, gc), script-runs (start,
+│   │                             runtime, scans (move.ts: moveScan and its cascade), scripts (store, upload, files,
+│   │                             delete, purge, gc, move), script-runs (start,
 │   │                             the scriptRun job, container spec, log writer, cleanup), script-runtime (the API of
 │   │                             script-run containers: bootstrap, stream, outputs, state), bundles (the create rules,
-│   │                             the bundle info, the bundle job, mappers), setup, tasks, test-runs,
-│   │                             tools, uploads, users; inflight.ts (the
+│   │                             the bundle info, the bundle job, mappers), setup, tasks (move.ts: moveTask and
+│   │                             the GC's recovery of interrupted moves; follow.ts: work that resolved a task just
+│   │                             before a move follows it), test-runs, tools, uploads (moveUpload), users; inflight.ts (the
 │   │                             in-memory in-flight store fed by runtime state polls)
 │   ├── types/                    documents.ts (MongoDB document types including internal fields, server-only),
 │   │                             openapi.ts (route-meta typing with the x-scantor extensions)
@@ -367,7 +376,10 @@ orchestrator/
 │                                 tunnel (classification of tunnel requests by peer and Host, the refused prefixes,
 │                                 requestOriginOf, originUrlOf), trusted-proxy, credential-lookup (session and API
 │                                 key lookups, auth §5.2), principal, operations (operation registry), authz
-│                                 (ownership helpers), request-path (canonical paths, auth §5.5), internal-auth,
+│                                 (ownership helpers per space, auth §9), groups (fresh memberships, isLiveGroup, the
+│                                 membership-hook seam registerGroupMembershipHook), spaces (spacePolicy: the
+│                                 privileged flag and worker cap of a space), request-path (canonical paths, auth
+│                                 §5.5), internal-auth,
 │                                 loopback (the MCP bridge's private listener, mcp §1), node-tokens, worker-tokens,
 │                                 script-run-tokens, script-network (the peer check of /api/script-runtime/*),
 │                                 users, user-cache, setup, keys, secrets, redact, logger, mongo, s3, amqp,
@@ -382,8 +394,11 @@ orchestrator/
 ├── shared/
 │   ├── types/<area>.ts           API representations ([api](api.md) §2), used by server, UI and tests;
 │   │                             types/augments/route-meta.d.ts types defineRouteMeta
-│   ├── schemas/<area>.ts         zod request schemas (bodies, queries, params)
+│   ├── schemas/<area>.ts         zod request schemas (bodies, queries, params); groups.ts also holds the space
+│   │                             pieces every spaced resource shares (groupRefSchema, createGroupField,
+│   │                             spaceListQueryShape with withSpaceSelector, moveBody)
 │   └── utils/                    error-codes (code → HTTP status, UI title), enums, scan-actions, slug rules
+│                                 (QUALIFIED_NAME_MAX_LENGTH, the bound of `<group>/<name>`)
 └── test/                         vitest: services/ and utils/ mirror server/ (testing §1), shared/, ui/ (pure
                                   app/utils code), helpers/ (fake collection, repository paths); setup.ts
                                   silences the loggers; *.integration.test.ts files are opt-in (testing §4.2)
@@ -417,16 +432,21 @@ import { scanIdParams } from '#shared/schemas/scans'
 
 export default defineEventHandler(async (event) => {
   const user = requireUser(event)                              // principal for scope "owner"
-  const { scanId } = await validateParams(event, scanIdParams) // 400 validationFailed
+  const { scanId } = validateParams(event, scanIdParams)       // 404 notFound for a malformed id
   const scan = await loadOwnedScan(user, scanId)               // 404 when missing or not owned
+  // a body comes after the lookup: await validateBody(event, schema) → 400 validationFailed
   return toApiScan(await scanService.pause(scan, user))        // intent only; 409 invalidState
 })
 ```
 
-- `validateBody/Query/Params(event, schema)` (`server/utils/zod.ts`, strict objects) turn failures into
-  `validationFailed` with `details.issues`; `apiError(code, message, details?)` takes the HTTP status from
+- `validateBody/Query(event, schema)` (`server/utils/zod.ts`, strict objects) turn failures into
+  `validationFailed` with `details.issues`, `validateParams` into 404 `notFound` (a malformed id names no
+  resource, API-007). A handler validates its path parameters and resolves the resource before it validates the
+  body, so a malformed, unknown or inaccessible id is 404 whatever the body carries; `apiError(code, message, details?)` takes the HTTP status from
   the shared error-code table; nothing else throws HTTP errors. Ownership helpers (`requireUser`,
-  `loadOwned`, `loadOwnedScan`, `ownerFilter`, …) are those of [auth](auth.md) §9.
+  `loadOwned`, `loadOwnedScan`, `accessFilter`, `resolveTargetSpace`, `spaceRef`, …) are those of [auth](auth.md)
+  §9; `accessFilter` and `referenceFilter` are async: always await them and never cast their result, because the
+  driver's filter types accept a forgotten promise, which matches every document.
 - Handlers record intent and create jobs; long work runs in services started by the reconciler or the jobs
   runner ([architecture](architecture.md) §4.1). Request objects never go into MongoDB filters.
 - Services take their dependencies explicitly (collections, clients, clock) so vitest can test them
@@ -459,12 +479,25 @@ and [templates](templates.md).
    that no exclusion of [mcp](mcp.md) §5 covers (no fixed tool cap, [mcp](mcp.md) §10 decision 12). Set
    `x-admin-only` iff scope is `admin`; `x-read-only` for side-effect-free POSTs.
 2. Add the representation to `shared/types/<area>.ts` and the request schema to `shared/schemas/<area>.ts`.
-3. Create `server/api/<path>.<method>.ts` with `defineRouteMeta` first, then the thin handler (§7).
+3. Create `server/api/<path>.<method>.ts` with `defineRouteMeta` first, then the thin handler (§7):
+   `validateParams`, then the lookup of the addressed resource (404), then `validateBody` (the API-007 order).
    Long-running work becomes a job; ownership through `loadOwned`; status codes per [api](api.md) §1.6.
    A route under a prefix that is refused through the tunnel (`TUNNEL_REFUSED_PREFIXES` in
    `server/utils/tunnel.ts`) answers 404 there; an absolute dashboard, REST or `/mcp` URL in a response comes from
    `originUrlOf` with the request's origin, never from `Host`; editor, S3, registry and node URLs come from their own
    variables or the node's endpoint profile ([architecture](architecture.md) §8), never from the tunnel URL.
+   A route of a resource that lives in a space ([architecture](architecture.md) §2.7: tasks, scripts, scans, uploads,
+   credentials and what derives from them) follows the space rules of [auth](auth.md) §9: a create takes the target
+   space as `createGroupField` in its body (`?group=` in the query when the body is not JSON: an archive or a
+   file), resolves it with `resolveTargetSpace`, checks references in the body with `spaceRef` against that space,
+   and re-checks `isLiveGroup` after its insert, rolling back with 404 when the group is being deleted; a list takes
+   `spaceListQueryShape` wrapped in `withSpaceSelector` (at most one of `group`, `userId`, `mine`) and filters with
+   `await accessFilter`; a `{task}` or `{script}` parameter allows `QUALIFIED_NAME_MAX_LENGTH` in both the route meta
+   and the zod schema; the representation adds the space fields with `spaceFieldsOf` and one `loadGroupRefs` per
+   response; error details carry counts, never ids of resources in spaces the caller cannot access. A move is
+   `POST …/move` with `moveBody`, scope `owner`, `x-destructive: true` and `x-mcp: false`: a conditional update on the
+   old space, a cascade of `spaceId`/`groupId` to the derived documents (repeatable, so a retried move finishes an
+   interrupted cascade) and a `<kind>.moved` event written into the new space.
 4. Update [api](api.md) (route table, representation, errors) and, when MCP-exposed, [mcp](mcp.md)
    (tool list, untrusted-data wrapping, response size).
 5. If MCP-exposed, update the expected tool set in `tests/mcp/tools.spec.ts`; check the tool description
@@ -684,7 +717,9 @@ Conventional Commits 1.0.0 with an emoji after the colon (the maintainer's globa
   layers), `bundles` (bundles across their layers: format, orchestrator, bundle step and bundle mode), `tunnel`
   (the Cloudflare Tunnel across its layers: compose service, request classification, per-origin auth, UI), `dns`
   (the node resolver across its layers: resolver process, daemon manager, worker DNS, reports, UI; daemon
-  overrides keep the scope `node`).
+  overrides keep the scope `node`), `groups` (groups and spaces across their layers: memberships, space fields and
+  access helpers, group workspaces, moves, the admin pages; a change of one resource kind inside its space keeps
+  that kind's scope).
 - Breaking changes: `!` before the colon and a `BREAKING CHANGE: <what breaks and how to migrate>` footer.
   Issue references in footers (`Fixes #123`).
 - Commits authored or co-authored by an AI agent add `Co-authored-by: <agent> <noreply@…>`.
@@ -776,6 +811,14 @@ restarting `scantor node` with the new image tag within the compatibility window
     have it. The cost is the size of the linked zdns modules in every injected runtime (§11), accepted over a
     second binary in the scantor image because the resolver, its probe and its healthcheck then share one build,
     one version and the daemon's configuration types. zdns is imported only by `internal/resolver`.
+14. **Spaces have one seam per concern** ([architecture](architecture.md) §2.7, D28): access in `server/utils/authz.ts`
+    (the only place that turns a principal into space filters), policies in `server/utils/spaces.ts`
+    (`spacePolicy`), workspace subpaths in `server/services/helpers/space.ts` (TS) and `internal/workspace/space.go`
+    (Go), and the space fields of representations in `server/services/groups/refs.ts`. Each resource area owns its
+    own move (`services/<area>/move.ts` or its service module), because what follows a move differs per kind;
+    the groups area itself (`services/groups`, registered by `25.groups.ts`) holds only membership and group
+    administration. Membership changes reach other areas through `registerGroupMembershipHook` instead of imports,
+    like the purge steps and lockout hooks. The commit scope `groups` covers the feature across layers.
 
 ## 16. Future extensions
 

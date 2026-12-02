@@ -1,7 +1,7 @@
 # REST API
 
 This document is the contract of every HTTP endpoint the orchestrator serves: the conventions shared by
-all routes (OpenAPI metadata, scopes, ownership, addressing, validation, errors, pagination, long-polling,
+all routes (OpenAPI metadata, scopes, ownership and spaces, addressing, validation, errors, pagination, long-polling,
 versioning), the representation of every resource, a complete route table grouped by tag, and full
 request/response examples for the machine APIs used by the Go node daemon (`/api/node/*`, registry token)
 and the Go runtime (`/api/runtime/*`). Persistent fields are defined in [data model](data-model.md); the
@@ -33,7 +33,7 @@ the system context is in [architecture](architecture.md).
 | `x-admin-only` | boolean | when true | `true` iff `x-scantor-scope` is `admin`; hides the tool from non-admin MCP sessions and requires OAuth scope `scantor:admin` |
 | `x-read-only` | boolean | when true | a non-GET operation without side effects (`queryAnalyses`, `aggregateAnalyses`, `estimateTemplate`, `scriptRuntimeStreamAnalyses`, `scriptRuntimeAggregate`); MCP marks it read-only and allows it with scope `scantor:read` |
 | `x-session-only` | boolean | when true | only a browser session may call the operation; API keys (both configurations) and MCP get 403 `sessionRequired`. Enforced centrally by the auth middleware's operation registry ([auth](auth.md) §5.4). Set on `setAccountPassword`, `removeAccountPassword`, `createApiKey`, `createToolsSession` |
-| `x-destructive` | boolean | when true | a non-`DELETE` operation that discards work or data or revokes access; MCP sets `destructiveHint` from it ([mcp](mcp.md) §4.2). Set on `cancelScan`, `cancelTestRun`, `cancelScriptRun`, `banUser`, `rotateNodeToken` (`revokeNodeToken` is a `DELETE` and destructive by method) |
+| `x-destructive` | boolean | when true | a non-`DELETE` operation that discards work or data or revokes access; MCP sets `destructiveHint` from it ([mcp](mcp.md) §4.2). Set on `cancelScan`, `cancelTestRun`, `cancelScriptRun`, `banUser`, `rotateNodeToken` and the five move operations (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`: they revoke the access of the old space's members, §5.4) (`revokeNodeToken` is a `DELETE` and destructive by method) |
 
 - `operationId`: camelCase, verb first (`list…`, `get…`, `create…`, `update…`, `delete…`, `start…`,
   `pause…`, …), unique across the document.
@@ -52,11 +52,11 @@ the system context is in [architecture](architecture.md).
 | Scope | Accepted principals | Notes |
 |---|---|---|
 | `public` | none needed | health, setup status, OpenAPI document |
-| `owner` | user principal: session cookie, API key (`x-api-key` or `Authorization: Bearer sk_scantor_…`), MCP internal capability | addressed resources must be owned by the caller (admins pass, §1.3); operations with `x-session-only` reject API keys and MCP with 403 `sessionRequired` |
+| `owner` | user principal: session cookie, API key (`x-api-key` or `Authorization: Bearer sk_scantor_…`), MCP internal capability | addressed resources must lie in a space of the caller: the personal space or a group the caller is a member of (admins pass, §1.3); operations with `x-session-only` reject API keys and MCP with 403 `sessionRequired` |
 | `admin` | user principal with effective admin power: `role: "admin"`, and not via an `editor` API key, and not via MCP without `scantor:admin` ([auth](auth.md) §5.6) | others get 403 `adminRequired` (also admins using their `editor` key or a non-admin MCP grant) |
 | `node` | `Authorization: Bearer snt_…`; on `/api/registry/token` Basic `node:snt_…` or the orchestrator registry credential | |
 | `worker` | `Authorization: Bearer swt_<workerId>.<mac>` of a worker in an active state ([data model](data-model.md) §6.6) | scheduler routes also require `role: scheduler` and the current epoch |
-| `scriptRun` | `Authorization: Bearer ssr_<scriptRunId>.<mac>` of a script run in state `running` whose owner is not banned, from a socket peer in the Docker network `scantor-scripts` ([scripts](scripts.md) §9) | the run's scans only (`loadRunScan`) |
+| `scriptRun` | `Authorization: Bearer ssr_<scriptRunId>.<mac>` of a script run in state `running` whose space may still run code (a personal space: its user exists and is not banned; a group space: the group exists and is not being deleted), from a socket peer in the Docker network `scantor-scripts` ([scripts](scripts.md) §9) | the run's scans while they are in the run's space (`loadRunScan`) |
 | `setup` | header `X-Scantor-Setup-Token` while no user exists | constant-time compare |
 | `tools` | cookie `scantor_tools` | forwardAuth only |
 
@@ -90,7 +90,9 @@ Further rules of the global middleware ([auth](auth.md) §5):
   accepted on `/api/*` (a Bearer value that is not `sk_scantor_…` is 401); they are verified only on `/mcp`.
 - Requests to `/api/auth/*` that carry `x-api-key` or `Authorization: Bearer sk_scantor_…` are rejected with
   401 `unauthorized` (scantor envelope), so an API key can never act as a better-auth session.
-- Banned users are rejected for every user principal (403 `banned`); the user record is cached ≤ 30 s.
+- Banned users are rejected for every user principal (403 `banned`); the user record is cached ≤ 30 s. The user's
+  group memberships (live groups only) are read fresh for every request, never from that cache or an MCP snapshot; a
+  failing lookup is 503 `unavailable`, never 401.
 - CSRF: cookie-authenticated `POST`, `PUT`, `PATCH` and `DELETE` requests must carry an `Origin` equal to a
   trusted origin, else 403 `forbidden`. Trusted origins are the origin of `SCANTOR_PUBLIC_URL` plus, when
   its host is `localhost`, the `127.0.0.1` and `[::1]` aliases with the same scheme and port; for a tunnel
@@ -99,52 +101,104 @@ Further rules of the global middleware ([auth](auth.md) §5):
 - MCP-originated calls are additionally filtered by level: `GET` and `x-read-only` operations need
   `scantor:read`, other operations `scantor:write`, `x-admin-only` operations `scantor:admin`; else 403
   `forbidden`.
-- A non-admin passing a `userId` filter other than their own on a list operation gets 403 `adminRequired`.
+- A non-admin passing a `userId` filter other than their own on a list operation gets 403 `adminRequired` (space
+  selectors, §1.3).
 
-### 1.3 Ownership
+### 1.3 Ownership and spaces
 
-- Order of checks: authenticate (401) → resource exists and is visible (404) → operation allowed (403).
-- A resource owned by another user is **404 `notFound`** for non-admins, never 403. Admin-only operations
-  are 403 `adminRequired` for non-admins.
-- Admins pass ownership checks on every addressed resource (read and write), except the editor routes,
-  which always act on the caller's own editor.
-- Resources created under an addressed parent inherit the parent's owner: revisions, test runs and files
-  of a task; restart clones and exports of a scan; runs of a script. A script run reads only scans of the
-  script's owner: an admin starting another user's script can bind only that user's scans, never their own
-  or a third user's (404).
-- Top-level creates (`createTask`, `importGitTask`, `uploadTask`, `createScript`, `uploadScript`, `startScan`,
-  `createUpload`, `createCredential`, `createApiKey`) are owned by the caller and may reference only the caller's own
-  resources (revision, uploads, credential); anything else is 404.
-- List operations return the caller's resources; admins get everything and may filter with `userId`. The
-  exceptions are `listCredentials` and `listUploads`, which return only the caller's own items, also to
-  admins: credentials and uploads are inputs that only their owner can reference (`importGitTask`,
-  `startScan`), and their representations carry no owner. Admins still reach another user's credential or
-  upload by id (`updateCredential`, `deleteCredential`, `getUpload`, `deleteUpload`). The account lists (API
-  keys, sessions, passkeys, OAuth apps) are the caller's own by definition.
+- Every task, script, scan, upload and credential lives in exactly one **space** ([data model](data-model.md) §2.1): the
+  **personal space** of one user, or the **group space** of a group (§4.23). Derived resources live in their parent's
+  space: revisions, test runs and bundles in their task's, script runs in their script's, workers and exports in
+  their scan's, jobs and events in their subject's (system jobs and node events in none). A user accesses the personal
+  space and the space of every group they are a **member** of (memberships read fresh per request, §1.2); admins access
+  every space. Account-level things stay personal: API keys, sessions, passkeys, OAuth apps, the editor and the
+  notification settings.
+- Order of checks: authenticate (401) → resource exists and lies in an accessible space (404) → operation allowed
+  (403).
+- A resource of a space the caller cannot access is **404 `notFound`** for non-admins, never 403, and so is a group
+  the caller is not a member of. Admin-only operations are 403 `adminRequired` for non-admins. Error details never
+  carry ids of resources the caller cannot access: conflicts give counts (`taskInUse`, `uploadInUse`, §5.4).
+- Members have identical access, without roles: every member reads, changes, runs, moves and deletes the resources
+  of the group, whoever created them, and loses that access with the next request after leaving the group (a wait or
+  stream already open keeps serving until it ends, §1.9). `userId` on a representation is the **creator**: the user
+  whose action created the resource (the publisher of a revision, the starter of a test run, scan or script run, the
+  requester of an export or bundle). It never changes and authorizes nothing; resources outlive their creator's
+  membership. `ownerId` names the user of a personal space (§2).
+- Admins pass access checks on every addressed resource (read and write), except the editor routes, which always act
+  on the caller's own editor and open only folders of the caller's own spaces (§4.18). Bare names resolve in the
+  caller's personal space also for admins (§1.4).
+- Top-level creates (`createTask`, `importGitTask`, `uploadTask`, `createScript`, `uploadScript`, `createUpload`,
+  `createCredential`) take the target space as `group`: a group id or name (a body field; `?group` for the streamed
+  bodies of `uploadTask`, `uploadScript` and `createUpload`); omitted or null is the caller's personal space. A group
+  must be one the caller is a member of (admins: any group), else 404 `notFound` (`group not found`); a group being
+  deleted is 404 for everyone. Nobody, admins included, creates in another user's personal space. `startScan` takes a
+  three-state `group` (§4.13); `createApiKey` is personal. A create into a group re-checks the group after its insert
+  and is removed again with 404 when the group began to be deleted meanwhile.
+- References in a create body must lie in the **target space** of the new resource, never "anything the caller can
+  see" and never by admin power: the git credential of `importGitTask` and `pullGitTask` in the task's space, the
+  uploads of `startScan` and `testTask` in the scan's or task's space, the scans of `startScriptRun` in the script's
+  space. The revision of `startScan` must belong to a task of the caller's personal space or of one of the caller's
+  groups (admins: any group, never another user's personal space). Anything else is 404.
+- Resources created under an addressed parent are in the parent's space: revisions, test runs and files of a task;
+  restart clones and exports of a scan; runs of a script. A script run reads only scans of the script's space: an
+  admin starting another user's script can bind only scans of that user's personal space, never their own or a third
+  user's (404).
+- Lists return the resources of every accessible space (admins: everything). The lists of spaced resources
+  (`listTasks`, `listScripts`, `listScans`, `listExports`, `listJobs`) narrow to one selection with at most one
+  **space selector** (two are 400 `validationFailed`, issue path `group`; `mine=false` selects nothing):
+  `group` (a group id or name; a group the caller is not a member of is 404, admins any group), `userId` (that user's
+  personal space; a value that is not a uuid is 400 `validationFailed` at `userId`, another user's id without admin
+  power 403 `adminRequired`; ids compare case-insensitively) or `mine=true` (the caller's personal space and groups,
+  for admins, who otherwise see everything).
+- `listCredentials` and `listUploads` are reference lists: they return the items of **one** space the caller may
+  create in, exactly those a resource of that space may reference: the caller's personal space by default (also for
+  admins), with `group` a group the caller is a member of (admins: any group), else 404, or with `userId` that
+  user's personal space (`referenceFilter`): admins list any user's, so they can pick the references of another
+  user's personal task; others may pass only their own id (another id is 403 `adminRequired`, a non-uuid 400
+  `validationFailed`). Both `group` and `userId` are 400 `validationFailed` ("pass at most one of group and
+  userId"). Creates are unchanged: a new credential or upload still lands only in the caller's personal space or a
+  group. Admins still reach any credential or upload by id (`updateCredential`, `deleteCredential`, `moveCredential`, `getUpload`, `deleteUpload`,
+  `moveUpload`).
+- The move operations (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`) rebind a resource to
+  another space of the caller (§5.4).
 
 ### 1.4 Addressing
 
 | Parameter | Accepted forms |
 |---|---|
-| `{task}` | task id (uuid) or task name (slug, looked up among the **caller's** tasks; admins use ids for other users' tasks). Reserved names that can never be task names: `upload`, `import-git`, `new`, `latest`. |
-| `{script}` | script id (uuid) or script name (task-name rules, looked up among the **caller's** scripts; admins use ids for other users' scripts). Tasks and scripts may share a name. |
+| `{task}` | task id (uuid; any accessible space), task name (slug, looked up in the caller's **personal** space only, admins included) or **qualified name** `<group>/<name>` (split at the first `/`; `<group>` is the group's name, never its id; a group the caller is a member of, admins: any group). A group the caller cannot see gives the same 404 as an unknown name. At most 129 characters; the `/` travels as `%2F` in one path segment (§1.5). Names are unique per space. Reserved names that can never be task names: `upload`, `import-git`, `new`, `latest`. |
+| `{script}` | the same forms: script id, script name (task-name rules; the caller's personal space only) or `<group>/<name>`, at most 129 characters. Tasks and scripts may share a name. |
+| `{group}` | group id (uuid) or group name (task-name rules, immutable); a group the caller is not a member of, an unknown group and a group being deleted are 404 (admins reach every group; `getGroup` and `deleteGroup` also a group being deleted) |
 | `{revision}` | revision number (`3`), `latest` (highest-numbered `ready` revision) or revision id (uuid) |
-| revision reference (body field `revision`, CLI, MCP) | `<task>@<N>`, `<task>@latest`, `<task>` (= `@latest`) or a revision id; a bare uuid is tried as a revision id first, then as a task id (`@latest`) |
+| revision reference (body field `revision`, CLI, MCP) | `<task>@<N>`, `<task>@latest`, `<task>` (= `@latest`) or a revision id, where `<task>` takes the name forms of `{task}` (`team-a/echo@3`; split at the last `@`); a bare uuid is tried as a revision id of an accessible space first, then as a task id (`@latest`) |
 | `{analysisId}` | `<scanId>-<seq>` |
 | other `{…Id}` | uuid; a malformed id is 404 `notFound` |
+
+A bare name always means the caller's personal space: other spaces are addressed by id or qualified name, so a
+same-named task of a group is never hit by accident. Server-computed references are qualified for group tasks and
+scripts (`Revision.ref`, `Scan.revision.ref`, `Bundle.revision.ref`, `Script.ref`, `ScriptRun.scriptRef`, §2); a
+scan's `revision.ref` and the revision of `getScanRevision` are qualified only for a caller who can access the
+task's space (§4.13).
 
 ### 1.5 Requests
 
 - Bodies are `application/json` (UTF-8) unless the route says otherwise (task and script upload `application/gzip`,
   list upload `text/plain`/`application/octet-stream`, registry token POST form).
 - Every body, query and path parameter is parsed with a strict zod schema (unknown keys rejected, ids with
-  `z.uuid()`, strings length-bounded); failures are 400 `validationFailed` with
-  `details.issues: [{path, message}]`. Request objects are never placed into MongoDB filters, except the
+  `z.uuid()`, strings length-bounded); body and query failures are 400 `validationFailed` with
+  `details.issues: [{path, message}]`, a path parameter that fails its schema is 404 `notFound` (§1.4). Request objects are never placed into MongoDB filters, except the
   query API's filter after its allowlist check (§5.2).
+- A route checks its path parameters and resolves the resource they address before it validates the body: a
+  malformed, unknown or inaccessible id (`not-a-uuid`, `../`, `{"$ne": null}`, `<uuid>-x`) is 404 `notFound` whatever
+  the body carries, also on the move, group and member routes; an invalid body is 400 `validationFailed` only for a
+  resource the caller can reach ([security](security.md) §7, API-007).
 - Request paths are canonical: a path that a URL parser would rewrite (`.` and `..` segments, also
   percent-encoded, backslashes, repeated leading slashes, characters it percent-encodes) is 400 `badRequest` on
   every route, before any other check ([auth](auth.md) §5.5), in the §1.7 envelope when the path or its rewritten
-  form is under `/api`, `/mcp` or `/.well-known`. Path parameters that contain `/` are sent as `%2F`.
+  form is under `/api`, `/mcp` or `/.well-known`. Path parameters that contain `/` (qualified names, §1.4) are sent
+  as `%2F`; a proxy in front of the orchestrator must pass `%2F` unchanged, neither decoding nor refusing it. The Go
+  CLI escapes every path segment (`url.PathEscape`) and adds that hint to a 400 or 404 that did not come from scantor
+  for a path with `%2F`.
 - Query parameters: booleans `true`/`false`, integers in decimal, lists comma-separated.
 - Body caps: `SCANTOR_MAX_REQUEST_BYTES` for every JSON body (413 `payloadTooLarge`); streaming routes have
   their own cap (task and script upload `SCANTOR_TASK_MAX_PACK_BYTES`, list upload `SCANTOR_MAX_UPLOAD_BYTES`); machine
@@ -192,26 +246,27 @@ its refused prefixes answer `notFound`.
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `validationFailed` | 400 | request body/query/params rejected by the zod schema, or a value outside a bound of the addressed resource (a file `offset` beyond its size); `details.issues` |
+| `validationFailed` | 400 | request body/query/params rejected by the zod schema, a value outside a bound of the addressed resource (a file `offset` beyond its size), more than one space selector (§1.3), or a restart of another user's script run without its secrets (§4.21); `details.issues` |
 | `badRequest` | 400 | malformed JSON or contradictory parameters |
 | `queryRejected` | 400 | forbidden operator or stage in a query, aggregation or export filter, or a sort that exceeds limits; `details.path` |
 | `passkeysDisabled` | 400 | passkey flow requested while passkeys are disabled |
 | `unauthorized` | 401 | missing or invalid credential, or a credential of the wrong kind for the prefix |
 | `setupTokenInvalid` | 401 | setup token missing or wrong |
 | `forbidden` | 403 | untrusted `Origin`, insufficient MCP level, worker role not allowed on the route, `editor` API key on `createEditorSession`, a script runtime API request from outside `scantor-scripts` |
-| `adminRequired` | 403 | admin-only operation |
+| `adminRequired` | 403 | admin-only operation, or another user's `userId` selector on a list (§1.3) |
 | `sessionRequired` | 403 | operation needs a browser session |
 | `banned` | 403 | the user is banned |
-| `privilegedNotAllowed` | 403 | privileged revision without `canRunPrivileged` |
-| `quotaExceeded` | 403 | per-user storage quota reached (files of scans and test runs, script-run outputs) |
-| `notFound` | 404 | missing, deleted or not owned; an `/api/*` path that matches no operation; a prefix refused through the tunnel ([auth](auth.md) §4.5) |
+| `privilegedNotAllowed` | 403 | privileged revision without the `canRunPrivileged` of the space (the user's for a personal space, the group's for a group space; checked for the scan's space at start, restart, resume and retry-failed), or an active privileged scan moved into a space without it (a revision build of a task whose space lacks it fails instead, [tasks](tasks.md)) |
+| `quotaExceeded` | 403 | the storage quota of the space reached (`SCANTOR_USER_STORAGE_QUOTA_BYTES` per personal or group space: files of its scans and test runs, outputs of its script runs) |
+| `notFound` | 404 | missing, deleted, or in a space the caller cannot access (also a group the caller is not a member of, or one being deleted); an `/api/*` path that matches no operation; a prefix refused through the tunnel ([auth](auth.md) §4.5) |
 | `methodNotAllowed` | 405 | the path matches an operation, the method does not |
-| `invalidState` | 409 | transition not allowed; `details: {state, allowed}` |
-| `alreadyExists` | 409 | unique name taken (also an output name of a script run) |
-| `workspaceDirty` | 409 | workspace has unpublished changes (a script folder: changes never uploaded); retry with `force=true` |
+| `invalidState` | 409 | transition not allowed; `details: {state, allowed}` (other details where a route says so, for example the move refusals of §5.4) |
+| `alreadyExists` | 409 | unique name taken (names are unique per space; also an output name of a script run), the same upload content in a move's target space, or a folder of that name in a move's target workspace |
+| `workspaceDirty` | 409 | workspace has unpublished changes (a script folder: changes never uploaded; a new task or script of a group: a folder of that name that no upload created); retry with `force=true` |
 | `gitDiverged` | 409 | local changes since the last import/pull, or remote is not a fast-forward |
-| `taskInUse` | 409 | a non-terminal scan uses the task |
-| `uploadInUse` | 409 | a scan references the upload |
+| `taskInUse` | 409 | a non-terminal scan uses the task; `details.scanId` only when the caller can access that scan |
+| `uploadInUse` | 409 | a scan references the upload (`deleteUpload`: `details: {scans, scanId?}`), or scans or unfinished test runs outside a move's target space do (`moveUpload`: `details: {scans, testRuns}`); counts, plus `scanId` only when the caller can access that scan |
+| `groupInUse` | 409 | `deleteGroup` of a group whose space still holds resources; `details: {tasks, scripts, scans, uploads, credentials}` (counts) |
 | `revisionNotReady` | 409 | revision is `queued`, `building` or `failed` |
 | `revisionUnavailable` | 409 | the scan's revision no longer exists |
 | `bundleUnsupported` | 409 | the revision cannot be bundled; `details.reason` (`privileged`) |
@@ -235,7 +290,7 @@ its refused prefixes answer `notFound`.
 | `tooManyRequests` | 429 | concurrency caps (`SCANTOR_MAX_CONCURRENT_WAITS`, `SCANTOR_USER_MAX_CONCURRENT_QUERIES`, `SCANTOR_EDITOR_MAX_RUNNING`, `SCANTOR_HELPER_CONCURRENCY_PER_USER`, 4 open reads per script run; `details.limit`) or auth rate limit |
 | `internal` | 500 | unexpected error |
 | `brokerAlarm` | 503 | RabbitMQ memory/disk alarm active; new scans refused |
-| `unavailable` | 503 | the orchestrator is still booting ([architecture](architecture.md) §4.1), a dependency (MongoDB, RabbitMQ, S3, Docker) is unreachable, or no workspace helper slot became free within 30 s |
+| `unavailable` | 503 | the orchestrator is still booting ([architecture](architecture.md) §4.1), a dependency (MongoDB, RabbitMQ, S3, Docker) is unreachable (also the per-request membership lookup, §1.2), or no workspace helper slot became free within 30 s |
 | `queryTimeout` | 504 | `SCANTOR_QUERY_MAX_TIME` exceeded |
 
 ### 1.8 Pagination
@@ -259,7 +314,9 @@ Timeout and a wait sends nothing until it ends (`getInstanceInfo.limits.waitMaxS
 their origin). The handler returns
 immediately when the resource is already settled; otherwise it holds the request until the resource
 settles or `wait` elapses, then returns the current representation with the normal status code. The
-response header `Scantor-Wait: settled|timeout` tells which. A client disconnect aborts the wait. When the
+response header `Scantor-Wait: settled|timeout` tells which. A client disconnect aborts the wait. A wait checks
+access with the memberships of its own request (§1.2), so a wait or an open `streamTestRun` that began before the
+caller left a group keeps serving that group's resource until it ends (at most `wait`, or the stream's life). When the
 orchestrator begins to stop, every wait returns the current representation at once with `timeout`, so the
 shutdown does not wait for it ([architecture](architecture.md) §4.1). Each user may hold at most
 `SCANTOR_MAX_CONCURRENT_WAITS` waits (429 `tooManyRequests`). `publishRevision`, `uploadTask`, `testTask`,
@@ -301,29 +358,44 @@ calls at 60 s. The node long-poll (`GET /api/node/assignments`) uses its own `wa
 Representations follow the documents in [data model](data-model.md) with the mapping rules of §1.6. Only
 additions and omissions are listed for brevity; the JSON examples are normative for field names.
 
+Every representation of a resource in a space (`Task`, `Revision`, `TestRun`, `Bundle`, `Scan`, `ScanSummary`,
+`Export`, `Upload`, `Credential`, `Job`, `Script`, `ScriptRun`) carries the **space fields** (`SpaceFields`, always
+present; [data model](data-model.md) §2.2): `groupId` (the group of a group space, else null), `group` (`GroupRef`
+`{id, name}` of that group, else null; names are resolved with one batched lookup per response and never change)
+and `ownerId` (the user whose personal space holds the resource, else null). Jobs without a space have all three
+null. `userId` stays and is the creator (§1.3). The internal `spaceId` and move markers never appear.
+`RevisionSummary`, `ScriptRunSummary`, `Analysis`, `TestRunAnalysis`, `Worker`, `Event` and `Condition` have no
+space fields.
+
 | Schema | Source | Differences from the document |
 |---|---|---|
-| `Task` | `tasks` | + `workspace.dirty` (= `workspace.packSha256 != latestRevision.packSha256`; true without revisions); `workspace.lastSyncSha256` exposed; − `revisionSeq`, `deletingAt`; `revisionCount` = `revisionSeq` |
-| `Revision` | `revisions` | − `snapshotKey`, `buildLogKey`, `jobId`; + `ref` (`"<taskName>@<number>"`) |
-| `RevisionSummary` | `revisions` | `{id, number, ref, state, source.kind, source.packSha256, privileged, errorsCount, createdAt, finishedAt}` |
-| `TestRun` | `testRuns` | − `secrets`, keys; + `analyses: TestRunAnalysis[]` (when requested) |
+| `Task` | `tasks` | + space fields; + `workspace.dirty` (= `workspace.packSha256 != latestRevision.packSha256`; true without revisions); `workspace.lastSyncSha256` exposed; − `revisionSeq`, `deletingAt`, `moving`; `revisionCount` = `revisionSeq`; `userId` = creator |
+| `Revision` | `revisions` | + space fields (the task's space); − `snapshotKey`, `buildLogKey`, `jobId`; + `ref` (`"<taskName>@<number>"`, qualified `"<group>/<taskName>@<number>"` for a group task; `taskName` stays bare); `userId` = publisher |
+| `RevisionSummary` | `revisions` | `{id, number, ref, state, source.kind, source.packSha256, privileged, errorsCount, createdAt, finishedAt}` (`ref` qualified like `Revision.ref`) |
+| `TestRun` | `testRuns` | + space fields (the task's space); − `secrets`, `uploadIds`, keys; + `analyses: TestRunAnalysis[]` (when requested); `userId` = starter |
 | `TestRunAnalysis` | `testRunAnalyses` | as `Analysis` without round/worker fields |
-| `Scan` | `scans` | − `secrets`; + `progress {scheduled, terminal, total, percent, etaSeconds}`, `workers {desired, active, pending, byState}` |
-| `ScanSummary` | `scans` | `{id, userId, name, task, revision {id, number, ref}, state, stateReason, settings.workers, settings.processes, progress, stats, conditionsCount, createdAt, completedAt}` (`userId` lets admin lists show the owner) |
+| `Scan` | `scans` | + space fields; − `secrets`; + `progress {scheduled, terminal, total, percent, etaSeconds}`, `workers {desired, active, pending, byState}`; `revision.ref` is qualified while the scan's task is a group task (named by the task's current group, which may differ from the scan's space), but only for a caller who can access the task's space (admins always): for anyone else it is the bare `<task>@<n>`, so a scan never names a group the caller is not a member of; `userId` = starter (of a restart clone: the restarter) |
+| `ScanSummary` | `scans` | `{id, userId, groupId, group, ownerId, name, task, revision {id, number, ref}, state, stateReason, settings.workers, settings.processes, progress, stats, conditionsCount, createdAt, completedAt}` (`userId` = creator; `ref` as in `Scan`) |
 | `Analysis` | `analyses` | `id` = `_id`; `files[].key` omitted; secrets masked |
 | `Worker` | `workers` | − `spec.specHash`; + `node {id, name}`, + `scan {id, name}` |
 | `Node` | `nodes` | − `tokenHash`, `instance.id`, `daemonOverrides`; `daemonConfig` → `NodeDaemonConfig` (only from `getNode`, the daemon overrides routes and `listNodes` with `include=daemonConfig`; absent otherwise, also from `createNode`, `updateNode`, `rotateNodeToken` and `revokeNodeToken`; null when no daemon of the current instance reported a valid one); + `activeWorkers`. `info.resolver` (the node resolver's report, [nodes](nodes.md) §6.11.5) is always included; it is absent until a daemon that runs a node resolver reported it. `maxWorkers` is the admin worker limit; `info.maxWorkers` is the daemon's value, a daemon override included |
 | `NodeDaemonConfig` | `nodes.daemonConfig` + `nodes.daemonOverrides` of the current instance | `{values, sources, warnings, overrides, overridesRev, appliedOverridesRev, pending, rejected, overriddenBy, overriddenAt, reportedAt}`: the daemon's report ([nodes](nodes.md) §6.12.1; `sources` and `rejected` mirror the structure of `values`), `overrides` = the override values (`{}` when none; `dns` nested), `overridesRev` = their `rev` (0 when none), `pending` = `appliedOverridesRev < overridesRev`, `overriddenBy`/`overriddenAt` = `updatedBy`/`updatedAt` of the overrides (null when none). Secrets are never part of it |
-| `Export` | `exports` | − `key`; + `download {url, expiresAt}` when `ready` |
-| `Bundle` | `bundles` | − `userId`, `taskId`, `taskName`, `key`, `fileName`, `jobId`, `updatedAt`; `revisionId`, `revisionNumber` → `revision {id, number, ref}`; + `download {url, expiresAt, fileName}` when `ready` (presigned anew on every representation), + `commands {load, run, describe}` |
-| `Upload`, `Credential`, `Event`, `Job`, `Condition` | same names | internal fields omitted |
+| `Export` | `exports` | + space fields (the scan's space); − `key`; + `download {url, expiresAt}` when `ready`; `userId` = requester |
+| `Bundle` | `bundles` | + space fields (the task's space); − `userId`, `taskId`, `taskName`, `key`, `fileName`, `jobId`, `updatedAt`; `revisionId`, `revisionNumber` → `revision {id, number, ref}` (`ref` qualified for a group task; `image`, `download.fileName` and `commands` never name the group); + `download {url, expiresAt, fileName}` when `ready` (presigned anew on every representation), + `commands {load, run, describe}` |
+| `Upload` | `uploads` | `{id, userId, groupId, group, ownerId, kind, name, contentType, bytes, sha256, lines, lastUsedAt, createdAt}` (`userId` = creator; − `key`) |
+| `Credential` | `credentials` | `{id, userId, groupId, group, ownerId, kind, name, host, username, last4, lastUsedAt, createdAt, updatedAt}` (`userId` = creator; the token is write-only) |
+| `Job` | `jobs` | `{id, userId, groupId, group, ownerId, kind, subject, state, progress, attempts, error, createdAt, startedAt, finishedAt}`: the subject's space (all three null for a job without a space); `userId` = the user whose action created the job (null for jobs the system creates); `params` never |
+| `Event`, `Condition` | same names | internal fields omitted (no space fields) |
 | `JobRef` | `jobs` | `{id, kind, state}` |
-| `User` | better-auth `user` | `{id, email, name, role, banned, banReason, canRunPrivileged, maxWorkers, createdAt, updatedAt, usage {activeWorkers, tasks, scans}}` |
+| `User` | better-auth `user` | `{id, email, name, role, banned, banReason, canRunPrivileged, maxWorkers, createdAt, updatedAt, usage {activeWorkers, tasks, scans}}`: `canRunPrivileged` and `maxWorkers` are the policy of the user's personal space, `usage` counts that space only (resources in groups count for their group) |
+| `GroupRef` | `groups` | `{id, name}` |
+| `GroupSummary` | `groups` | `{id, name, description, memberCount, deleting, createdAt}` (no member identities, [security](security.md) MCP-7; `deleting`: the group is being deleted, which only admins see) |
+| `Group` | `groups` | `GroupSummary` + `{members: GroupMember[], canRunPrivileged, maxWorkers, usage?}`: `GroupMember` = `{id, name, email?}` (`email` for admins only; a vanished user keeps an empty name); `canRunPrivileged` and `maxWorkers` (0 = unlimited) are the group space's policy; `usage` (`GroupUsage`, admins only) = `{tasks, scripts, scans, uploads, credentials}`, the documents of the space that block `deleteGroup` (tasks and scripts also while being deleted or moved out, scans until `deleted`); − `memberIds`, `deletingAt`, `createdBy`, `updatedAt` |
 | `ApiKey` | better-auth `apikey` | `{id, name, start, configId, enabled, createdAt, expiresAt, lastRequest}` |
 | `NotificationSettings` | `notificationSettings` | `{available, ntfy: {server, enabled, topic, tokenSet, triggers, lastDelivery}}`: `available` and `server` come from `SCANTOR_NTFY_URL` (null = off); − `tokenEnc`, + `tokenSet`; a user without a document gets the defaults (disabled, no topic, triggers `scanFinished`, `scanPaused`, `scanProblem`) |
-| `Script` | `scripts` | − `deletingAt`, `workspace.lastSyncSha256`; + `recentRuns: ScriptRunSummary[]` (≤ 10, `getScript` and `createScript` only) |
+| `Script` | `scripts` | + space fields; + `ref` (the name to address it by: `<group>/<name>` for a group script, else the name); − `deletingAt`, `moving`, `workspace.lastSyncSha256`; + `recentRuns: ScriptRunSummary[]` (≤ 10, `getScript`, `createScript` and `moveScript` only); `userId` = creator |
 | `ScriptRunSummary` | `scriptRuns` | `{id, state, createdAt, finishedAt, progress}` |
-| `ScriptRun` | `scriptRuns` | `scanIds` → `scans: [{id, name}]` (`name` null for an unnamed or deleted scan); `secrets` → the names only; − `source.key`, `image.id`, `entry`, `container`, `jobId`, `checkpoint.state`, `log.bytes`, `log.nextChunk`, `log.cursor`; `outputs` only `stored` ones as `{id, name, size, sha256, contentType, createdAt}`; + `logTail: ScriptRunLogLine[]` on single-run responses |
+| `ScriptRun` | `scriptRuns` | + space fields (the script's space); + `scriptRef` (the script's qualified name); `scanIds` → `scans: [{id, name}]` (`name` null for an unnamed or deleted scan, or one no longer in the run's space); `secrets` → the names only; − `source.key`, `image.id`, `entry`, `container`, `jobId`, `checkpoint.state`, `log.bytes`, `log.nextChunk`, `log.cursor`; `outputs` only `stored` ones as `{id, name, size, sha256, contentType, createdAt}`; + `logTail: ScriptRunLogLine[]` on single-run responses; `userId` = starter (of a restart: the restarter) |
 | `FileDownload` | – | `{url, expiresAt, name, size, sha256, contentType, inline}` |
 | `FileContent` | – | `{name, contentType, size, sha256, offset, length, encoding: "utf8"\|"base64", content, truncated, nextOffset}`: one byte range of a stored file (§4.15); `size` and `sha256` describe the whole file, `length` the bytes returned, `truncated` = `offset + length < size`, `nextOffset` = `offset + length` when truncated, else `null` |
 | `ScanSettings`, `ScantorError`, `FileRef`, `BuildError`, `Description` | [data model](data-model.md) §4 | identical |
@@ -334,6 +406,9 @@ additions and omissions are listed for brevity; the JSON examples are normative 
 {
   "id": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "name": "echo",
   "language": "python",
   "description": "Echo a greeting",
@@ -348,12 +423,19 @@ additions and omissions are listed for brevity; the JSON examples are normative 
 }
 ```
 
+The same task in the group `team-a` (addressed as `team-a/echo`; its revisions' `ref` is `team-a/echo@3`) has
+`"groupId": "2c9e…", "group": { "id": "2c9e…", "name": "team-a" }, "ownerId": null`, while `userId` still names the
+member who created it.
+
 `Revision`:
 
 ```json
 {
   "id": "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "taskId": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
   "taskName": "echo",
   "number": 3,
@@ -399,6 +481,9 @@ A failed revision has `"state": "failed"`, `"image": null` and for example
 {
   "id": "3a4b5c6d-7e8f-4a0b-9c1d-2e3f4a5b6c7d",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "taskId": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c",
   "taskName": "echo",
   "state": "completed",
@@ -423,6 +508,9 @@ A failed revision has `"state": "failed"`, `"image": null` and for example
 {
   "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "name": "tranco top 100k",
   "task": { "id": "7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c", "name": "origins" },
   "revision": { "id": "c1d2e3f4-…", "number": 3, "ref": "origins@3", "language": "typescript", "repository": "tasks/7f3b2c1a-9d4e-4f6a-8b2c-1d3e5f7a9b0c", "digest": "sha256:4e5f…", "platform": { "os": "linux", "arch": "amd64" }, "privileged": false, "schedule": { "kind": "template", "template": "tranco" } },
@@ -462,7 +550,11 @@ without `key`.
 {
   "id": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "name": "csp-report",
+  "ref": "csp-report",
   "language": "python",
   "description": "Count the sites that send a Content-Security-Policy header",
   "source": { "kind": "scaffold" },
@@ -496,7 +588,11 @@ without `key`.
   "script": {
     "id": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
     "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
     "name": "csp-report",
+    "ref": "csp-report",
     "language": "python",
     "description": "Count the sites that send a Content-Security-Policy header",
     "source": { "kind": "upload" },
@@ -525,8 +621,12 @@ without `key`.
 {
   "id": "4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "scriptId": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
   "scriptName": "csp-report",
+  "scriptRef": "csp-report",
   "scans": [{ "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f", "name": "tranco top 1M" }],
   "state": "completed",
   "input": {
@@ -566,8 +666,12 @@ A failed sample run (`settings.limit` 100) whose script raised; the output open 
 {
   "id": "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "scriptId": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
   "scriptName": "csp-report",
+  "scriptRef": "csp-report",
   "scans": [{ "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f", "name": "tranco top 1M" }],
   "state": "failed",
   "input": {
@@ -611,8 +715,12 @@ A queued run: `settings` still hold only the explicit request (null = not given)
 {
   "id": "7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
   "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "scriptId": "9c4d2e1f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
   "scriptName": "csp-report",
+  "scriptRef": "csp-report",
   "scans": [{ "id": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f", "name": "tranco top 1M" }],
   "state": "queued",
   "input": {
@@ -709,6 +817,9 @@ shared TS type and Go `api.Bundle`):
 ```json
 {
   "id": "5d0c7a4e-2b1f-4c3d-9e8a-7f6b5c4d3e2f",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
   "revision": {
     "id": "c2a9e4b1-7d3f-4e5a-9b8c-1d2e3f4a5b6c",
     "number": 3,
@@ -812,7 +923,7 @@ Columns: **Scope** per §1.2; **MCP** = `x-mcp`; request fields marked `?` are o
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `GET /api/account` | `getAccount` | owner | no | – | `{id, email, name, role, canRunPrivileged, maxWorkers, credentials: {hasPassword, passkeyCount}, createdAt}` |
+| `GET /api/account` | `getAccount` | owner | no | – | `{id, email, name, role, canRunPrivileged, maxWorkers, credentials: {hasPassword, passkeyCount}, groups: GroupRef[], createdAt}`: `canRunPrivileged` and `maxWorkers` are the personal space's policy; `groups` = the live groups the caller is a member of, sorted by name (read fresh) |
 | `PATCH /api/account` | `updateAccount` | owner | no | `{name}` | account |
 | `POST /api/account/password` | `setAccountPassword` | owner (`x-session-only`) | no | `{newPassword}` — only when no password exists (otherwise use `/api/auth/change-password`) | 204; 409 `alreadyExists` |
 | `DELETE /api/account/password` | `removeAccountPassword` | owner (`x-session-only`) | no | – | 204; 409 `lastCredential` |
@@ -831,19 +942,27 @@ Triggers name event families of [data model](data-model.md) §4.11:
 
 | Trigger | Events | Recipients |
 |---|---|---|
-| `scanFinished` | `scan.stateChanged` to `completed`, `failed` or `cancelled` (not a cancel with reason `user`) | the scan's owner |
-| `scanPaused` | `scan.stateChanged` to `paused` with a reason other than `user` | the scan's owner |
-| `scanProblem` | `scan.conditionRaised` with level `error`, except `schedulingFailed` and `breakerTripped`, which `scanFinished` and `scanPaused` report | the scan's owner |
-| `revisionBuilt` | `revision.ready`, `revision.failed` | the task's owner |
-| `scriptRunCompleted` | `scriptRun.completed` | the script's owner |
-| `scriptRunFailed` | `scriptRun.failed` (build, script, timeout, crash or platform failure; never a cancel) | the script's owner |
-| `nodeAvailability` | `node.offline`, `node.online` (no owner) | subscribed admins only |
+| `scanFinished` | `scan.stateChanged` to `completed`, `failed` or `cancelled` (not a cancel with reason `user`) | the users of the scan's space |
+| `scanPaused` | `scan.stateChanged` to `paused` with a reason other than `user` | the users of the scan's space |
+| `scanProblem` | `scan.conditionRaised` with level `error`, except `schedulingFailed` and `breakerTripped`, which `scanFinished` and `scanPaused` report | the users of the scan's space |
+| `revisionBuilt` | `revision.ready`, `revision.failed` | the users of the task's space |
+| `scriptRunCompleted` | `scriptRun.completed` | the users of the script's space |
+| `scriptRunFailed` | `scriptRun.failed` (build, script, timeout, crash or platform failure; never a cancel) | the users of the script's space |
+| `nodeAvailability` | `node.offline`, `node.online` (no space) | subscribed admins only |
+
+The users of a space are the user of a personal space, or every current member of a group space (read fresh; a
+group being deleted notifies nobody), each filtered by their own subscriptions; admins get group events only as
+members. The space is the subject's current one (a scan, revision or script run that moved after the event notifies
+its new space). Each delivery checks again that the recipient can still access the subject (admin power does not
+count), so a member removed meanwhile gets nothing. The move events (`*.moved`, §5.4) belong to no trigger.
 
 A message is one ntfy JSON publish to `<SCANTOR_NTFY_URL>/` with `{topic, title, message, priority, tags, click}`:
-the title names the subject (`Scan "<name>" completed`, `Revision ready`, `Script run of "<name>" failed`, `Node offline`), the message is the
-event's message (a completed scan: `<n> succeeded, <n> failed.`), the priority follows the level (info 3, warning
-4, error 5), the tags carry an emoji and `scantor`, and `click` opens the scan, revision, script run or node page
-under `SCANTOR_PUBLIC_URL`. The script-run triggers are not among the defaults of a user without saved settings. A stored access token is sent as `Authorization: Bearer`.
+the title names the subject (`Scan "<name>" completed`, `Revision ready`, `Script run of "<name>" failed`,
+`Node offline`; prefixed with `<group>: ` for a subject of a group space), the message is the event's message (a
+completed scan: `<n> succeeded, <n> failed.`), the priority follows the level (info 3, warning 4, error 5), the
+tags carry an emoji and `scantor`, and `click` opens the scan, revision, script run or node page under
+`SCANTOR_PUBLIC_URL`. The script-run triggers are not among the defaults of a user without saved settings. A stored
+access token is sent as `Authorization: Bearer`.
 
 ### 4.4 `users` (admin)
 
@@ -856,33 +975,44 @@ All operations: scope admin, `x-admin-only: true`, MCP no.
 | `GET /api/users/{userId}` | `getUser` | – | `User` |
 | `PATCH /api/users/{userId}` | `updateUser` | `{name?, email?, role?, canRunPrivileged?, maxWorkers?}` | `User`; 400 `badRequest` when demoting yourself; 409 `invalidState` while the user is being deleted |
 | `PUT /api/users/{userId}/password` | `setUserPassword` | `{password}` | 204; 400 for yourself; 409 `invalidState` while the user is being deleted |
-| `POST /api/users/{userId}/ban` | `banUser` (`x-destructive`) | `{reason?, cancelScans? (false)}` | `User` (sessions revoked, API keys and OAuth tokens/consents deleted, editor stopped; every user-bound principal of the user is rejected from then on, but worker tokens of the user's running scans stay valid unless `cancelScans` cancels those scans); 400 for yourself; 409 `invalidState` while the user is being deleted |
+| `POST /api/users/{userId}/ban` | `banUser` (`x-destructive`) | `{reason?, cancelScans? (false)}` | `User` (sessions revoked, API keys and OAuth tokens/consents deleted, editor stopped; every user-bound principal of the user is rejected from then on, but worker tokens of the user's running scans stay valid unless `cancelScans` cancels those scans; the active script runs of the personal space are cancelled always. Both act on the user's personal space only: group scans and runs the user started continue); 400 for yourself; 409 `invalidState` while the user is being deleted |
 | `POST /api/users/{userId}/unban` | `unbanUser` | – | `User`; 409 `invalidState` while the user is being deleted |
-| `DELETE /api/users/{userId}` | `deleteUser` | – | 202 `{job: JobRef}` (`userPurge`); 400 for yourself |
+| `DELETE /api/users/{userId}` | `deleteUser` | – | 202 `{job: JobRef}` (`userPurge`, created by the acting admin in the purged user's personal space, so `listJobs?userId=<user>` finds it): removes the user from every group, then purges the personal space; resources the user created in groups stay with their groups. The job waits (deferred, rechecked every 60 s) while a scan of another space that is not finished still runs on a revision of the user's personal task, until a member or an admin cancels it or it finishes; personal uploads that a live scan of another space references are kept in the deleted user's personal space, visible to admins only, until no live scan references them ([data model](data-model.md) §5); 400 for yourself |
 
 "Being deleted" means a `userPurge` job for the user is active: the account is locked out and is neither
-changed nor unbanned until the job has removed it.
+changed nor unbanned, nor added to a group (§4.23), until the job has removed it. The `canRunPrivileged` and
+`maxWorkers` of `createUser` and `updateUser` are the policy of the user's personal space; a group space has its own
+(§4.23).
 
 ### 4.5 `credentials`
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `GET /api/credentials` | `listCredentials` | owner | no | – | `{items: Credential[]}` (`{id, kind, name, host, username, last4, lastUsedAt, createdAt, updatedAt}`) |
-| `POST /api/credentials` | `createCredential` | owner | no | `{kind: "gitToken", name, host, username? ("x-access-token"), token}` | 201 `Credential`; 409 `alreadyExists` |
-| `PATCH /api/credentials/{credentialId}` | `updateCredential` | owner | no | `{name?, host?, username?, token?}`; an omitted `token` keeps the stored one, but a new `host` requires `token` (a token is bound to its host) | `Credential`; 400 `validationFailed` (issue path `token`) for a new host without a token |
-| `DELETE /api/credentials/{credentialId}` | `deleteCredential` | owner | no | – | 204 |
+| `GET /api/credentials` | `listCredentials` | owner | no | `?group, userId` (at most one) | `{items: Credential[]}` sorted by name: the credentials of **one** space (§1.3), the caller's personal space by default (admins too), a group of the caller (admins: any group), or with `userId` that user's personal space (admins; others only their own id, else 403 `adminRequired`); 404 for another group; 400 `validationFailed` for both selectors |
+| `POST /api/credentials` | `createCredential` | owner | no | `{kind: "gitToken", name, host, username? ("x-access-token"), token, group?}` (`group`: the target space, §1.3) | 201 `Credential`; 409 `alreadyExists` (names are unique per space); 404 `group not found` |
+| `PATCH /api/credentials/{credentialId}` | `updateCredential` | owner | no | `{name?, host?, username?, token?}`; an omitted `token` keeps the stored one, but a new `host` requires `token` (a token is bound to its host) | `Credential`; 400 `validationFailed` (issue path `token`) for a new host without a token; 404 when it moved meanwhile (the write is conditional on its space) |
+| `DELETE /api/credentials/{credentialId}` | `deleteCredential` | owner | no | – | 204; 404 when it moved meanwhile |
+| `POST /api/credentials/{credentialId}/move` | `moveCredential` (`x-destructive`) | owner | no | `{group: string \| null}` | 200 `Credential` in its new space (§5.4); 404 `group not found`; 409 `alreadyExists` (name taken in the target space); 409 `invalidState` while tasks outside the target space pull with it (`details.tasks`: a count) |
+
+Any member uses, changes, moves and deletes the credentials of a group. A task uses only credentials of its own
+space, at import and at pull (§4.8); the token is never re-encrypted by a move.
 
 ### 4.6 `tasks`
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `GET /api/tasks` | `listTasks` | owner | **yes** | `?q, language, cursor, limit, userId` | `Page<Task>` |
-| `POST /api/tasks` | `createTask` | owner | **yes** | `{name, language, template? ("single"; a template name or "custom"), description?}` — scaffolds the workspace | 201 `Task`; 409 `alreadyExists`; 400 `validationFailed` (unknown language/template, reserved name) |
+| `GET /api/tasks` | `listTasks` | owner | **yes** | `?q, language, cursor, limit, group, userId, mine` (space selectors, §1.3) | `Page<Task>` of every accessible space (tasks being deleted hidden) |
+| `POST /api/tasks` | `createTask` | owner | **yes** | `{name, language, template? ("single"; a template name or "custom"), description?, group?}` — scaffolds the workspace of the target space (§1.3) | 201 `Task`; 409 `alreadyExists` (the name is taken in that space); 404 `group not found`; 400 `validationFailed` (unknown language/template, reserved name) |
 | `GET /api/tasks/{task}` | `getTask` | owner | **yes** | – | `Task` (cached workspace status) |
-| `DELETE /api/tasks/{task}` | `deleteTask` | owner | no | – | 202 `{job: JobRef}` (`taskDelete`: workspace folder, revisions, snapshots, task images, test runs); 409 `taskInUse`. From the 202 on, no revision of the task resolves (also by id), so no scan can start on it |
-| `POST /api/tasks/upload` | `uploadTask` | owner | no | body `application/gzip` (tar.gz of a task folder); `?publish (true), force (false), message?, wait?` | 201 `{task: Task, revision: Revision\|null, created: boolean}`; 409 `workspaceDirty` (§5.3); 409 `alreadyExists` while the caller's task of that name is being deleted (retry when the deletion finished); 413 `payloadTooLarge`; 422 `manifestInvalid`, `invalidPath` |
+| `DELETE /api/tasks/{task}` | `deleteTask` | owner | no | – | 202 `{job: JobRef}` (`taskDelete`: workspace folder, revisions, snapshots, task images, test runs); 409 `taskInUse` (`details.scanId` only when the caller can access the scan, which may lie in another space); 409 `invalidState` while the task is being moved. From the 202 on, no revision of the task resolves (also by id), so no scan can start on it |
+| `POST /api/tasks/upload` | `uploadTask` | owner | no | body `application/gzip` (tar.gz of a task folder); `?publish (true), force (false), message?, wait?, group?` (the target space, resolved before the body is read) | 201 `{task: Task, revision: Revision\|null, created: boolean}`: the manifest name selects or creates the task in the target space; 404 `group not found`; 409 `workspaceDirty` (§5.3); 409 `alreadyExists` while a task of that name in the target space is being deleted (retry when the deletion finished); 409 `invalidState` while it is being moved, and for a new task while a task of that name is being moved out of the target space and its folder is still there, also with `force=true` ("a task named <n> is being moved out of this space; retry when the move finished"); 413 `payloadTooLarge`; 422 `manifestInvalid`, `invalidPath` |
+| `POST /api/tasks/{task}/move` | `moveTask` (`x-destructive`) | owner | no | `{group: string \| null}` | 200 `Task` in its new space with its folder, revisions, test runs and bundles (§5.4); 404 `group not found`, or for a task being deleted; 409 `alreadyExists` (name taken in the target space, or a folder of that name in its workspace); 409 `invalidState` while the task is being moved (also for a target equal to its current space); 413 `payloadTooLarge` (the folder does not fit the target workspace); 422 `invalidPath` (a symlink or non-directory); 429 (helper slots); each of these leaves the task where it was. A 5xx (a helper timeout, lost helper output) leaves the move in progress: the task answers 409 `invalidState` until the server finishes it or rolls it back (§5.4) |
 | `GET /api/tasks/{task}/workspace` | `getTaskWorkspace` | owner | no | – | `{packSha256, fileCount, bytes, dirty, latestRevisionPackSha256, lastSyncSha256, checkedAt}` (computed fresh by helper `snapshot --hash-only`; also refreshes `tasks.workspace`) |
 | `GET /api/tasks/{task}/workspace/archive` | `downloadTaskWorkspace` | owner | no | – | `application/gzip` (deterministic pack of the workspace) |
+
+`{task}` takes the forms of §1.4 (`team-a%2Fecho` for a group task). Every member of a group creates, edits, tests,
+publishes, bundles, pulls, moves and deletes the group's tasks; the workspace routes act on the workspace of the
+task's space (a group's is shared by its members).
 
 ### 4.7 `task-files`
 
@@ -893,8 +1023,8 @@ not empty (422 `invalidPath`, also for a `writeTaskFiles` key); only `listTaskFi
 |---|---|---|---|---|---|
 | `GET /api/tasks/{task}/files` | `listTaskFiles` | owner | **yes** | `?path ("" = root), recursive (true), revision?` (read a revision snapshot instead of the workspace) | `{entries: [{path, type: "file"\|"dir"\|"symlink", size, mode}], truncated}` (≤ 5000 entries) |
 | `GET /api/tasks/{task}/files/content` | `readTaskFile` | owner | **yes** | `?path, revision?` | `{path, size, sha256, encoding: "utf8"\|"base64", content, truncated}` (content ≤ 1 MiB) |
-| `PUT /api/tasks/{task}/files` | `writeTaskFiles` | owner | **yes** | `{files: {"<path>": "<utf-8 text>" \| {"base64": "<data>"}}}` (≤ 200 files) | `{written: string[], workspace: {packSha256, dirty}}` |
-| `DELETE /api/tasks/{task}/files` | `deleteTaskFile` | owner | **yes** | `?path, recursive (false)` | `{deleted: string[], workspace: {packSha256, dirty}}` |
+| `PUT /api/tasks/{task}/files` | `writeTaskFiles` | owner | **yes** | `{files: {"<path>": "<utf-8 text>" \| {"base64": "<data>"}}}` (≤ 200 files) | `{written: string[], workspace: {packSha256, dirty}}`; 409 `invalidState` while the task is being moved |
+| `DELETE /api/tasks/{task}/files` | `deleteTaskFile` | owner | **yes** | `?path, recursive (false)` | `{deleted: string[], workspace: {packSha256, dirty}}`; 409 `invalidState` while the task is being moved |
 
 With `revision`, the S3 snapshot is streamed into a `list --archive` / `read --archive` workspace helper
 (no volume mounted); it is never parsed in the orchestrator process ([editor](editor.md) §9.9).
@@ -903,29 +1033,37 @@ With `revision`, the S3 snapshot is streamed into a `list --archive` / `read --a
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `POST /api/tasks/import-git` | `importGitTask` | owner | no | `{url (https), ref? ("HEAD"), path? ("."), credentialId?, select?: string[]}` | 201 `{imported: Task[], candidates: [{path, name, language, exists}]}` when something was imported; 200 with `imported: []` when several manifests exist and `select` is missing; 400 `badRequest` when `select` names a path without a candidate or two selected folders share a task name; 409 `alreadyExists`; 413 `payloadTooLarge` (a folder over the task caps); 422 `gitFailed`, `invalidPath` (a symlink, special file or path-rule violation in the folder; `details.path`), `manifestInvalid` |
-| `POST /api/tasks/{task}/git/pull` | `pullGitTask` | owner | no | `{force? (false)}` | `{task: Task, previousCommit, commit, changed}` (sets `source.git.{commit, packSha256, pulledAt}` and `workspace.lastSyncSha256`; never publishes); 409 `gitDiverged`; 409 `invalidState` (task not from git); 413 `payloadTooLarge`; 422 `gitFailed`, `invalidPath`, `manifestInvalid` |
+| `POST /api/tasks/import-git` | `importGitTask` | owner | no | `{url (https), ref? ("HEAD"), path? ("."), credentialId?, select?: string[], group?}` (`group`: the target space, §1.3; `credentialId`: a credential of the target space, else 404) | 201 `{imported: Task[], candidates: [{path, name, language, exists}]}` (`exists`: in the target space) when something was imported; 200 with `imported: []` when several manifests exist and `select` is missing; 400 `badRequest` when `select` names a path without a candidate or two selected folders share a task name; 409 `alreadyExists`; 413 `payloadTooLarge` (a folder over the task caps); 422 `gitFailed`, `invalidPath` (a symlink, special file or path-rule violation in the folder; `details.path`), `manifestInvalid` |
+| `POST /api/tasks/{task}/git/pull` | `pullGitTask` | owner | no | `{force? (false), credentialId?: uuid \| null}`: `credentialId` replaces the stored `source.git.credentialId` (a credential of the task's space, else 404; null pulls without one) and is stored once the pull succeeded | `{task: Task, previousCommit, commit, changed}` (sets `source.git.{commit, packSha256, pulledAt}` and `workspace.lastSyncSha256`; never publishes); 409 `gitDiverged`; 409 `invalidState` (task not from git; or, before git runs, `details.reason: "credentialNotInSpace"` when the stored credential exists in another space, after a move of the task or the credential: pass `credentialId`; a stored credential that no longer exists is skipped); 413 `payloadTooLarge`; 422 `gitFailed`, `invalidPath`, `manifestInvalid` |
 
 ### 4.9 `uploads`
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `POST /api/uploads` | `createUpload` | owner | no | raw body (`text/plain` or `application/octet-stream`); `?name, kind ("list")` | 201 `Upload` (200 with the existing upload when the content hash already exists) |
-| `GET /api/uploads` | `listUploads` | owner | no | `?cursor, limit` | `Page<Upload>` (`{id, kind, name, contentType, bytes, sha256, lines, lastUsedAt, createdAt}`) |
+| `POST /api/uploads` | `createUpload` | owner | no | raw body (`text/plain` or `application/octet-stream`); `?name, kind ("list"), group` (the target space, §1.3, resolved before the body is read) | 201 `Upload` (200 with the existing upload when the same content already exists in the target space; the same content in another space is a separate upload); 404 `group not found` |
+| `GET /api/uploads` | `listUploads` | owner | no | `?cursor, limit, group, userId` (at most one of `group` and `userId`) | `Page<Upload>` of **one** space (§1.3): the caller's personal space by default (admins too), a group of the caller (admins: any group), or with `userId` that user's personal space (admins; others only their own id, else 403 `adminRequired`); 404 for another group; 400 `validationFailed` for both selectors |
 | `GET /api/uploads/{uploadId}` | `getUpload` | owner | no | – | `Upload` |
-| `DELETE /api/uploads/{uploadId}` | `deleteUpload` | owner | no | – | 204; 409 `uploadInUse` |
+| `DELETE /api/uploads/{uploadId}` | `deleteUpload` | owner | no | – | 204 (any member deletes a group's upload); 409 `uploadInUse` while a scan in any state but `deleted` references it (`details: {scans, scanId?}`: the count, and one scan id only when the caller can access it); 404 when it moved meanwhile |
+| `POST /api/uploads/{uploadId}/move` | `moveUpload` (`x-destructive`) | owner | no | `{group: string \| null}` | 200 `Upload` in its new space (§5.4); 404 `group not found`; 409 `alreadyExists` when the target space holds an upload with the same content (`details.uploadId`); 409 `uploadInUse` while scans (any state but `deleted`) or unfinished test runs outside the target space reference it (`details: {scans, testRuns}`, counts) |
+
+Scans and test runs reference only uploads of their own space (§1.3). The workers of a scan load its uploads by id
+(§8.1), so moving the scan does not cut them off; `restartScan` needs them in the scan's space again.
 
 ### 4.10 `revisions`
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
 | `GET /api/tasks/{task}/revisions` | `listRevisions` | owner | no | `?state, cursor, limit` (sorted by number desc) | `Page<RevisionSummary>` |
-| `POST /api/tasks/{task}/revisions` | `publishRevision` | owner | **yes** | `{message?}`; `?wait` | 201 `Revision`. The request snapshots the workspace synchronously into S3 and only then inserts the revision `queued` with its pack hash; the `revisionBuild` job builds that stored snapshot, never the live workspace ([architecture](architecture.md) §11.1 step 6). A `queued`/`building`/`ready` revision with the same pack hash is returned instead of building again |
+| `POST /api/tasks/{task}/revisions` | `publishRevision` | owner | **yes** | `{message?}`; `?wait` | 201 `Revision`. The request snapshots the workspace synchronously into S3 and only then inserts the revision `queued` with its pack hash; the `revisionBuild` job builds that stored snapshot, never the live workspace ([architecture](architecture.md) §11.1 step 6). A `queued`/`building`/`ready` revision with the same pack hash is returned instead of building again. A task that moved into another space while it was snapshotted is snapshotted once more from its new space; 409 `invalidState` while the task is being moved ([tasks](tasks.md) §10) |
 | `GET /api/tasks/{task}/revisions/{revision}` | `getRevision` | owner | **yes** | `?wait` | `Revision` |
 | `GET /api/tasks/{task}/revisions/{revision}/logs` | `getRevisionBuildLog` | owner | no | `?afterLine (0), limit (1000, max 5000)` | `{lines: [{line, at, phase, type: "log"\|"error"\|"result", stream?, level?, text?, error?, result?}], nextLine, complete}`: one entry per task-pipeline event ([tasks](tasks.md) §9.8), `line` = event `seq` + 1; `stream` (`pipeline`\|`build`\|`stdout`\|`stderr`\|`check`), `level` (`info`\|`warning`, default `info`) and `text` only for `log`; `error` (BuildError) only for `error`; `result` (BuildResult) only for `result`, always the last line |
 | `GET /api/tasks/{task}/revisions/{revision}/source` | `downloadRevisionSource` | owner | no | `?redirect (true)` | 302 to a presigned GET of the snapshot, or `{url, expiresAt}` |
-| `POST /api/tasks/{task}/revisions/{revision}/bundle` | `createRevisionBundle` | owner | no | `?wait (0–120), rebuild (false)` | 201 a new `Bundle` (`queued`), or 200 the existing one: a `queued` or `running` bundle, and a `ready`, unexpired one built with this orchestrator's `scantorVersion` unless `rebuild=true`; a failed, expired or outdated bundle is replaced ([data model](data-model.md) §4.21). 409 `revisionNotReady` (`details {state, allowed}`), 409 `bundleUnsupported` (`details.reason: "privileged"`); 404 for a task being deleted or another user's revision |
+| `POST /api/tasks/{task}/revisions/{revision}/bundle` | `createRevisionBundle` | owner | no | `?wait (0–120), rebuild (false)` | 201 a new `Bundle` (`queued`), or 200 the existing one: a `queued` or `running` bundle, and a `ready`, unexpired one built with this orchestrator's `scantorVersion` unless `rebuild=true`; a failed, expired or outdated bundle is replaced ([data model](data-model.md) §4.21). 409 `revisionNotReady` (`details {state, allowed}`), 409 `bundleUnsupported` (`details.reason: "privileged"`); 404 for a task being deleted or a revision of a space the caller cannot access |
 | `GET /api/tasks/{task}/revisions/{revision}/bundle` | `getRevisionBundle` | owner | no | `?wait (0–120)` | `Bundle`; 404 `notFound` when the revision has no bundle or its `expiresAt` passed |
+
+Revisions and bundles live in the task's space and follow it when it moves; `userId` records the publisher or the
+requester. A revision build may run privileged code only while the task's space may (`canRunPrivileged` of the user
+or the group, never the publisher's own flag); a build whose space no longer exists fails ([tasks](tasks.md)).
 
 ### 4.11 `test-runs`
 
@@ -939,6 +1077,11 @@ With `revision`, the S3 snapshot is streamed into a `list --archive` / `read --a
 | `GET /api/test-runs/{testRunId}/files/{fileId}` | `getTestRunFileDownload` | owner | no | `?redirect (false)` | `FileDownload` or 302 |
 | `GET /api/test-runs/{testRunId}/files/{fileId}/content` | `readTestRunFile` | owner | **yes** | `?offset (0), length (98304, max 98304)` | `FileContent` (§4.15); 400 `validationFailed` (offset beyond the size); 404 (unknown, expired or incompletely stored file) |
 
+A test run lives in its task's space: every member of that space reads, streams and cancels it, whoever started it
+(`userId`). Uploads referenced by its configs must be uploads of the task's space (otherwise the run fails with the
+config error `upload <id> not found`), its stored files count against that space's storage quota, and its container
+is never privileged.
+
 ### 4.12 `catalog` (languages, templates, scaffolds, guides)
 
 | Operation | operationId | Scope | MCP | Request | Response |
@@ -946,7 +1089,7 @@ With `revision`, the S3 snapshot is streamed into a `list --archive` / `read --a
 | `GET /api/languages` | `listLanguages` | owner | no | – | `{items: [{language, title, base, baseImage, entry, extensions}]}` (from `schemas/languages.json`; the `script` object of a row is not listed) |
 | `GET /api/templates` | `listTemplates` | owner | **yes** | – | `{items: [{name, title, description, scanConfigSchema, analysisConfigSchema, example: {scanConfig, analysisConfig}, resolves: boolean}]}` (from `schemas/templates/*.json`) |
 | `GET /api/templates/{template}` | `getTemplate` | owner | no | – | one template |
-| `POST /api/templates/{template}/estimate` | `estimateTemplate` | owner | no (`x-read-only`) | `{scanConfig}` | `{expectedTotal: int\|null, exact: boolean, confirmationRequired: boolean, tooLarge: boolean}`; 422 `configInvalid` with `details.issues` when the template schema or its semantic validation rejects the scan config (§5.1 step 9) |
+| `POST /api/templates/{template}/estimate` | `estimateTemplate` | owner | no (`x-read-only`) | `{scanConfig}` | `{expectedTotal: int\|null, exact: boolean, confirmationRequired: boolean, tooLarge: boolean}`; 422 `configInvalid` with `details.issues` when the template schema or its semantic validation rejects the scan config (§5.1 step 10); uploads the scan config references must lie in one of the caller's spaces (404; admins: any space, as for `startScan`) |
 | `GET /api/scaffolds` | `listScaffolds` | owner | no | – | `{items: [{language, templates: string[]}]}` (`templates` includes `"custom"`) |
 | `GET /api/guides/authoring/{language}` | `getAuthoringGuide` | owner | **yes** | `?kind=task\|script` (default `task`) | `text/markdown`: `task` the embedded `docs/guide/authoring-<language>.md`; `script` the scripts guide of a language with script support (`script.guide` of its row in `schemas/languages.json`: `docs/guide/scripts.md` for Python), else 404 `notFound` |
 | `GET /api/guides/{guide}` | `getGuide` | owner | no | – | `text/markdown` (`templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`) |
@@ -957,29 +1100,38 @@ With `revision`, the S3 snapshot is streamed into a `list --archive` / `read --a
 
 | Field | Type | Meaning |
 |---|---|---|
-| `revision` | revision reference | required (§1.4) |
+| `revision` | revision reference | required (§1.4; `team-a/echo@3` for a group task); a revision of a task in the caller's personal space or in one of the caller's groups (admins: any group, never another user's personal space) |
+| `group` | string \| null, three-state | the scan's space: omitted = the space of the revision's task (a group task gives a group scan, a personal task a scan in the caller's personal space), `null` = the caller's personal space, a group id or name = that group (one of the caller's; admins: any group); 404 `group not found` otherwise |
 | `name` | string ≤ 100 | optional label |
-| `taskConfig`, `scanConfig` | object | validated with defaults against the revision schemas (422 `configInvalid`) |
+| `taskConfig`, `scanConfig` | object | validated with defaults against the revision schemas (422 `configInvalid`); referenced uploads must lie in the scan's space (404) |
 | `settings` | partial `ScanSettings` without `privileged` | merged over the revision's `settingsDefaults` |
 | `confirm` | boolean | required `true` when the estimate exceeds `SCANTOR_SCAN_CONFIRM_THRESHOLD` |
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `GET /api/scans` | `listScans` | owner | **yes** | `?state (list), task, q (case-insensitive substring of the scan name, regex-escaped, ≤ 64), cursor, limit, userId` (excludes `deleting`/`deleted` unless `state` names them) | `Page<ScanSummary>` |
-| `POST /api/scans` | `startScan` | owner | **yes** | `StartScan` | 201 `Scan` (`creating`); 404 revision; 409 `revisionNotReady`; 403 `privilegedNotAllowed`; 422 `configInvalid`, `confirmationRequired`, `scanTooLarge`; 503 `brokerAlarm` |
+| `GET /api/scans` | `listScans` | owner | **yes** | `?state (list), task, q (case-insensitive substring of the scan name, regex-escaped, ≤ 64), cursor, limit, group, userId, mine` (space selectors, §1.3; excludes `deleting`/`deleted` unless `state` names them). `task` (≤ 129): a task id, `<group>/<name>` (resolved to that task's id; 404 `task not found` for an unknown task or a group the caller cannot see) or a bare name (every task of that name in the listed spaces, deleted tasks included) | `Page<ScanSummary>` |
+| `POST /api/scans` | `startScan` | owner | **yes** | `StartScan` | 201 `Scan` (`creating`; `userId` = the caller); 404 revision, group or upload; 409 `revisionNotReady`; 403 `privilegedNotAllowed` (the scan space's flag); 422 `configInvalid`, `confirmationRequired`, `scanTooLarge`; 503 `brokerAlarm` (order in §5.1) |
 | `GET /api/scans/{scanId}` | `getScan` | owner | **yes** | `?wait` | `Scan` (tombstones are returned with `state: "deleted"` until purged) |
 | `POST /api/scans/{scanId}/pause` | `pauseScan` | owner | **yes** | – | `Scan`; 409 `invalidState` |
 | `POST /api/scans/{scanId}/resume` | `resumeScan` | owner | **yes** | – | `Scan`; 403 `privilegedNotAllowed`; 409 `invalidState`, `revisionUnavailable` |
 | `POST /api/scans/{scanId}/scale` | `scaleScan` | owner | **yes** | `{workers?, processes?}` (at least one) | `Scan`; 409 `invalidState` (allowed in `creating`, `running`, `paused`) |
 | `POST /api/scans/{scanId}/cancel` | `cancelScan` (`x-destructive`) | owner | **yes** | – | `Scan` (`cancelled`); 409 `invalidState` |
 | `POST /api/scans/{scanId}/retry-failed` | `retryFailedAnalyses` | owner | **yes** | – | 202 `{scan: Scan, job: JobRef}`: re-runs every `failed` or `lost` analysis that has a stored config in round R+1 (never `cancelled` ones; allowed in `running`, `completed`, `failed`, `cancelled` once `scheduling.state` is `done` or `failed` and no retry job is active, [architecture](architecture.md) §11.3); 403 `privilegedNotAllowed`; 409 `invalidState`, `nothingToRetry`, `revisionUnavailable` |
-| `POST /api/scans/{scanId}/restart` | `restartScan` | owner | **yes** | `{name?, settings?: {workers?, processes?}}` | 201 `Scan` (the new clone); 403 `privilegedNotAllowed`; 409 `revisionUnavailable`, `invalidState` (`deleting`/`deleted`) |
+| `POST /api/scans/{scanId}/restart` | `restartScan` | owner | **yes** | `{name?, settings?: {workers?, processes?}}` | 201 `Scan` (the new clone, in the original's space; `userId` = the restarter; the original's `scan.restarted` event records `data.by`); 404 `revision not found` when the restarter can no longer access the revision's task (its current space; admins pass) or it is gone, 404 for an upload no longer in the scan's space; 403 `privilegedNotAllowed`; 409 `revisionUnavailable`, `invalidState` (`deleting`/`deleted`) |
+| `POST /api/scans/{scanId}/move` | `moveScan` (`x-destructive`) | owner | no | `{group: string \| null}` | 200 `Scan` in its new space (§5.4; allowed in every state but `deleting` and `deleted`); 404 `group not found`; 403 `privilegedNotAllowed` when an active (`creating`, `running`, `paused`) privileged scan moves into a space without `canRunPrivileged`; 409 `invalidState` for `deleting`/`deleted` (`details {state, allowed}`), while a script run that is not finished reads the scan (`details {state, scriptRuns}`, a count; counted before the scan's space changes and again after it, so a run inserted meanwhile rolls the move back), or on a concurrent change |
+| `GET /api/scans/{scanId}/revision` | `getScanRevision` | owner | no | – | `Revision` the scan runs (pinned at start), read through the scan: everyone who can see the scan reads it, also when the task lives in another space or moved. For a revision outside the caller's spaces (admins: never) `groupId`, `group` and `ownerId` are null and `ref` is not qualified, so the response names no group or personal space the caller cannot access; 404 for an unknown scan or a deleted revision |
 | `DELETE /api/scans/{scanId}` | `deleteScan` | owner | **yes** | – | 202 `{scan: Scan, job: JobRef}` (the job first cancels the active script runs that read the scan); 409 `invalidState` (not terminal) |
 | `GET /api/scans/{scanId}/inflight` | `listInflightAnalyses` | owner | no | – | `{items: [{analysisId, seq, round, attempt, startedAt, workerId, nodeId, progress}], updatedAt}` (in-memory from state polls) |
 | `GET /api/scans/{scanId}/conditions` | `listScanConditions` | owner | no | – | `{items: Condition[]}` |
 | `GET /api/scans/{scanId}/events` | `listScanEvents` | owner | no | `?type, cursor, limit` | `Page<Event>` |
 | `GET /api/scans/{scanId}/workers` | `listScanWorkers` | owner | no | `?state (list), cursor, limit` | `Page<Worker>` |
 | `GET /api/scans/{scanId}/workers/{workerId}/logs` | `getWorkerLogs` | owner | no | `?wait (≤ 30), tailBytes (65536, max 262144)` — requests a fresh tail from the node | `{text, collectedAt, requestedAt, pending, truncated}` |
+
+A scan's space decides its policy: `canRunPrivileged` for start, restart, resume and retry-failed, the worker cap
+(`maxWorkers` of the user or the group; workers over it stay `pending` with reason `userMaxWorkers` or
+`groupMaxWorkers`, [data model](data-model.md) §4.5.4; the workers of a space that no longer exists stay pending
+too) and the storage quota of its files. The jobs of `retryFailedAnalyses`, `deleteScan` and `exportScan` are the
+requester's and live in the scan's space, so every member follows the returned `JobRef`.
 
 ### 4.14 `analyses`
 
@@ -998,7 +1150,7 @@ Query rules are in §5.2.
 |---|---|---|---|---|---|
 | `GET /api/scans/{scanId}/export` | `exportScanInline` | owner | no | `?format (jsonl\|csv), status, filter (URL-encoded JSON), fields, afterSeq` | streamed `application/x-ndjson` or `text/csv` sorted by seq; 409 `exportTooLarge` |
 | `POST /api/scans/{scanId}/exports` | `exportScan` | owner | **yes** | `{format: "jsonl"\|"csv", filter?, fields?, afterSeq?}`; `?wait` | 201 `Export` (`download` set when `ready`) |
-| `GET /api/exports` | `listExports` | owner | no | `?scanId, cursor, limit` | `Page<Export>` |
+| `GET /api/exports` | `listExports` | owner | no | `?scanId, cursor, limit, group, userId, mine` (space selectors, §1.3) | `Page<Export>` of every accessible space |
 | `GET /api/exports/{exportId}` | `getExport` | owner | **yes** | `?wait` | `Export` |
 | `DELETE /api/exports/{exportId}` | `deleteExport` | owner | no | – | 204 |
 | `GET /api/analyses/{analysisId}/files/{fileId}` | `getFileDownload` | owner | no | `?redirect (false)` | `FileDownload` or 302 |
@@ -1017,7 +1169,7 @@ Inline file reads (`readAnalysisFile`, `readTestRunFile`, one shared service
 `server/services/files/content.ts`) return one byte range of a stored file as `FileContent` JSON, for clients
 that cannot fetch a presigned URL (MCP agents, [mcp](mcp.md) §4.4):
 
-- The file is looked up by `fileId` in the owned analysis's or test run's `files[]`; the S3 key always comes from
+- The file is looked up by `fileId` in the accessible analysis's or test run's `files[]`; the S3 key always comes from
   that stored FileRef. A FileRef without a stored object is 404, and so is an object that no longer exists or
   is shorter than the FileRef's `size` (a range read that returns fewer bytes than requested).
 - `offset` (default 0, at most `size`) and `length` (1–98304, default 98304) select the range, read with an S3
@@ -1037,8 +1189,14 @@ that cannot fetch a presigned URL (MCP agents, [mcp](mcp.md) §4.4):
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `GET /api/jobs` | `listJobs` | owner | no | `?kind, state, cursor, limit, userId` | `Page<Job>` (`{id, kind, subject, state, progress, attempts, error, createdAt, startedAt, finishedAt}`) |
+| `GET /api/jobs` | `listJobs` | owner | no | `?kind, state, cursor, limit, group, userId, mine` (space selectors, §1.3) | `Page<Job>` (§2) of every accessible space |
 | `GET /api/jobs/{jobId}` | `getJob` | owner | no | `?wait` | `Job` |
+
+A job lives in its subject's space and is visible to every user of that space, whoever created it (`userId`); a
+creator who left the group loses access. Jobs without a space (system jobs without a user's subject) are visible to
+admins only; a job the system creates for a subject (a `scanDelete` the reconciler re-creates) has no `userId` but
+lives in the subject's space. A notification job lives in its recipient's personal space, the `userPurge` job in the
+purged user's.
 
 ### 4.17 `nodes` (admin)
 
@@ -1100,8 +1258,8 @@ no daemon configuration. A daemon restart (a hello with a new instance) clears t
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
 | `GET /api/metrics` | `getMetrics` | admin | no | – | `text/plain; version=0.0.4` (Prometheus) |
-| `POST /api/editor/session` | `createEditorSession` | owner (session or `default` API key) | no | `{open?: string, openScript?: string}`: a task name or a script name (validated slugs, looked up by name among the caller's own tasks or scripts only, never across users) that selects the folder to open (`<task>` or `.scripts/<script>`); both together is 400; absent = the workspace root | 201 `{url: "<SCANTOR_EDITOR_URL>/_auth?code=sec_…", expiresAt (60 s), editor: {state: "starting"\|"running", startedAt, lastActivityAt}}`; starts the editor in the background if needed (the response does not wait for readiness); 403 `forbidden` for the `editor` API key; 404 unknown task or script; 409 `invalidState` when the editor is still `stopping` after the request waited up to 15 s; 429 `tooManyRequests` (`details.limit`) when `SCANTOR_EDITOR_MAX_RUNNING` editors are starting or running |
-| `GET /api/editor` | `getEditor` | owner | no | – | `{state, startedAt, lastActivityAt, idleTimeoutMs, error: string \| null}`; `error` is `editors.error`, the message of the last failed start (cleared when a new start begins, [data model](data-model.md) §4.15) |
+| `POST /api/editor/session` | `createEditorSession` | owner (session or `default` API key) | no | `{open?: string, openScript?: string, group?: string}`: a task or a script that selects the folder to open, by name: a bare name (≤ 64) in the caller's personal space, or `<group>/<name>` (≤ 129; the group's name) or a bare name plus `group` (a group id or name) in a group the caller is a member of. Lookups go by membership only, never by id and never with admin power. `open` with `openScript`, `group` without either, and `group` with a qualified name are 400; absent = the workspace root | 201 `{url: "<SCANTOR_EDITOR_URL>/_auth?code=sec_…", expiresAt (60 s), editor: {state: "starting"\|"running", startedAt, lastActivityAt}}`; starts the editor in the background if needed (the response does not wait for readiness); the folder opens at `/home/coder/workspace/<task>` or `…/.scripts/<script>`, for a group at `/home/coder/groups/<group>/<task>` (§9); 403 `forbidden` for the `editor` API key; 404 unknown task, script or group (also a group the caller, even an admin, is not a member of, or one being deleted); 409 `invalidState` when the editor is still `stopping` after the request waited up to 15 s, or when the starting or running editor does not mount the group because the caller joined it after the start (`details: {state, restartRequired: true, group: {id, name}}`: restart the editor); 429 `tooManyRequests` (`details.limit`) when `SCANTOR_EDITOR_MAX_RUNNING` editors are starting or running |
+| `GET /api/editor` | `getEditor` | owner | no | – | `{state, startedAt, lastActivityAt, idleTimeoutMs, error: string \| null, groups: GroupRef[], restartRequired: boolean}`; `error` is `editors.error`, the message of the last failed start (cleared when a new start begins, [data model](data-model.md) §4.15); `groups` = the groups whose workspaces the starting or running editor mounts at `/home/coder/groups/<name>` (read at its start; empty while stopped or before the start recorded them); `restartRequired` = that set differs from the caller's current memberships (a group was added; leaving a group or its deletion stops the editor instead) |
 | `DELETE /api/editor` | `stopEditor` | owner | no | – | 204 (container removed, editor API key deleted) |
 | `GET /api/tools/session` | `createToolsSession` | admin (`x-session-only`) | no | `?target=rabbitmq\|mongo-express\|rustfs\|traefik` | 302 to the tool URL with `Set-Cookie: scantor_tools=…; Domain=<SCANTOR_DOMAIN>; Path=/; Secure; HttpOnly; SameSite=Lax` (8 h); 404 `notFound` when `SCANTOR_DOMAIN` is empty (no Traefik) |
 | `GET /api/tools/forward-auth` | `toolsForwardAuth` | tools | no | Traefik forwardAuth headers (`X-Forwarded-Host`, `X-Forwarded-Uri`, `X-Forwarded-Method`) and the client's `Accept` | 200 with `X-Scantor-User: <userId>`. When `X-Forwarded-Host` is not one of the tool hosts `traefik.`, `rabbitmq.`, `mongo-express.`, `rustfs.<SCANTOR_DOMAIN>`: always 401 with a short `text/plain` body. When the cookie is missing, invalid, expired or not an admin's: a browser request (`Accept` contains `text/html`) gets 302 to `<SCANTOR_PUBLIC_URL>/api/tools/session?target=<target of X-Forwarded-Host>`, which mints a fresh cookie for admins; any other request gets 401 with a short `text/plain` body ([auth](auth.md) §11); this route never uses the §1.7 envelope |
@@ -1111,22 +1269,28 @@ editor origin and the admin tools are served only beside the public URL. `getMet
 
 ### 4.19 `scripts`
 
-`{script}` is a script id (uuid) or a script name, looked up among the **caller's** scripts (admins use ids for
-other users' scripts); a script being deleted is 404. Script names follow the task-name rules, including the
-reserved names. Scripts are described in [scripts](scripts.md).
+`{script}` takes the forms of §1.4: a script id (any accessible space), a script name of the caller's **personal**
+space (admins too) or `<group>/<name>` for a script of one of the caller's groups (`team-a%2Fcsp-report`); a script
+being deleted is 404. Script names follow the task-name rules, including the reserved names, and are unique per
+space. Every member of a group edits, runs, moves and deletes the group's scripts. While a script is being moved,
+`uploadScript` (for that script), `writeScriptFiles`, `deleteScriptFile`, `deleteScript`, `moveScript`,
+`startScriptRun` and `restartScriptRun` answer 409 `invalidState`; reads keep working. Scripts are described in
+[scripts](scripts.md).
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `GET /api/scripts` | `listScripts` | owner | **yes** | `?q (substring of name or description, ≤ 64), cursor, limit, userId` | `Page<Script>` without `recentRuns` |
-| `POST /api/scripts` | `createScript` | owner | **yes** | `{name, description? (≤ 1024)}` — scaffolds `.scripts/<name>/` from the language's script scaffold (the first `languages.json` row with a `script` object); the document is removed again when the helper fails | 201 `Script`; 409 `alreadyExists`; 400 `validationFailed` (reserved name) |
-| `POST /api/scripts/upload` | `uploadScript` | owner | no | body `application/gzip` (tar.gz of a script folder, streamed, cap `SCANTOR_TASK_MAX_PACK_BYTES`); `?force (false)` | 201 `UploadScriptResult` `{script, created}`: helper `extract --kind script` validates `scantor-script.yaml`, the manifest name finds or creates the script (`source.kind: upload`), the manifest sets `language` and `description`; 409 `workspaceDirty` (§5.3); 409 `alreadyExists` while the caller's script of that name is being deleted; 413; 415 for another content type; 422 `manifestInvalid`, `invalidPath` |
+| `GET /api/scripts` | `listScripts` | owner | **yes** | `?q (substring of name or description, ≤ 64), cursor, limit, group, userId, mine` (space selectors, §1.3) | `Page<Script>` of every accessible space, without `recentRuns` (scripts being deleted hidden, scripts being moved listed) |
+| `POST /api/scripts` | `createScript` | owner | **yes** | `{name, description? (≤ 1024), group?}` — scaffolds `.scripts/<name>/` in the workspace of the target space (§1.3) from the language's script scaffold (the first `languages.json` row with a `script` object); the document is removed again when the helper fails | 201 `Script`; 409 `alreadyExists` (the name is taken in that space, or a folder `.scripts/<name>` exists there); 404 `group not found`; 400 `validationFailed` (reserved name) |
+| `POST /api/scripts/upload` | `uploadScript` | owner | no | body `application/gzip` (tar.gz of a script folder, streamed, cap `SCANTOR_TASK_MAX_PACK_BYTES`); `?force (false), group?` (the target space, resolved before the body is read) | 201 `UploadScriptResult` `{script, created}`: helper `extract --kind script` validates `scantor-script.yaml`, the manifest name finds or creates the script in the target space (`source.kind: upload`), the manifest sets `language` and `description`; 404 `group not found`; 409 `workspaceDirty` (§5.3); 409 `alreadyExists` while a script of that name in the target space is being deleted; 409 `invalidState` while it is being moved, and for a new script while a script of that name is being moved out of the target space and its folder is still there, also with `force=true`; 413; 415 for another content type; 422 `manifestInvalid`, `invalidPath` |
 | `GET /api/scripts/{script}` | `getScript` | owner | **yes** | – | `Script` with `recentRuns` |
-| `DELETE /api/scripts/{script}` | `deleteScript` | owner | no | – | 202 `{job: JobRef}` (`scriptDelete`: cancels the active runs, then deletes the runs' data, the script's images, the folder and the document, [scripts](scripts.md) §6.9). From the 202 on, the script is invisible (lookups, starts, restarts, the editor) |
+| `DELETE /api/scripts/{script}` | `deleteScript` | owner | no | – | 202 `{job: JobRef}` (`scriptDelete`: cancels the active runs, then deletes the runs' data, the script's images, the folder and the document, [scripts](scripts.md) §6.9). From the 202 on, the script is invisible (lookups, starts, restarts, the editor); the job is the requester's, in the script's space; 409 `invalidState` while the script is being moved |
+| `POST /api/scripts/{script}/move` | `moveScript` (`x-destructive`) | owner | no | `{group: string \| null}` | 200 `Script` in its new space, with `recentRuns` (§5.4; its folder and all its runs follow); 404 `group not found`; 409 `alreadyExists` (a script or a folder `.scripts/<name>` of that name in the target space); 409 `invalidState` while a run of the script is active or still has an active job (`details.activeRuns`), or while the script is being moved (`details {state: "moving", allowed: ["idle"]}`); 413 `payloadTooLarge` (the target workspace is full); 422 `invalidPath`; 429 `tooManyRequests` (helper slots); each of these leaves the script where it was. A 5xx leaves the move in progress: the script answers 409 `invalidState` until the server finishes it or rolls it back (§5.4) |
 | `GET /api/scripts/{script}/workspace/archive` | `downloadScriptWorkspace` | owner | no | – | `application/gzip` (deterministic pack of the folder) |
 
 ### 4.20 `script-files`
 
-Paths follow the rules of §4.7, relative to the script folder.
+Paths follow the rules of §4.7, relative to the script folder in the workspace of the script's space; writes and
+deletes answer 409 `invalidState` while the script is being moved.
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
@@ -1137,17 +1301,19 @@ Paths follow the rules of §4.7, relative to the script folder.
 
 ### 4.21 `script-runs`
 
-Script runs belong to the script's owner (§1.3). The start checks are in [scripts](scripts.md) §5; the
-`ScriptRun` representation is in §2. Single-run responses carry `logTail` (the last ≤ 50 lines and ≤ 16 KiB);
-list items do not.
+Script runs live in the script's space (§1.3) and follow it when it moves: every member of that space reads, cancels
+and restarts them, whoever started them (`userId`). A run binds only live scans of the script's space, which any
+member may have created, never scans of another space (no admin bypass). The start checks are in
+[scripts](scripts.md) §5; the `ScriptRun` representation is in §2. Single-run responses carry `logTail` (the last
+≤ 50 lines and ≤ 16 KiB); list items do not.
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `POST /api/scripts/{script}/runs` | `startScriptRun` | owner | **yes** | `StartScriptRun` (§2): `{scans: uuid[1..20], config? ({}), secrets?: {NAME: value} (≤ 32, names `^[A-Z][A-Z0-9_]{0,63}$`, values ≤ 8 KiB), settings?: {timeoutMs? (≥ 1000), resources?: {cpus?, memoryMiB? (≥ 256)}, limit? (≥ 1)}, confirm?}`; `?wait` | 201 `ScriptRun` (`queued`); 400 `validationFailed` (body, or settings above `SCANTOR_SCRIPT_RUN_TIMEOUT`, `SCANTOR_SCRIPT_RUN_MAX_CPUS`, `SCANTOR_SCRIPT_RUN_MAX_MEMORY`); 404 (script, or a scan that is not a live scan of the script's owner); 413 `payloadTooLarge` (config above `SCANTOR_MAX_SCAN_CONFIG_BYTES`); 422 `configInvalid` (against `describe.configSchema` when it matches the snapshot), `confirmationRequired` (MCP without `settings.limit` and `confirm`); 429 (waits) |
+| `POST /api/scripts/{script}/runs` | `startScriptRun` | owner | **yes** | `StartScriptRun` (§2): `{scans: uuid[1..20], config? ({}), secrets?: {NAME: value} (≤ 32, names `^[A-Z][A-Z0-9_]{0,63}$`, values ≤ 8 KiB), settings?: {timeoutMs? (≥ 1000), resources?: {cpus?, memoryMiB? (≥ 256)}, limit? (≥ 1)}, confirm?}`; `?wait` | 201 `ScriptRun` (`queued`); 400 `validationFailed` (body, or settings above `SCANTOR_SCRIPT_RUN_TIMEOUT`, `SCANTOR_SCRIPT_RUN_MAX_CPUS`, `SCANTOR_SCRIPT_RUN_MAX_MEMORY`); 404 (script, or a scan that is not a live scan of the script's space; also when a scan left the script's space or began to be deleted while the run was created, which cancels the new run: `a scan of the run was moved or deleted`); 409 `invalidState` while the script is being moved (a move that begins while the run is created cancels the new run: `the script was moved`); 413 `payloadTooLarge` (config above `SCANTOR_MAX_SCAN_CONFIG_BYTES`); 422 `configInvalid` (against `describe.configSchema` when it matches the snapshot), `confirmationRequired` (MCP without `settings.limit` and `confirm`); 429 (waits) |
 | `GET /api/scripts/{script}/runs` | `listScriptRuns` | owner | no | `?cursor, limit` | `Page<ScriptRun>` newest first, without `logTail` |
 | `GET /api/script-runs/{scriptRunId}` | `getScriptRun` | owner | **yes** | `?wait` | `ScriptRun` |
 | `POST /api/script-runs/{scriptRunId}/cancel` | `cancelScriptRun` (`x-destructive`) | owner | **yes** | – | `ScriptRun` (`cancelled`; a cancelled run is returned unchanged); 409 `invalidState` for `completed` or `failed`. The run's job stops the container (`docker stop -t 60`) and removes it; stored outputs stay. A running run is reported `cancelled` at once while its container still stops (the script stores open outputs as `.partial` and its checkpoint), and `exitCode` follows once it stopped; `getScriptRun?wait` settles then ([scripts](scripts.md) §6.7) |
-| `POST /api/script-runs/{scriptRunId}/restart` | `restartScriptRun` | owner | **yes** | `RestartScriptRun` (§2): `{resume? (false), config?, settings? (overrides; limit may be null), confirm?}`; `?wait` | 201 `ScriptRun`: a new run of the script's **current** folder with the original's scans, config, secrets and settings; `resume: true` hands the original's checkpoint and stored outputs to the new run; 409 `invalidState` (`resume` on an active run, or on a cancelled run whose container is still stopping after the request waited up to 30 s for it); 404 (script deleted or being deleted); the start errors above |
+| `POST /api/script-runs/{scriptRunId}/restart` | `restartScriptRun` | owner | **yes** | `RestartScriptRun` (§2): `{resume? (false), config?, secrets?: {NAME: value} (bounds of `startScriptRun`; replace the original's), settings? (overrides; limit may be null), confirm?}`; `?wait` | 201 `ScriptRun`: a new run of the script's **current** folder with the original's scans, config, secrets and settings, started by the caller; the original's secrets are reused only when the caller started the original, anyone else (another member, an admin) must pass every secret name of the original in `secrets` again: 400 `validationFailed` with one issue per missing name (path `secrets.<NAME>`), nothing is created; `resume: true` hands the original's checkpoint and stored outputs to the new run; 409 `invalidState` (`resume` on an active run, or on a cancelled run whose container is still stopping after the request waited up to 30 s for it); 404 (script deleted or being deleted, or a scan no longer a live scan of the script's space); 409 `invalidState` while the script is being moved; the start errors above |
 | `GET /api/script-runs/{scriptRunId}/logs` | `getScriptRunLogs` | owner | **yes** | `?afterLine (default: from the first retained line), limit (200, max 1000)` | `ScriptRunLogsPage` `{lines: [{line, at, stream: "build"\|"stdout"\|"stderr"\|"system", text}], firstLine, nextLine, complete}`; lines are numbered from 1; `complete` = the run is terminal, its job has ended (a cancelled run's job may still store the lines of the container's stop) and every line was returned, so clients poll until `complete`; a gap in the numbers is the retention ([scripts](scripts.md) §7) |
 | `GET /api/script-runs/{scriptRunId}/outputs/{outputId}` | `getScriptRunOutputDownload` | owner | no | `?redirect (false)` | `FileDownload` (presigned public GET, 10 minutes, DL-1 rules) or 302; stored outputs only (404 otherwise) |
 | `GET /api/script-runs/{scriptRunId}/outputs/{outputId}/content` | `readScriptRunOutput` | owner | **yes** | `?offset (0), length (98304, max 98304)` | `FileContent` (§4.15); 400 (offset beyond the size); 404 |
@@ -1158,14 +1324,18 @@ list items do not.
 The API of script-run containers, specified in [scripts](scripts.md) §9. Every request carries
 `Authorization: Bearer ssr_<scriptRunId>.<mac>` and must come from a socket peer in the Docker network
 `scantor-scripts` that is not a trusted proxy (403 `forbidden` otherwise, checked before the token; through the
-tunnel every route is 404 `notFound` before that check, [auth](auth.md) §4.5). The run must
-be `running` and its owner not banned (401 `unauthorized` otherwise); there is no version check. Every scan and
-analysis is checked against the run's `scanIds` and the owner (`loadRunScan`, 404). Body caps: 1 MiB, `finish` and
-`checkpoint` `max(1 MiB, SCANTOR_MAX_RESULT_BYTES) + 128 KiB`.
+tunnel every route is 404 `notFound` before that check, [auth](auth.md) §4.5). The run must be `running` and its
+space may still run code: the user of a personal space exists and is not banned, the group of a group space exists
+and is not being deleted (a banned or deleted starter does not stop a group run); 401 `unauthorized` otherwise, 503
+when a lookup fails; there is no version check. Every scan and analysis is checked against the run's
+`scanIds` and the run's space (`loadRunScan`, 404): a scan created by any member of the space is readable, a scan
+moved out of it is 404 from then on. Output parts count against the storage quota of the run's space, and a resumed
+run reads the checkpoint and outputs of the original run of the same script, whoever started it. Body caps: 1 MiB,
+`finish` and `checkpoint` `max(1 MiB, SCANTOR_MAX_RESULT_BYTES) + 128 KiB`.
 
 | Operation | operationId | Request | Response |
 |---|---|---|---|
-| `GET /api/script-runtime/bootstrap` | `scriptRuntimeBootstrap` | – | `{scriptRun: {id, scriptId, scriptName, config, secrets (decrypted here only), settings, cpus, startedAt, deadline}, scans: [{id, name, state, task, revision, createdAt, completedAt, maxSeq, counts, schemas, fileRefPaths, secretPaths}], resume, limits, s3Origin}` ([scripts](scripts.md) §9.7); 404 when a scan of the run was deleted |
+| `GET /api/script-runtime/bootstrap` | `scriptRuntimeBootstrap` | – | `{scriptRun: {id, scriptId, scriptName, config, secrets (decrypted here only), settings, cpus, startedAt, deadline}, scans: [{id, name, state, task, revision, createdAt, completedAt, maxSeq, counts, schemas, fileRefPaths, secretPaths}], resume, limits, s3Origin}` ([scripts](scripts.md) §9.7; `scans` = the run's scans in the run's space); 404 when a scan of the run was deleted or moved out of the run's space |
 | `POST /api/script-runtime/scans/{scanId}/analyses` | `scriptRuntimeStreamAnalyses` (`x-read-only`) | `{status?, filter?, fields?: string[] \| "all", afterSeq? (≥ −1), untilSeq?, fileUrls? (true)}` | `application/x-ndjson`: `{analysis, urls?}` lines, `{checkpoint: {afterSeq}}` after every seq window and every 10 s, then one `{end: {afterSeq, count, limited}}` or `{error: {code, message, retryable}}` ([scripts](scripts.md) §9.8); 400; 404; 429 (more than 4 open reads of the run) |
 | `POST /api/script-runtime/scans/{scanId}/aggregate` | `scriptRuntimeAggregate` (`x-read-only`) | the `aggregateAnalyses` body | `{items, truncated}` (§5.2 rules, on the run's read slots); 429; 504 |
 | `GET /api/script-runtime/analyses/{analysisId}/files/{fileId}` | `scriptRuntimeFileUrl` | – | `{url, expiresAt, name, size, sha256, contentType}` (presigned internal GET, 1 h) |
@@ -1178,17 +1348,63 @@ analysis is checked against the run's `scanIds` and the owner (`loadRunScan`, 40
 | `GET /api/script-runtime/outputs/{outputId}` | `scriptRuntimeOutputUrl` | – | `{url, expiresAt, name, size, sha256, contentType}` for a stored output of the run or of the run it resumes |
 | `POST /api/script-runtime/finish` | `scriptRuntimeFinish` | exactly one of `{result}` or `{error: {type: "scriptError"\|"validation", message (≤ 16 KiB), stack? (≤ 64 KiB)}}` | `{received: "result"\|"error"}` (the last call wins; the job decides the final state from the exit code); 413 above `SCANTOR_MAX_RESULT_BYTES` |
 
+### 4.23 `groups`
+
+A group is an admin-managed set of users, its members, that share a group space (§1.3, [data model](data-model.md)
+§4.22): its tasks, scripts, scans, uploads and credentials, and a group workspace that every member's editor mounts
+at `/home/coder/groups/<name>` ([editor](editor.md) §6.5). There are no roles: members have identical access. `{group}` is
+a group id or name (§1.4); the name follows the task-name rules, is unique and never changes. `canRunPrivileged` and
+`maxWorkers` (0 = unlimited) are the policy of the group space, exactly as a user's are of a personal space: the
+privileged checks of its scans and revision builds, and the cap on its active workers (workers over it wait with the
+pending reason `groupMaxWorkers`); the storage quota applies per space as well.
+
+| Operation | operationId | Scope | MCP | Request | Response |
+|---|---|---|---|---|---|
+| `GET /api/groups` | `listGroups` | owner | **yes** | `?q (a name prefix, 1–64 of a-z, 0-9, -), userId, cursor, limit` | `Page<GroupSummary>` newest first: the caller's live groups; admins get every group (also those being deleted, `deleting: true`) and with `userId` only the groups with that member; another user's `userId` without admin power is 403 `adminRequired` |
+| `POST /api/groups` | `createGroup` | admin (`x-admin-only`) | no | `{name, description? (1–500 or null), memberIds? (≤ 500), canRunPrivileged? (false), maxWorkers? (0–100000; default `SCANTOR_USER_MAX_WORKERS` read at creation)}` | 201 `Group`; 409 `alreadyExists` (also while a group of that name is being deleted); 404 for an unknown member; 409 `invalidState` for a member being deleted (`details {state: "deleting", allowed: []}`) or one already in 100 groups (`details.limit`) |
+| `GET /api/groups/{group}` | `getGroup` | owner | no | – | `Group` (`usage` for admins only); members and admins; a group being deleted only for admins (`deleting: true`), 404 for everyone else; else 404 |
+| `PATCH /api/groups/{group}` | `updateGroup` | admin (`x-admin-only`) | no | `{description?, canRunPrivileged?, maxWorkers?}` (at least one; the name never changes) | `Group`; 404 (also for a group being deleted) |
+| `DELETE /api/groups/{group}` | `deleteGroup` | admin (`x-admin-only`) | no | – | 202 `{job: JobRef}` (`groupDelete`); 409 `groupInUse` while the group space holds documents (`details: {tasks, scripts, scans, uploads, credentials}`, the counts of `Group.usage`: move or delete them first); 409 `invalidState` when concurrent requests marked and cleared the group three times in a row (try again) |
+| `PUT /api/groups/{group}/members/{userId}` | `addGroupMember` | admin (`x-admin-only`) | no | – | `Group` (idempotent); 404 for an unknown user or group; 409 `invalidState` while the user is being deleted (`details {state: "deleting", allowed: []}`), when the group has 500 members or the user is in 100 groups (`details.limit`) |
+| `DELETE /api/groups/{group}/members/{userId}` | `removeGroupMember` | admin (`x-admin-only`) | no | – | 204 (idempotent): the user loses access with the next request, and an editor of the user that mounts the group workspace stops at once; resources the user created in the group stay with it; 404 for an unknown group |
+
+`deleteGroup` first counts the documents of the space: tasks and scripts (also while being deleted or moved out,
+whose folders are still in the group workspace), scans until `deleted`, uploads and credentials. Any of them answers
+409 `groupInUse` without touching the group, so a refused request never hides it, not even briefly. Otherwise it
+marks the group as being deleted: from then on only admins see it (in `listGroups` and `getGroup` with `deleting:
+true`, and in `deleteGroup`; it is 404 everywhere else, also for `updateGroup` and the member routes), and no
+create, move, list selector or qualified name reaches it (a create or move that raced the mark rolls itself back
+with 404). Then it counts again; a document that appeared meanwhile clears the mark and answers 409 `groupInUse`.
+Otherwise the `groupDelete` job (follow it with `getJob`) checks the space once more, stops every member's editor that mounts the
+group, purges the group workspace, deletes the finished jobs and the events of the space and finally the group; a
+job that fails for good clears the mark, so the group reappears. Repeating the request for a group being deleted
+answers with its active job, or, when the request that marked it ended before creating one, counts again and
+creates the job (or answers 409 `groupInUse` and clears the mark).
+
+A user is a member of at most 100 groups and a group has at most 500 members. Both limits hold against concurrent
+adds too: an add (or a `createGroup`) that took a user past 100 groups, or raced the user's deletion, is undone, so
+concurrent adds at the limit may all be refused. Adding a member never restarts a running editor
+(`getEditor.restartRequired`, §4.18); removing a member and deleting the group stop the editors that mount the
+group. `deleteUser` removes the user from every group before it purges the personal space (§4.4).
+
 ## 5. Behaviour of selected user routes
 
 ### 5.1 Scan start validation order
 
-1. Body schema (400) → 2. revision reference resolves among the caller's revisions (404) → 3. revision
-`ready` (409 `revisionNotReady`) → 4. privileged check (403) → 5. broker alarm (503) → 6. configs with ajv
-`useDefaults` against `description.schemas` (422 `configInvalid`) → 7. settings within bounds (400
-`validationFailed`; the per-user worker cap is enforced by placement, not here) → 8. upload references exist and are owned (404)
-→ 9. estimate (template schedules only) → 10. insert scan `creating`, event `scan.created` → 201.
+1. Body schema (400) → 2. revision reference resolves to a revision of a task in the caller's personal space or in
+one of the caller's groups, qualified names included (admins: any group, never another user's personal space; 404)
+→ 3. revision `ready` (409 `revisionNotReady`) → 4. target space from the three-state `group` (404 for a group the
+caller cannot use) → 5. privileged check against the `canRunPrivileged` of that space (403) → 6. broker alarm (503)
+→ 7. configs with ajv `useDefaults` against `description.schemas` (422 `configInvalid`) → 8. settings within bounds
+(400 `validationFailed`; the worker cap of the space is enforced by placement, not here) → 9. upload references
+exist in the scan's space (404) → 10. estimate (template schedules only) → 11. insert scan `creating` (`userId` =
+the caller; a scan inserted into a group that began to be deleted meanwhile is removed again with 404), event
+`scan.created` → 201.
 
-Step 9 runs `scantor templates estimate <name> --config - [--upload <id>=<lines>]…` as a subprocess (no
+`restartScan` runs the same checks for the original's space: the restarter must still access the revision's task
+(404 `revision not found`), the privileged check uses the scan's space, and the uploads must still lie in it (404).
+
+Step 10 runs `scantor templates estimate <name> --config - [--upload <id>=<lines>]…` as a subprocess (no
 network; the effective scan config on stdin, one `--upload` per referenced upload with its line count). Exit
 0 prints `{expectedTotal, exact}`; exit 2 prints `{issues: [{path, message}]}` for semantic template
 validation that JSON Schema cannot express (for example `cidr` `/maxAnalyses`, `range` `/step`, the
@@ -1199,7 +1415,8 @@ command and returns the same 422 ([templates](templates.md) §2).
 
 ### 5.2 Query and aggregation rules
 
-- Filters are always combined as `{$and: [{scanId}, {userId: <scan owner>}, <user filter>]}`; pipelines
+- Filters are always combined as `{$and: [{scanId}, {userId: <the scan's userId>}, <user filter>]}` (analyses keep
+  the creator of their scan, which never changes, so a moved scan's analyses stay in scope); pipelines
   always start with that `$match`. Never object spread.
 - Allowed aggregation stages (recursively, including inside `$facet`): `$match`, `$project`, `$addFields`,
   `$set`, `$unset`, `$group`, `$sort`, `$limit`, `$skip`, `$count`, `$unwind`, `$bucket`, `$bucketAuto`,
@@ -1217,7 +1434,8 @@ command and returns the same 422 ([templates](templates.md) §2).
 - Execution on the `scantor_query` client (role `read` on the app database), `maxTimeMS` =
   `SCANTOR_QUERY_MAX_TIME` (a duration; 504 `queryTimeout`), `allowDiskUse: false`, a final `$limit` of
   `SCANTOR_QUERY_MAX_DOCS`, a streamed byte cap, and at most `SCANTOR_USER_MAX_CONCURRENT_QUERIES`
-  concurrent queries/exports per user (429). MongoDB runs with `--noscripting`.
+  concurrent queries, aggregations and inline exports per acting user (429); background `export` jobs count against
+  the same number per space (queued beyond it). MongoDB runs with `--noscripting`.
 
 ### 5.3 Task upload and workspace conflicts
 
@@ -1225,15 +1443,51 @@ The current workspace pack hash is computed by a helper before the decision ([ta
 
 | Operation | No conflict when | Otherwise |
 |---|---|---|
-| `uploadTask` | the task or its workspace folder does not exist; or the workspace hash equals the uploaded hash (nothing changes), `latestRevision.packSha256` (any revision state: the content is published and its snapshot stored) or `tasks.workspace.lastSyncSha256` (unchanged since the last upload, git import or pull) | 409 `workspaceDirty` unless `force=true` |
-| `uploadScript` | the script or its folder does not exist; or the folder hash equals the uploaded hash or `scripts.workspace.lastSyncSha256` (unchanged since the last upload). An untouched scaffold conflicts: its hash was never uploaded | 409 `workspaceDirty` unless `force=true` |
+| `uploadTask` | the task or its workspace folder does not exist (for a new task of a group space, and of a personal space while a task of that name moves out of it: the folder must not exist, since another member's untracked folder is never replaced); or the workspace hash equals the uploaded hash (nothing changes), `latestRevision.packSha256` (any revision state: the content is published and its snapshot stored) or `tasks.workspace.lastSyncSha256` (unchanged since the last upload, git import or pull) | 409 `workspaceDirty` unless `force=true` |
+| `uploadScript` | the script or its folder does not exist (for a new script of a group space: the folder must not exist); or the folder hash equals the uploaded hash or `scripts.workspace.lastSyncSha256` (unchanged since the last upload). An untouched scaffold conflicts: its hash was never uploaded | 409 `workspaceDirty` unless `force=true` |
 | `pullGitTask` | the workspace hash equals `source.git.packSha256` and the remote is a fast-forward of `source.git.commit` | 409 `gitDiverged` unless `force=true` |
 
-After a successful upload the folder is replaced atomically by helper `commit`, which re-checks the
-expected current hash so a concurrent edit still fails, and `workspace.lastSyncSha256` becomes the uploaded
+All of it happens in the workspace of the target space (§1.3). After a successful upload the folder is replaced
+atomically by helper `commit`, which re-checks the expected current hash (`absent` for the new group cases above) so a
+concurrent edit still fails, and `workspace.lastSyncSha256` becomes the uploaded
 hash (for scripts `scripts.workspace.lastSyncSha256`). Git import and pull set it too; editor and file-route writes
 never do. Repeated `scantor push
 --no-publish` / `scantor dev run --remote` cycles from the same folder therefore never conflict.
+
+### 5.4 Moving a resource to another space
+
+`POST /api/{tasks/{task} | scripts/{script} | scans/{scanId} | uploads/{uploadId} | credentials/{credentialId}}/move`
+(`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`; scope owner, `x-destructive`, not MCP tools)
+rebinds one resource synchronously. The body `{group: string | null}` names the target: a group id or name (one the
+caller is a member of, admins: any group; else 404 `group not found`), or `null` for the caller's **own** personal
+space, admins included; nobody moves a resource into another user's personal space. The caller must access the
+resource (404). The answer is 200 with the moved representation; a resource already in the target space comes back
+unchanged without an event (`moveScan` then finishes an interrupted cascade). Members of the old space lose access
+with their next request, members of the new one gain it; the id, the name and `userId` (the creator) never change. A
+move into a group that began to be deleted meanwhile rolls back with 404. Every move writes the event `<kind>.moved`
+(`task.moved`, `script.moved`, `scan.moved`, `upload.moved`, `credential.moved`, level `info`) into the **new** space
+with `data {from: {groupId}, to: {groupId}, by}` (`by` = the mover, null when a GC finished an interrupted move;
+`upload.moved` and `credential.moved` also carry `uploadId` or `credentialId`). `scan.moved` appears in
+`listScanEvents`; the others are stored only ([data model](data-model.md) §4.11). No trigger notifies about moves.
+
+| Kind | What moves | Refusals (the resource stays where it was) |
+|---|---|---|
+| task | the document (the unique name index reserves the name in the target), the workspace folder `<name>/` (helper `move` under both spaces' locks, never overwriting), then its revisions, test runs, bundles and the jobs of all of them. Scans of the task stay in their spaces; snapshots, images and bundle archives are keyed by task id and stay; `source.git.credentialId` is kept, so pulls need a credential of the new space (§4.8) | 409 `alreadyExists` (name taken in the target, or a folder of that name in its workspace); 409 `invalidState` (being moved, whatever the target); 404 (being deleted, or the target group began to be deleted); 413 `payloadTooLarge` (the target workspace is full); 422 `invalidPath` (a symlink or non-directory); 429 `tooManyRequests` (no free helper slot for the mover) |
+| script | the document, the folder `.scripts/<name>/`, then all its runs (with results, outputs and logs) and the jobs of the script and its runs; new runs read only scans of the new space | 409 `invalidState` while a run is active or still has an active job (`details.activeRuns`) or the script is being moved; 409 `alreadyExists` (a script or folder of that name in the target); 413 `payloadTooLarge`; 422 `invalidPath`; 429 `tooManyRequests` |
+| scan | the scan's space, then its workers, exports, the jobs of the scan and its exports, and its events; analyses, files, RabbitMQ objects and the task stay; allowed in every state but `deleting` and `deleted` | 409 `invalidState` (`deleting`/`deleted`; a script run that is not finished reads the scan, `details.scriptRuns`, counted again after the space changed, so a run inserted meanwhile rolls the move back; a concurrent change); 403 `privilegedNotAllowed` (an active privileged scan into a space without `canRunPrivileged`) |
+| upload | its space only (content, key and id stay) | 409 `alreadyExists` (the same content in the target, `details.uploadId`); 409 `uploadInUse` (scans in any state but `deleted` or unfinished test runs outside the target reference it, `details {scans, testRuns}`) |
+| credential | its space only (the token stays as it is) | 409 `alreadyExists` (name taken in the target); 409 `invalidState` (tasks outside the target pull with it, `details.tasks`) |
+
+A task or script move sets a marker together with the new space and clears it when the folder and the derived
+documents have moved; while it is set the resource refuses deletion, uploads and further moves (scripts also file
+writes and runs, §4.19). Only the refusals in the table roll a task or script move back, because they guarantee that
+the folder did not move; any other failure (a 5xx: a helper timeout, lost helper output, Docker failing) keeps the
+marker, so the resource answers 409 `invalidState` until the tasks or scripts GC, once the marker is older than the
+helper timeout plus a margin, takes the marker over and finishes or rolls back the move ([tasks](tasks.md) §13.1
+"Moving a task", [scripts](scripts.md) §6.10 "Moving a script"). Documents derived from a task or scan that are
+inserted while it moves follow it afterwards ([data model](data-model.md) §2.2). Moving shares data:
+moving a personal script into a group exposes the results and outputs of its runs to the group, and a scan moved out
+of a group takes its analyses away from the group's members.
 
 ## 6. Registry token (`/api/registry/token`)
 
@@ -1776,10 +2030,12 @@ scheduler, `scan.settings.processes` is always 1: it runs at most one connector 
 | `scheduler.restarts` | integer, the scan's current `scheduling.restarts`; the runtime sets the `schedule` ctx `attempt` to `restarts + 1`, plus 1 for every in-process restart ([runtime](runtime.md) §11.1, [protocol](protocol.md) §5.1) |
 
 `scheduler.uploads` maps every upload id referenced by the effective configs to
-`{url (presigned GET, 1 h), sha256, bytes, expiresAt}`. `scheduler.resolved` contains stored resolutions
-by key; on resume the runtime must use them instead of resolving again. `amqp.url` and the S3 endpoint of
-later presigned URLs follow the node's endpoint profile ([architecture](architecture.md) §8).
-`scheduler.dataSources` come from `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL` and `SCANTOR_CRUX_CACHE_URL`.
+`{url (presigned GET, 1 h), sha256, bytes, expiresAt}`; the uploads are loaded by id from the scan's
+`uploadIds` (checked to lie in the scan's space at start, §5.1), without a space filter, so a moved scan keeps
+them. `scheduler.resolved` contains stored resolutions by key; on resume the runtime must use them instead of
+resolving again. `amqp.url` and the S3 endpoint of later presigned URLs follow the node's endpoint profile
+([architecture](architecture.md) §8). `scheduler.dataSources` come from `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`
+and `SCANTOR_CRUX_CACHE_URL`.
 
 Effects: first bootstrap of a worker → `running`, `runtime.version`/`bootstrappedAt` recorded; first
 scheduler bootstrap → `scheduling.state: running`. `action` is `stop` when the scan is no longer
@@ -1871,7 +2127,8 @@ the query string, and listed in `headers` with `Content-Type` and `Content-Lengt
 exactly the listed headers. The FileRef
 the connector already holds is `{id: fileId, name, size, sha256, contentType}`. Errors: 400
 `validationFailed` (malformed or duplicate `fileId`, seq out of range, duplicate names in one call, more
-than `maxFilesPerAnalysis`, size above `maxFileBytes`), 403 `quotaExceeded`.
+than `maxFilesPerAnalysis`, size above `maxFileBytes`), 403 `quotaExceeded` (the storage quota of the scan's
+space).
 
 ### 8.4 `POST /api/runtime/analyses/status`
 
@@ -2026,7 +2283,7 @@ cloudflared preserve it); `X-Forwarded-Host` is never trusted for this.
 | `/mcp` | dashboard | MCP Streamable HTTP (POST; GET/DELETE 405), OAuth bearer or API key ([mcp](mcp.md)) |
 | `GET /_icons/*` | dashboard | Nuxt Icon local icon endpoint (`icon.localApiEndpoint`), public static data; outside `/api`, so the principal middleware never guards it ([ui](ui.md) §12) |
 | SPA routes (`/`, `/login`, `/setup`, `/oauth/consent`, `/tasks/…`, `/scripts/…`, `/scans/…`, `/editor`, …) | dashboard | Nuxt SPA |
-| `GET /_auth?code=…` | editor | redeem the 60 s one-time code, set the host-only `scantor_editor` cookie (HttpOnly, 12 h), redirect to `/?folder=/home/coder/workspace[/<task> \| /.scripts/<script>]` |
+| `GET /_auth?code=…` | editor | redeem the 60 s one-time code, set the host-only `scantor_editor` cookie (HttpOnly, 12 h), redirect to `/?folder=/home/coder/workspace[/<task> \| /.scripts/<script>]`, for a group folder `/?folder=/home/coder/groups/<group>/<task \| .scripts/<script>>`, and without a folder to the multi-root workspace file (`/?workspace=…`) when the editor mounts group workspaces |
 | `/*` (HTTP and WebSocket) | editor | byte-level relay to the caller's code-server unix socket with `cookie`, `authorization`, `x-api-key`, `x-scantor-*` and forwarding headers stripped and `Set-Cookie` removed from responses; WebSocket upgrades require `Origin` = editor origin; `Content-Security-Policy: frame-ancestors 'self' <dashboard origin>` |
 
 Compose publishes `SCANTOR_PORT` → 3000 and `SCANTOR_EDITOR_PORT` → 3001; with Traefik the editor router
@@ -2052,13 +2309,18 @@ also accepts scantor API keys (`Authorization: Bearer sk_scantor_…` or `x-api-
 | results | `get_analysis`, `read_analysis_file`, `query_analyses`, `aggregate_analyses`, `get_export` | `export_scan` |
 | scripts and files | `list_scripts`, `get_script`, `list_script_files`, `read_script_file` | `create_script`, `write_script_files`, `delete_script_file` |
 | script runs | `get_script_run`, `get_script_run_logs`, `read_script_run_output` | `start_script_run`, `cancel_script_run`, `restart_script_run` |
+| groups | `list_groups` | – |
 | admin | `list_nodes` (with `include: "daemonConfig"` for every node's daemon configuration) | `update_node_daemon_overrides` |
 
 Not exposed: `createRevisionBundle` and `getRevisionBundle` (`x-mcp: false`). A bundle is an archive of hundreds
 of MB that an agent can neither use nor hand on; the bundles guide is an MCP resource (`scantor://guide/bundles`),
 so an agent can explain bundles and ask the user to create one in the UI or with `scantor revisions bundle`.
 `getNode` (`list_nodes` with `include` carries the same daemon configuration) and `deleteNodeDaemonOverrides` (a
-patch with `null` members removes overrides too) are not exposed either.
+patch with `null` members removes overrides too) are not exposed either. Of the group operations only `listGroups` is
+a tool (its items carry no member identities); group administration, the move operations (they revoke other members'
+access) and `getScanRevision` are not. The task and script tools take qualified names (`team-a/echo`, up to 129
+characters), `create_task`, `create_script` and `start_scan` take `group`, the list tools the space selectors, and
+`restart_script_run` takes `secrets`; all of it comes from the route metadata.
 
 ## 11. Decisions made in this document
 
@@ -2075,8 +2337,8 @@ Item 18 records a round-1 ruling.
    return `action: run|drain|stop`.
 5. **Creates always return 201**; asynchronous deletes and retry-failed return 202 with a `JobRef`; lifecycle
    actions are idempotent for the current state.
-6. **Admins pass ownership checks** on addressed resources; top-level creates can only reference the
-   caller's own resources; derived resources inherit the parent's owner.
+6. **Admins pass ownership checks** on addressed resources; top-level creates can only reference resources of
+   the new resource's space; derived resources inherit the parent's space (decision 23).
 7. **Reserved task names** `upload`, `import-git`, `new`, `latest` (static route segments).
 8. **File downloads are addressed as `/api/analyses/{analysisId}/files/{fileId}`**; test-run files under
    `/api/test-runs/{id}/files/{fileId}`. Their inline content is the sub-resource `…/files/{fileId}/content`
@@ -2127,6 +2389,24 @@ Item 18 records a round-1 ruling.
     `info.resolver`) are parsed apart from the heartbeat and never fail it (§7.3), and their wire names keep
     `overridesRev`/`appliedOverridesRev` apart from the assignments `rev`/`appliedRev`. `updateNodeDaemonOverrides`
     is an admin MCP tool ([mcp](mcp.md) §10 decision 16).
+23. **Spaces instead of owners** ([architecture](architecture.md)): access follows the space of a resource (a
+    personal space or a group space), never its creator, so `userId` becomes the immutable creator and the new
+    `ownerId`, `groupId` and `group` say where a resource lives. The scope name `owner` stays. A bare name always means
+    the caller's personal space, and group resources are addressed by qualified names `<group>/<name>` (one `%2F`
+    path segment, so every route keeps its shape) rather than by a new path prefix; the group part is the immutable
+    name, never the id, so a reference stays readable and stable. Lists of spaced resources share one set of space
+    selectors (`group`, `userId`, `mine`, at most one), while the reference lists `listCredentials` and `listUploads`
+    show exactly one space, the one a create would draw from (`group`, or `userId` so admins can pick the references
+    of another user's personal task). Groups are admin-managed and have no roles; only
+    `listGroups` is an MCP tool, and its summaries carry no member identities. A group that still holds resources
+    cannot be deleted (a new 409 `groupInUse` with counts, which `invalidState` cannot express), so nothing is ever
+    deleted implicitly with a group.
+24. **Moves are synchronous `POST …/move` actions** with the target as `{group: string | null}`, one per spaced
+    resource kind, answering the moved representation (200) instead of a `JobRef`: the work is one conditional update
+    plus, for tasks and scripts, one folder rename, and interrupted moves are settled by the GCs. `null` always means
+    the caller's own personal space, so even an admin never places a resource in another user's personal space.
+    Moves are `x-destructive` (they revoke access) and not MCP tools. Their refusals reuse `alreadyExists`,
+    `invalidState` and `uploadInUse` with counts in `details`, never ids of other spaces.
 
 ## 12. Future extensions
 
@@ -2137,7 +2417,8 @@ Item 18 records a round-1 ruling.
 | Cron / recurring scans | New tag `schedules` with `listSchedules`, `createSchedule`, … creating scans through `startScan`'s validation. |
 | Multi-replica orchestrator | `wait` uses change streams (works across replicas); MCP internal capabilities and SSE in-process streams would move to MongoDB/RabbitMQ. |
 | Per-process multiplexing | State poll `busy[]` already carries `executionId`; no API change. |
-| Organisations / shared tasks | The scope model (`owner`) is enforced by one helper; a future `org` principal adds a membership check there. |
+| Group roles (for example read-only members) | Access is decided by the helpers of `server/utils/authz.ts` from the request's memberships; a role per member in `groups` adds an operation check there, and `GroupMember` gains a `role`. |
+| Cross-space references (a group scan reading a member's personal upload) | References are resolved by one helper (`spaceRef`, target space only); a reference list could offer a second space and the check could accept it, without a route change. |
 | More notification channels (webhooks, email) | `NotificationSettings` holds one object per channel kind beside `ntfy`, triggers are one catalog (`shared/utils/notifications.ts`), and delivery is one job kind that can dispatch by channel. |
 | More MCP tools | Set `x-mcp: true` on the route ([mcp](mcp.md) §8); the catalogue is generated and has no fixed cap, so only the curation of [mcp](mcp.md) §5 decides. |
 | Scheduled or local script runs | New routes calling the same run start service; the script runtime API needs no change ([scripts](scripts.md) §16). |

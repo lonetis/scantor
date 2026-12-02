@@ -341,7 +341,7 @@ downloaded) arrive as `*scantor.Error`; return them and scheduling is retried or
 | `scantor validate .` | static checks, image build, describe and `go vet` exactly as on publish |
 | `scantor dev run . --limit 5` | build and run locally (schedule, then up to 5 analyses); `--task-config`, `--scan-config` and `--analysis-config` take JSON; `--remote` runs on the platform |
 | `scantor dev debug .` | build without optimisations and start one analysis under Delve on `localhost:2345` |
-| `scantor push .` | upload and publish a revision |
+| `scantor push .` | upload and publish a revision; `--group <group>` pushes into the task of that name in one of your groups (`<group>/<name>`) |
 
 To debug, run `scantor dev debug .` and start the scaffold's launch configuration "scantor: attach to
 dev debug" (VS Code Go extension, remote attach to port 2345, sources mapped to `/task`); set
@@ -350,9 +350,9 @@ own `go test ./...`) before pushing. In the browser editor `scantor dev run` run
 
 ## Docker inside a task
 
-Tasks with `defaults.privileged: true` run on Docker-in-Docker nodes and need the owner's
-`canRunPrivileged` permission. The base image contains no Docker engine; install it in the Dockerfile
-and keep the root user:
+Tasks with `defaults.privileged: true` run on Docker-in-Docker nodes and need the `canRunPrivileged`
+permission of their space: yours for a personal task, the group's for a task of a group. The base image
+contains no Docker engine; install it in the Dockerfile and keep the root user:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends docker.io && rm -rf /var/lib/apt/lists/*
