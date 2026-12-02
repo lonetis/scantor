@@ -14,8 +14,8 @@ type Limits struct {
 	MaxFiles int
 	// MaxBytes caps the uncompressed bytes of a task folder (--max-bytes, SCANTOR_TASK_MAX_BYTES).
 	MaxBytes int64
-	// MaxWorkspaceBytes caps the user's whole workspace after an operation (--max-workspace-bytes,
-	// SCANTOR_WORKSPACE_MAX_BYTES).
+	// MaxWorkspaceBytes caps the whole workspace of the space (a user's or a group's) after an operation
+	// (--max-workspace-bytes, SCANTOR_WORKSPACE_MAX_BYTES).
 	MaxWorkspaceBytes int64
 	// MaxPackBytes caps compressed archives: uploads read by extract and packs written by snapshot
 	// (--max-pack-bytes, SCANTOR_TASK_MAX_PACK_BYTES).

@@ -8,13 +8,19 @@ import (
 	"path/filepath"
 )
 
-// Volume directories as the init and purge helpers see them: the whole scantor-workspaces volume at
+// Volume directories as the init, purge and move helpers see them: the whole scantor-workspaces volume at
 // <root>/workspaces and the whole scantor-editor-home volume at <root>/editor-home (docs/editor.md §9.2).
+// The group operations (init --group, purge --group, move) mount only the workspaces volume.
 const (
 	DefaultVolumesRoot = "/volumes"
 	volumeWorkspaces   = "workspaces"
 	volumeEditorHome   = "editor-home"
 )
+
+// EditorGroupsMountpoint is the directory <userId>/groups of the editor home volume: the editor mounts a
+// tmpfs there (/home/coder/groups) and the group workspaces below it. init creates it owned by UID:GID, so
+// the container runtime never creates it as root inside the user's home (docs/editor.md §3).
+const EditorGroupsMountpoint = "groups"
 
 // Owner of the per-user directories: editors and helpers run as 1000:1000 (docs/editor.md §3).
 const (
@@ -108,8 +114,9 @@ func PrepareVolumes(ctx context.Context, opts VolumeOptions, events *Events) (*P
 }
 
 // InitUser creates <userId> in both volumes when missing (owner UID:GID, mode 0700, or 0755 on a shared
-// volume: userDirMode) and <userId>/.scantor-staging (0700) in the workspace volume (docs/editor.md §9.4
-// init). An existing entry must be a real directory; its owner and mode are fixed. It reads no content.
+// volume: userDirMode), <userId>/.scantor-staging (0700) in the workspace volume and the mountpoint
+// <userId>/groups in the editor home volume (docs/editor.md §9.4 init). An existing entry must be a real
+// directory; its owner and mode are fixed. It reads no content.
 func InitUser(ctx context.Context, opts VolumeOptions, userID string) (*InitResult, error) {
 	if err := ValidateUserID(userID); err != nil {
 		return nil, err
@@ -131,6 +138,9 @@ func InitUser(ctx context.Context, opts VolumeOptions, userID string) (*InitResu
 		if err == nil && vol == volumeWorkspaces {
 			err = ensureStaging(root, userID, opts)
 		}
+		if err == nil && vol == volumeEditorHome {
+			err = ensureMountpoint(root, userID, EditorGroupsMountpoint)
+		}
 		if err := closeRoot(root, err); err != nil {
 			return nil, err
 		}
@@ -141,14 +151,89 @@ func InitUser(ctx context.Context, opts VolumeOptions, userID string) (*InitResu
 	return res, nil
 }
 
-func ensureStaging(volume *os.Root, userID string, opts VolumeOptions) error {
-	user, err := volume.OpenRoot(userID)
+// ensureStaging creates <dir>/.scantor-staging below root (dir is a checked real directory: a user's or
+// a group's workspace).
+func ensureStaging(root *os.Root, dir string, opts VolumeOptions) error {
+	workspace, err := root.OpenRoot(dir)
 	if err != nil {
-		return internalError(err, "open %s", userID)
+		return internalError(err, "open %s", dir)
 	}
-	defer user.Close()
-	_, err = ensureOwnedDir(user, StagingDir, opts, privateDirMode, true)
+	defer workspace.Close()
+	_, err = ensureOwnedDir(workspace, StagingDir, opts, privateDirMode, true)
 	return err
+}
+
+// ensureMountpoint creates the empty directory <dir>/<name> below root as the helper user when it is
+// missing, and replaces an entry that is not a directory (the user can tamper with their home). An
+// existing directory is kept as it is: it may be a mountpoint the container runtime created as root
+// before, which the helper can neither chown nor needs to.
+func ensureMountpoint(root *os.Root, dir, name string) error {
+	home, err := root.OpenRoot(dir)
+	if err != nil {
+		return internalError(err, "open %s", dir)
+	}
+	defer home.Close()
+	info, err := home.Lstat(name)
+	switch {
+	case err == nil && info.IsDir():
+		return nil
+	case err == nil:
+		if err := home.Remove(name); err != nil {
+			return internalError(err, "remove invalid %s/%s", dir, name)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return internalError(err, "stat %s/%s", dir, name)
+	}
+	if err := home.Mkdir(name, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		return internalError(err, "create %s/%s", dir, name)
+	}
+	return nil
+}
+
+// InitGroup creates the group workspace groups/<groupId> in the workspaces volume when missing, with its
+// .scantor-staging (docs/editor.md §9.4 init --group). The groups/ parent and groups/<groupId> get owner
+// UID:GID and mode 0700, or 0755 on a shared volume (userDirMode), like the users' directories. A group
+// has no editor home directory. It reads no content.
+func InitGroup(ctx context.Context, opts VolumeOptions, groupID string) (*InitResult, error) {
+	if err := ValidateGroupID(groupID); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, err := openVolume(opts.Root, volumeWorkspaces)
+	if err != nil {
+		return nil, err
+	}
+	created, err := initGroupDirs(root, groupID, opts)
+	if err := closeRoot(root, err); err != nil {
+		return nil, err
+	}
+	res := &InitResult{Created: []string{}}
+	if created {
+		res.Created = append(res.Created, volumeWorkspaces+"/"+GroupSpace(groupID).Subpath())
+	}
+	return res, nil
+}
+
+func initGroupDirs(volume *os.Root, groupID string, opts VolumeOptions) (bool, error) {
+	mode, err := userDirMode(volume)
+	if err != nil {
+		return false, err
+	}
+	if _, err := ensureOwnedDir(volume, GroupsDir, opts, mode, false); err != nil {
+		return false, err
+	}
+	groups, err := volume.OpenRoot(GroupsDir)
+	if err != nil {
+		return false, internalError(err, "open %s", GroupsDir)
+	}
+	defer groups.Close()
+	created, err := ensureOwnedDir(groups, groupID, opts, mode, false)
+	if err != nil {
+		return false, err
+	}
+	return created, ensureStaging(groups, groupID, opts)
 }
 
 // userDirMode is the mode of the <userId> directories of a volume: 0700, or 0755 when prepare made the
@@ -240,6 +325,53 @@ func PurgeUser(ctx context.Context, opts VolumeOptions, userID string) (*PurgeRe
 		}
 	}
 	return res, nil
+}
+
+// PurgeGroup removes the group workspace groups/<groupId> from the workspaces volume (docs/editor.md §9.4
+// purge --group); other groups and every user directory stay. RemoveAll never follows symlinks. It reads
+// no content.
+func PurgeGroup(ctx context.Context, opts VolumeOptions, groupID string) (*PurgeResult, error) {
+	if err := ValidateGroupID(groupID); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, err := openVolume(opts.Root, volumeWorkspaces)
+	if err != nil {
+		return nil, err
+	}
+	removed, err := purgeGroupDir(root, groupID)
+	if err := closeRoot(root, err); err != nil {
+		return nil, err
+	}
+	res := &PurgeResult{Removed: []string{}}
+	if removed {
+		res.Removed = append(res.Removed, volumeWorkspaces+"/"+GroupSpace(groupID).Subpath())
+	}
+	return res, nil
+}
+
+func purgeGroupDir(volume *os.Root, groupID string) (bool, error) {
+	info, err := volume.Lstat(GroupsDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, internalError(err, "stat %s", GroupsDir)
+	case !info.IsDir():
+		return false, newError(CodeInternal, "%s is not a directory", GroupsDir)
+	}
+	groups, err := volume.OpenRoot(GroupsDir)
+	if err != nil {
+		return false, internalError(err, "open %s", GroupsDir)
+	}
+	defer groups.Close()
+	_, statErr := groups.Lstat(groupID)
+	if err := removeAllOwned(groups, groupID); err != nil {
+		return false, internalError(err, "remove %s/%s", GroupsDir, groupID)
+	}
+	return statErr == nil, nil
 }
 
 // removeAllOwned removes name like RemoveAll. The purge helper runs as the owner of the user's files

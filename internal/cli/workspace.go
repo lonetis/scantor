@@ -17,7 +17,8 @@ import (
 // (snapshot: the tar.gz pack), NDJSON events to stderr, and exits 0 (success), 1 (user error, explained
 // by the final error event) or 2 (internal error). Limits arrive as flags, never through the environment.
 
-// DefaultWorkspaceRoot is where helpers mount the user's workspace subpath.
+// DefaultWorkspaceRoot is where helpers mount the workspace subpath of one space (<userId> or
+// groups/<groupId>).
 const DefaultWorkspaceRoot = "/workspace"
 
 func init() {
@@ -36,6 +37,7 @@ func init() {
 	registerCommand("workspace", newWorkspaceCommitCommand)
 	registerCommand("workspace", newWorkspaceDiscardCommand)
 	registerCommand("workspace", newWorkspaceSnapshotCommand)
+	registerCommand("workspace", newWorkspaceMoveCommand)
 }
 
 // wsRun runs one helper operation with the helper I/O protocol: the result as one JSON document on
@@ -209,22 +211,46 @@ func newWorkspacePrepareCommand(app *App) *cobra.Command {
 	return wsCommand(app, cmd)
 }
 
+// wsVolumeSpace returns the space named by --user or --group of init and purge; exactly one must be set.
+func wsVolumeSpace(user, group string) (workspace.Space, error) {
+	switch {
+	case user != "" && group != "":
+		return workspace.Space{}, &workspace.Error{Code: workspace.CodeInvalidArgument, Message: "--user and --group are mutually exclusive"}
+	case group != "":
+		return workspace.GroupSpace(group), nil
+	case user != "":
+		return workspace.UserSpace(user), nil
+	}
+	return workspace.Space{}, &workspace.Error{Code: workspace.CodeInvalidArgument, Message: "--user or --group is required"}
+}
+
+// wsSpaceFlags adds --user and --group of init and purge (wsVolumeSpace checks them).
+func wsSpaceFlags(cmd *cobra.Command, user, group *string) {
+	cmd.Flags().StringVar(user, "user", "", "user id (the user's workspace and editor home directories)")
+	cmd.Flags().StringVar(group, "group", "", "group id (the group workspace groups/<id>; only the workspaces volume)")
+}
+
 func newWorkspaceInitCommand(app *App) *cobra.Command {
-	var user, volumes string
+	var user, group, volumes string
 	uid, gid := workspace.DefaultUID, workspace.DefaultGID
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Create a user's workspace and editor home directories",
+		Short: "Create a user's workspace and editor home directories, or a group's workspace",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return wsRun(app, cmd, args, func(ctx context.Context, _ *workspace.Events) (any, error) {
-				if err := wsRequire(wsFlag{"user", user}); err != nil {
+				space, err := wsVolumeSpace(user, group)
+				if err != nil {
 					return nil, err
 				}
-				return workspace.InitUser(ctx, workspace.VolumeOptions{Root: volumes, UID: uid, GID: gid}, user)
+				opts := workspace.VolumeOptions{Root: volumes, UID: uid, GID: gid}
+				if space.Kind == workspace.SpaceGroup {
+					return workspace.InitGroup(ctx, opts, space.ID)
+				}
+				return workspace.InitUser(ctx, opts, space.ID)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&user, "user", "", "user id")
+	wsSpaceFlags(cmd, &user, &group)
 	wsVolumeFlags(cmd, &volumes)
 	cmd.Flags().IntVar(&uid, "uid", uid, "owner uid of the created directories")
 	cmd.Flags().IntVar(&gid, "gid", gid, "owner gid of the created directories")
@@ -239,20 +265,65 @@ func wsVolumeFlags(cmd *cobra.Command, volumes *string) {
 }
 
 func newWorkspacePurgeCommand(app *App) *cobra.Command {
-	var user, volumes string
+	var user, group, volumes string
 	cmd := &cobra.Command{
 		Use:   "purge",
-		Short: "Remove a user's workspace and editor home directories",
+		Short: "Remove a user's workspace and editor home directories, or a group's workspace",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return wsRun(app, cmd, args, func(ctx context.Context, _ *workspace.Events) (any, error) {
-				if err := wsRequire(wsFlag{"user", user}); err != nil {
+				space, err := wsVolumeSpace(user, group)
+				if err != nil {
 					return nil, err
 				}
-				return workspace.PurgeUser(ctx, workspace.VolumeOptions{Root: volumes}, user)
+				opts := workspace.VolumeOptions{Root: volumes}
+				if space.Kind == workspace.SpaceGroup {
+					return workspace.PurgeGroup(ctx, opts, space.ID)
+				}
+				return workspace.PurgeUser(ctx, opts, space.ID)
 			})
 		},
 	}
-	cmd.Flags().StringVar(&user, "user", "", "user id")
+	wsSpaceFlags(cmd, &user, &group)
+	wsVolumeFlags(cmd, &volumes)
+	return wsCommand(app, cmd)
+}
+
+// newWorkspaceMoveCommand: `move --from <space> --to <space> --task|--script <name>` renames a folder
+// from one space's workspace into another's. It mounts the whole workspaces volume (a rename across two
+// subpath mounts fails with EXDEV) and never follows symlinks (docs/editor.md §9.4 move).
+func newWorkspaceMoveCommand(app *App) *cobra.Command {
+	var from, to, task, script, volumes string
+	limits := newWSLimitFlags()
+	cmd := &cobra.Command{
+		Use:   "move",
+		Short: "Move a task or script folder from one space's workspace into another's",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return wsRun(app, cmd, args, func(ctx context.Context, _ *workspace.Events) (any, error) {
+				if err := wsRequire(wsFlag{"from", from}, wsFlag{"to", to}); err != nil {
+					return nil, err
+				}
+				folder, err := wsFolder(task, script)
+				if err != nil {
+					return nil, err
+				}
+				fromSpace, err := workspace.ParseSpace(from)
+				if err != nil {
+					return nil, err
+				}
+				toSpace, err := workspace.ParseSpace(to)
+				if err != nil {
+					return nil, err
+				}
+				return workspace.MoveFolder(ctx, workspace.VolumeOptions{Root: volumes}, workspace.MoveOptions{
+					From: fromSpace, To: toSpace, Folder: folder, MaxWorkspaceBytes: limits.limits().MaxWorkspaceBytes,
+				})
+			})
+		},
+	}
+	cmd.Flags().StringVar(&from, "from", "", "source space: user:<uuid> or group:<uuid>")
+	cmd.Flags().StringVar(&to, "to", "", "target space: user:<uuid> or group:<uuid>")
+	wsFolderFlags(cmd, &task, &script)
+	limits.addWorkspace(cmd)
 	wsVolumeFlags(cmd, &volumes)
 	return wsCommand(app, cmd)
 }

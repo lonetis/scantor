@@ -11,10 +11,10 @@
   "identityKeys": {
     "scantor.worker": "worker id",
     "scantor.scan": "scan id",
-    "scantor.user": "owner user id",
+    "scantor.user": "user id (the creator of a scan or script run, the owner of an editor, the acting user of a workspace helper)",
     "scantor.node": "node id",
     "scantor.spec-hash": "spec hash of a worker's assignment or of a node resolver container",
-    "scantor.op": "workspace helper operation (init, purge, list, read, write-files, delete-files, scaffold, extract, git-clone, git-pull, commit, discard, snapshot)",
+    "scantor.op": "workspace helper operation (prepare, init, purge, move, list, read, write-files, delete-files, scaffold, extract, git-clone, git-pull, commit, discard, snapshot)",
     "scantor.script-run": "script run id"
   },
   "kinds": {

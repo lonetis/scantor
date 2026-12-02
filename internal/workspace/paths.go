@@ -15,7 +15,7 @@ const (
 	MaxPathDepth    = 32
 )
 
-// StagingDir is the reserved staging folder at the root of a user's workspace (docs/editor.md §9.6).
+// StagingDir is the reserved staging folder at the root of every workspace (docs/editor.md §9.6).
 const StagingDir = ".scantor-staging"
 
 // Hard excludes: never part of a task folder (docs/tasks.md §2).
@@ -153,6 +153,15 @@ func validateName(noun, name string) error {
 func ValidateUserID(id string) error {
 	if !userIDPattern.MatchString(id) {
 		return invalidArgument("invalid user id %q: expected a lowercase uuid", printable(id))
+	}
+	return nil
+}
+
+// ValidateGroupID checks a group id (a lowercase uuid, docs/data-model.md §4.22). init, purge and move
+// touch only the directory groups/<groupId> of exactly this name.
+func ValidateGroupID(id string) error {
+	if !userIDPattern.MatchString(id) {
+		return invalidArgument("invalid group id %q: expected a lowercase uuid", printable(id))
 	}
 	return nil
 }

@@ -1,9 +1,10 @@
 // Package workspace implements the workspace helper operations (`scantor workspace <op>`,
 // docs/editor.md §9) and the scaffold renderer shared with `scantor init` (docs/tasks.md §12).
 //
-// A helper runs in a throwaway container that sees exactly one user's workspace (the volume subpath
-// <userId> mounted at /workspace), or no volume at all for the --archive operations, and no network
-// except for git. The orchestrator never touches workspace content itself; every file operation is one
+// A helper runs in a throwaway container that sees exactly one space's workspace (the volume subpath
+// <userId> of a personal space or groups/<groupId> of a group space, mounted at /workspace; Space), or
+// no volume at all for the --archive operations, and no network except for git. Only init, purge and
+// move mount whole volumes (volumes.go, move.go). The orchestrator never touches workspace content itself; every file operation is one
 // helper run. Inputs arrive on stdin, the result is one JSON document on stdout (the tar.gz pack for
 // snapshot), and diagnostics are NDJSON events on stderr (Events).
 //
@@ -45,7 +46,7 @@ const (
 	privateDirMode fs.FileMode = 0o700
 )
 
-// Workspace is one user's workspace as a helper sees it (the directory mounted at /workspace).
+// Workspace is one space's workspace as a helper sees it (the directory mounted at /workspace).
 type Workspace struct {
 	dir    string
 	root   *os.Root
