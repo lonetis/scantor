@@ -218,11 +218,11 @@ function outcome(analysis: TestRunAnalysis): string {
         />
         <div class="space-y-1">
           <p class="section-label">Task config</p>
-          <SchemaForm v-model="taskConfig" :schema="schemas?.taskConfig ?? null" name="taskConfig" :upload-paths="uploadPaths.taskConfig" />
+          <SchemaForm v-model="taskConfig" :schema="schemas?.taskConfig ?? null" name="taskConfig" :upload-paths="uploadPaths.taskConfig" :upload-space="task" />
         </div>
         <div v-if="mode === 'schedule'" class="space-y-1">
           <p class="section-label">Scan config</p>
-          <SchemaForm v-model="scanConfig" :schema="schemas?.scanConfig ?? null" name="scanConfig" :upload-paths="uploadPaths.scanConfig" />
+          <SchemaForm v-model="scanConfig" :schema="schemas?.scanConfig ?? null" name="scanConfig" :upload-paths="uploadPaths.scanConfig" :upload-space="task" />
         </div>
         <div v-else class="space-y-1">
           <p class="section-label">Analysis config</p>

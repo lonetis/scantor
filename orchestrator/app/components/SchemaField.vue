@@ -126,6 +126,7 @@ function setNull(checked: boolean | 'indeterminate'): void {
             :field="field"
             :model-value="modelValue"
             :label="labelText"
+            :space="context.uploadSpace.value"
             :disabled="disabled"
             @update:model-value="update"
           />

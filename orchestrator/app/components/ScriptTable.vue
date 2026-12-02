@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import type { TableColumn, TableRow } from '@nuxt/ui'
 
-// The scripts list: name and description, language, source, latest run, owner (admins) and last update. A row opens
-// the script.
+// The scripts list: name and description, group (the space; a badge linking to the filtered list), language, source,
+// latest run, the creator (admins, and members for group scripts) and last update. A row opens the script.
 const props = withDefaults(defineProps<{
   scripts: Script[]
   loading?: boolean
-  showOwner?: boolean
-}>(), { loading: false, showOwner: false })
+}>(), { loading: false })
+
+const { user, isAdmin } = useAuth()
+const users = useUserLabels()
+const showCreator = computed(() => isAdmin.value || props.scripts.some((script) => script.groupId !== null))
 
 const table = useTemplateRef('table')
 const getRowId = tableRowId((script: Script) => script.id)
@@ -21,10 +24,11 @@ const SOURCE_ICONS: Record<string, string> = {
 const columns = computed<TableColumn<Script>[]>(() => {
   const all: (TableColumn<Script> | false)[] = [
     { accessorKey: 'name', header: 'Name' },
+    { id: 'group', header: 'Group' },
     { accessorKey: 'language', header: 'Language' },
     { id: 'source', header: 'Source' },
     { id: 'latestRun', header: 'Latest run' },
-    props.showOwner && { accessorKey: 'userId', header: 'Owner' },
+    showCreator.value && { accessorKey: 'userId', header: 'Created by' },
     { accessorKey: 'updatedAt', header: 'Updated' },
   ]
   return all.filter((column): column is TableColumn<Script> => column !== false)
@@ -53,6 +57,13 @@ function open(_event: Event, row: TableRow<Script>): void {
       <NuxtLink :to="`/scripts/${row.original.id}`" class="font-mono font-medium hover:underline" @click.stop>{{ row.original.name }}</NuxtLink>
       <p v-if="row.original.description" class="max-w-md truncate text-xs text-muted">{{ row.original.description }}</p>
     </template>
+    <template #group-cell="{ row }">
+      <GroupBadge
+        :group="row.original.group"
+        kind="scripts"
+        :owner-label="isAdmin && row.original.ownerId && row.original.ownerId !== user?.id ? users.label(row.original.ownerId) : null"
+      />
+    </template>
     <template #language-cell="{ row }">
       <UBadge :label="row.original.language" color="neutral" variant="soft" size="xs" />
     </template>
@@ -70,7 +81,7 @@ function open(_event: Event, row: TableRow<Script>): void {
       <span v-else class="text-xs text-dimmed">none</span>
     </template>
     <template #userId-cell="{ row }">
-      <IdChip :id="row.original.userId" :copy-label="`Copy owner id of script ${row.original.name}`" />
+      <span class="text-xs">{{ users.label(row.original.userId, row.original.groupId) }}</span>
     </template>
     <template #updatedAt-cell="{ row }">
       <RelativeTime :value="row.original.updatedAt" />

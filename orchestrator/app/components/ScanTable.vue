@@ -1,22 +1,26 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn, TableRow } from '@nuxt/ui'
 
-// The scans list table (docs/ui.md §5.11): name and id, revision, state (with the number of conditions), progress,
-// rate, ETA, workers × processes, owner (admins), created and finished; row actions per scanActions().
-// `compact` (overview and task detail, §5.4/§5.7) keeps name, revision, state, progress and created, without row
-// actions, so a page that shows a few recent scans needs no action handling.
+// The scans list table (docs/ui.md §5.11): name and id, group (the space; a badge linking to the group's scans),
+// revision (a link while the caller can access the task's space), state (with the number of conditions), progress, rate, ETA, workers × processes, the creator (admins, and
+// members for group scans), created and finished; row actions per scanActions() plus "Move". `compact` (overview and
+// task detail, §5.4/§5.7) keeps name, group, revision, state, progress and created, without row actions, so a page that
+// shows a few recent scans needs no action handling.
 const props = withDefaults(defineProps<{
   scans: ScanSummary[]
   loading?: boolean
-  /** owner emails by user id; the owner column shows when given (admins) */
-  ownerEmails?: Record<string, string> | null
   compact?: boolean
   /** accessible name of the table */
   label?: string
   empty?: string
-}>(), { loading: false, ownerEmails: null, compact: false, label: 'Scans', empty: 'No scans match.' })
+}>(), { loading: false, compact: false, label: 'Scans', empty: 'No scans match.' })
 
-const emit = defineEmits<{ action: [action: ScanAction, scan: ScanSummary] }>()
+const emit = defineEmits<{ action: [action: ScanAction | 'move', scan: ScanSummary] }>()
+
+const { user, isAdmin } = useAuth()
+const users = useUserLabels()
+const taskAccess = useTaskAccess()
+const showCreator = computed(() => isAdmin.value || props.scans.some((scan) => scan.groupId !== null))
 
 const table = useTemplateRef('table')
 const getRowId = tableRowId((scan: ScanSummary) => scan.id)
@@ -28,23 +32,25 @@ function name(scan: ScanSummary): string {
 
 function actionsFor(scan: ScanSummary): DropdownMenuItem[][] {
   const available = new Set(scanActions(scanActionSubject(scan)))
-  const item = (action: ScanAction, label: string, icon: string, color?: 'error') => ({
+  const movable = scan.state !== 'deleting' && scan.state !== 'deleted'
+  const item = (action: ScanAction | 'move', label: string, icon: string, color?: 'error') => ({
     label,
     icon,
     ...(color ? { color } : {}),
-    disabled: !available.has(action),
+    disabled: action === 'move' ? !movable : !available.has(action),
     onSelect: () => emit('action', action, scan),
   })
   return [
     [{ label: 'Open', icon: 'i-lucide-arrow-up-right', to: `/scans/${scan.id}` }],
     [item('pause', 'Pause', 'i-lucide-pause'), item('resume', 'Resume', 'i-lucide-play'), item('cancel', 'Cancel', 'i-lucide-circle-stop', 'error')],
-    [item('restart', 'Restart', 'i-lucide-refresh-cw'), item('delete', 'Delete', 'i-lucide-trash-2', 'error')],
+    [item('restart', 'Restart', 'i-lucide-refresh-cw'), item('move', 'Move', 'i-lucide-folder-input'), item('delete', 'Delete', 'i-lucide-trash-2', 'error')],
   ]
 }
 
 const columns = computed<TableColumn<ScanSummary>[]>(() => props.compact
   ? [
       { id: 'name', header: 'Scan' },
+      { id: 'group', header: 'Group' },
       { id: 'revision', header: 'Revision' },
       { accessorKey: 'state', header: 'State' },
       { id: 'progress', header: 'Progress' },
@@ -52,13 +58,14 @@ const columns = computed<TableColumn<ScanSummary>[]>(() => props.compact
     ]
   : [
       { id: 'name', header: 'Scan' },
+      { id: 'group', header: 'Group' },
       { id: 'revision', header: 'Revision' },
       { accessorKey: 'state', header: 'State' },
       { id: 'progress', header: 'Progress' },
       { id: 'rate', header: 'Rate' },
       { id: 'eta', header: 'ETA' },
       { id: 'workers', header: 'Workers' },
-      ...(props.ownerEmails ? [{ id: 'owner', header: 'Owner' }] : []),
+      ...(showCreator.value ? [{ id: 'creator', header: 'Created by' }] : []),
       { accessorKey: 'createdAt', header: 'Created' },
       { accessorKey: 'completedAt', header: 'Finished' },
       { id: 'actions', header: '', meta: { class: { td: 'text-end w-px' } } },
@@ -88,10 +95,23 @@ function open(_event: Event, row: TableRow<ScanSummary>): void {
         <IdChip v-if="!compact" :id="row.original.id" :copyable="false" />
       </div>
     </template>
+    <template #group-cell="{ row }">
+      <GroupBadge
+        :group="row.original.group"
+        kind="scans"
+        :owner-label="isAdmin && row.original.ownerId && row.original.ownerId !== user?.id ? users.label(row.original.ownerId) : null"
+      />
+    </template>
     <template #revision-cell="{ row }">
-      <NuxtLink :to="`/tasks/${row.original.task.id}/revisions/${row.original.revision.number}`" class="font-mono text-xs text-muted hover:underline" @click.stop>
+      <NuxtLink
+        v-if="taskAccess.canOpen(row.original.task.id)"
+        :to="`/tasks/${row.original.task.id}/revisions/${row.original.revision.number}`"
+        class="font-mono text-xs text-muted hover:underline"
+        @click.stop
+      >
         {{ row.original.revision.ref }}
       </NuxtLink>
+      <span v-else class="font-mono text-xs text-muted">{{ row.original.revision.ref }}</span>
     </template>
     <template #state-cell="{ row }">
       <div class="flex items-center gap-1.5">
@@ -116,8 +136,8 @@ function open(_event: Event, row: TableRow<ScanSummary>): void {
     <template #workers-cell="{ row }">
       <span class="font-mono text-xs tabular-nums">{{ row.original.settings.workers }} × {{ row.original.settings.processes }}</span>
     </template>
-    <template #owner-cell="{ row }">
-      <span class="font-mono text-xs">{{ ownerEmails?.[row.original.userId] ?? shortId(row.original.userId) }}</span>
+    <template #creator-cell="{ row }">
+      <span class="text-xs">{{ users.label(row.original.userId, row.original.groupId) }}</span>
     </template>
     <template #createdAt-cell="{ row }">
       <RelativeTime :value="row.original.createdAt" />

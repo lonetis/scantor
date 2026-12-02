@@ -1,62 +1,58 @@
 <script setup lang="ts">
-// Scans list (docs/ui.md §5.11): state and task filters (and "Only mine" for admins), the scans table with row
-// actions, "Load more", a 10 s poll. Filters are remembered in the UI prefs; `?task=` and `?state=` preselect them.
+// Scans list (docs/ui.md §5.11): state, task and group filters, the scans table with row actions (move included), "Load
+// more", a 10 s poll. Filters are remembered in the UI prefs; `?task=`, `?state=` and `?group=` preselect them.
 useHead({ title: 'Scans · scantor' })
 
-const api = useApi()
 const route = useRoute()
 const router = useRouter()
-const { isAdmin, user } = useAuth()
 const prefs = useUiPrefs()
 
-// `?task=` and `?state=` preselect the filters (the taskInUse toast links to the active scans of a task).
+// `?task=`, `?state=` and `?group=` preselect the filters (the taskInUse toast links to the active scans of a task, a
+// group badge to the group's scans).
 const initial = initialScanFilters(route.query, prefs.getFilters<StoredScanFilters>('scans'))
 const stateFilter = ref<ScanState[]>(initial.state)
 const taskFilter = ref<string | null>(initial.task)
-const onlyMine = ref(initial.onlyMine)
+const group = useGroupFilter({ initial: initial.group })
 
-watch([stateFilter, taskFilter, onlyMine], () => {
-  prefs.setFilters('scans', { state: stateFilter.value, task: taskFilter.value, onlyMine: onlyMine.value })
+watch([stateFilter, taskFilter, group.filter], () => {
+  prefs.setFilters('scans', { state: stateFilter.value, task: taskFilter.value, group: group.filter.value })
   // Once the filters change, the query no longer describes them; drop it so a reload shows the remembered ones.
-  if (route.query.task !== undefined || route.query.state !== undefined) {
-    void router.replace({ query: { ...route.query, task: undefined, state: undefined } })
+  if (route.query.task !== undefined || route.query.state !== undefined || route.query.group !== undefined) {
+    void router.replace({ query: { ...route.query, task: undefined, state: undefined, group: undefined } })
   }
 }, { deep: true })
 
 const filters = computed<ScanListFilters>(() => ({
   state: stateFilter.value,
   task: taskFilter.value,
-  userId: isAdmin.value && onlyMine.value ? (user.value?.id ?? null) : null,
+  space: group.query.value,
 }))
 const scans = useScans(filters)
+const users = useUserLabels()
+
+async function refresh(): Promise<void> {
+  users.refresh()
+  await scans.refresh()
+}
 
 const stateItems = SCAN_STATES.map((state) => ({ label: state, value: state }))
-// The task filter searches every task (listTasks?q=); the remembered or linked task is loaded so its name shows.
+// The task filter searches every task (listTasks?q=); the remembered or linked task is loaded so its name shows. Names
+// repeat across spaces, so group tasks show as <group>/<name>.
 const { search: taskSearch, tasks, load: loadTasks, choose: chooseTask, resolve: resolveTask } = useTaskChoices()
-const taskItems = computed(() => [{ label: 'All tasks', value: null }, ...tasks.value.map((task) => ({ label: task.name, value: task.id }))])
+const taskItems = computed(() => [{ label: 'All tasks', value: null }, ...tasks.value.map((task) => ({ label: taskChoiceLabel(task), value: task.id }))])
 watch(taskFilter, (taskId) => chooseTask(taskId))
 onMounted(() => {
   loadTasks().catch((error: unknown) => console.error('[scans] loading the tasks failed', error))
   if (taskFilter.value) resolveTask(taskFilter.value).catch((error: unknown) => console.warn('[scans] the filtered task could not be loaded', error))
 })
 
-// Owner column for admins: emails resolved once per user id.
-const ownerEmails = ref<Record<string, string>>({})
-watch(() => scans.items.value.map((scan) => scan.userId), async (userIds) => {
-  if (!isAdmin.value) return
-  for (const userId of new Set(userIds)) {
-    if (ownerEmails.value[userId]) continue
-    const owner = await api<User>(`/api/users/${encodeURIComponent(userId)}`, { background: true }).catch(() => null)
-    if (owner) ownerEmails.value = { ...ownerEmails.value, [userId]: owner.email }
-  }
-})
-
-// Row actions act on the chosen scan; restart asks for the clone's name and scaling first.
+// Row actions act on the chosen scan; restart asks for the clone's name and scaling first, move for the target space.
 const current = shallowRef<ScanSummary | null>(null)
 const actions = useScanActions(current, { onChanged: () => void scans.refresh() })
 const restartOpen = ref(false)
+const moveOpen = ref(false)
 
-async function onAction(action: ScanAction, scan: ScanSummary): Promise<void> {
+async function onAction(action: ScanAction | 'move', scan: ScanSummary): Promise<void> {
   current.value = scan
   switch (action) {
     case 'pause':
@@ -71,6 +67,9 @@ async function onAction(action: ScanAction, scan: ScanSummary): Promise<void> {
     case 'restart':
       restartOpen.value = true
       break
+    case 'move':
+      moveOpen.value = true
+      break
     case 'delete':
       if (await actions.remove()) await scans.refresh()
       break
@@ -82,6 +81,8 @@ async function onAction(action: ScanAction, scan: ScanSummary): Promise<void> {
 async function restart(values: { name?: string, settings?: { workers?: number, processes?: number } }): Promise<void> {
   if (await actions.restart(values)) restartOpen.value = false
 }
+
+const hasFilters = computed(() => stateFilter.value.length > 0 || Boolean(taskFilter.value) || group.active.value)
 </script>
 
 <template>
@@ -92,7 +93,7 @@ async function restart(values: { name?: string, settings?: { workers?: number, p
           <SidebarCollapseButton />
         </template>
         <template #right>
-          <RefreshButton :loading="scans.polling.value" @click="scans.refresh()" />
+          <RefreshButton :loading="scans.polling.value" @click="refresh()" />
           <UButton label="New scan" icon="i-lucide-play" to="/scans/new" size="sm" />
         </template>
       </UDashboardNavbar>
@@ -118,14 +119,14 @@ async function restart(values: { name?: string, settings?: { workers?: number, p
             class="w-56"
             aria-label="Filter by task"
           />
-          <USwitch v-if="isAdmin" v-model="onlyMine" label="Only mine" />
+          <GroupFilter v-model="group.filter.value" />
         </div>
       </UDashboardToolbar>
     </template>
 
     <template #body>
       <EmptyState
-        v-if="scans.loaded.value && scans.items.value.length === 0 && stateFilter.length === 0 && !taskFilter"
+        v-if="scans.loaded.value && scans.items.value.length === 0 && !hasFilters"
         icon="i-lucide-radar"
         title="No scans yet"
         description="A scan runs a published task revision over many analyses."
@@ -134,15 +135,18 @@ async function restart(values: { name?: string, settings?: { workers?: number, p
         action-icon="i-lucide-play"
       />
       <template v-else>
-        <ScanTable
-          :scans="scans.items.value"
-          :loading="scans.loading.value"
-          :owner-emails="isAdmin && !onlyMine ? ownerEmails : null"
-          @action="onAction"
-        />
+        <ScanTable :scans="scans.items.value" :loading="scans.loading.value" @action="onAction" />
         <LoadMoreButton :has-more="scans.hasMore.value" :loading="scans.loading.value" @load="scans.loadMore()" />
       </template>
       <RestartModal v-if="current" v-model:open="restartOpen" :scan="current" :saving="actions.busy.value === 'restart'" @submit="restart" />
+      <MoveModal
+        v-if="current"
+        v-model:open="moveOpen"
+        kind="scan"
+        :resource="current"
+        :name="current.name || `Scan ${shortId(current.id)}`"
+        @moved="scans.refresh()"
+      />
     </template>
   </UDashboardPanel>
 </template>

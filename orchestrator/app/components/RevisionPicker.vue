@@ -1,18 +1,23 @@
 <script setup lang="ts">
-// Revision selection of the new-scan form (docs/ui.md §5.12 step 1): task (searched with listTasks?q=) → "latest" or a
-// ready revision → getRevision, then the revision's language, schedule, privileged flag and whether the caller may run
-// it. The preselected task of `?revision=` is loaded by id or name (getTask).
-const props = defineProps<{
-  /** a revision reference to preselect (`?revision=<task>@<N>`, `<task>@latest` or `<task>`) */
+// Revision selection of the new-scan form (docs/ui.md §5.12 step 1): task (searched with listTasks?q=; group tasks are
+// labelled <group>/<name>, because names repeat across spaces) → "latest" or a ready revision → getRevision, then the
+// revision's group, language, schedule, privileged flag and whether the scan's space may run it. A revision of another
+// user's personal task (admins list every task) is not offered: startScan refuses it (404), so the picker says why
+// instead. The preselected task of `?revision=` is loaded by id, by name (the caller's personal space) or by qualified
+// name `<group>/<name>`.
+const props = withDefaults(defineProps<{
+  /** a revision reference to preselect (`?revision=<task>@<N>`, `<task>@latest` or `<task>`; `<task>` may be qualified) */
   initialRef?: string | null
-}>()
+  /** whether the space the scan lands in may run privileged revisions (null: unknown, the server decides) */
+  privilegedAllowed?: boolean | null
+}>(), { initialRef: null, privilegedAllowed: null })
 const emit = defineEmits<{ change: [revision: Revision | null] }>()
 
 const LATEST = 'latest'
 const LIST_LIMIT = 200
 
 const api = useApi()
-const { account, load: loadAccount } = useCurrentUser()
+const { user } = useAuth()
 const { search: taskSearch, tasks, loading: loadingTasks, load: loadTasks, choose: chooseTask, resolve: resolveTask } = useTaskChoices()
 
 const revisions = shallowRef<RevisionSummary[]>([])
@@ -22,7 +27,7 @@ const revisionChoice = ref<string>(LATEST)
 const loadingRevision = ref(false)
 const problem = ref<string | null>(null)
 
-const taskItems = computed(() => tasks.value.map((task) => ({ label: task.name, value: task.id, description: task.language })))
+const taskItems = computed(() => tasks.value.map((task) => ({ label: taskChoiceLabel(task), value: task.id, description: task.language })))
 const revisionItems = computed(() => [
   { label: 'latest ready revision', value: LATEST },
   ...revisions.value.map((summary) => ({ label: `@${summary.number}`, value: String(summary.number) })),
@@ -56,6 +61,11 @@ async function loadRevision(): Promise<void> {
   try {
     const loaded = await api<Revision>(`/api/tasks/${encodeURIComponent(id)}/revisions/${encodeURIComponent(choice)}`, { toast: false })
     if (current !== generation) return
+    const notStartable = scanStartProblem(loaded, user.value?.id)
+    if (notStartable) {
+      problem.value = notStartable
+      return
+    }
     if (loaded.state !== 'ready' || !loaded.description) {
       problem.value = `Revision @${loaded.number} is ${loaded.state}; only ready revisions can be scanned.`
       return
@@ -86,7 +96,6 @@ watch(taskId, (id) => {
 watch([taskId, revisionChoice], () => void loadRevision())
 
 onMounted(async () => {
-  void loadAccount().catch(() => {})
   loadTasks().catch((cause: unknown) => console.error('[new-scan] loading the tasks failed', cause))
   if (!props.initialRef) return
   const parsed = parseRef(props.initialRef)
@@ -95,14 +104,14 @@ onMounted(async () => {
     task = await resolveTask(parsed.task)
   } catch (cause) {
     const error = toApiError(cause)
-    problem.value = error.code === 'notFound' ? `Task ${parsed.task} was not found among your tasks.` : error.message
+    problem.value = error.code === 'notFound' ? `Task ${parsed.task} was not found, or you cannot access it.` : error.message
     return
   }
   preselectedRevision = /^\d+$/.test(parsed.revision) ? parsed.revision : LATEST
   taskId.value = task.id
 })
 
-const blocked = computed(() => revision.value?.privileged === true && account.value !== null && !account.value.canRunPrivileged)
+const blocked = computed(() => revision.value?.privileged === true && props.privilegedAllowed === false)
 defineExpose({ blocked })
 </script>
 
@@ -132,6 +141,7 @@ defineExpose({ blocked })
     <div v-else-if="loadingRevision" class="text-sm text-muted">Loading the revision…</div>
     <div v-else-if="revision" class="flex flex-wrap items-center gap-2 text-sm">
       <NuxtLink :to="`/tasks/${revision.taskId}/revisions/${revision.number}`" class="font-mono font-medium hover:underline">{{ revision.ref }}</NuxtLink>
+      <GroupBadge v-if="revision.group" :group="revision.group" />
       <UBadge :label="revision.language ?? 'unknown'" color="neutral" variant="subtle" size="xs" />
       <UBadge
         :label="revision.description?.schedule.kind === 'template' ? `template: ${revision.description.schedule.template}` : 'custom schedule'"
@@ -148,7 +158,7 @@ defineExpose({ blocked })
       variant="subtle"
       icon="i-lucide-shield-alert"
       title="Privileged revision"
-      description="This revision runs Docker-in-Docker. Starting it needs the canRunPrivileged permission, which an admin grants."
+      description="This revision runs Docker-in-Docker. Starting it needs the privileged-task permission of the scan's space (your account for a personal scan, the group for a group scan), which an admin grants."
     />
   </div>
 </template>

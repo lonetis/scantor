@@ -119,6 +119,12 @@ describe('editorSessionBody', () => {
     expect(editorSessionBody({ kind: 'script', name: 'csp-report' })).toEqual({ openScript: 'csp-report' })
     expect(editorSessionBody(null)).toEqual({})
   })
+
+  it('names the group of a group folder', () => {
+    expect(editorSessionBody({ kind: 'task', name: 'echo', group: 'team-a' })).toEqual({ open: 'echo', group: 'team-a' })
+    expect(editorSessionBody({ kind: 'script', name: 'csp-report', group: 'team-a' })).toEqual({ openScript: 'csp-report', group: 'team-a' })
+    expect(editorSessionBody({ kind: 'task', name: 'echo', group: null })).toEqual({ open: 'echo' })
+  })
 })
 
 /** A fake getScriptRunLogs over lines 1…total; `complete` once the last line was served and the run is terminal. */
@@ -210,20 +216,41 @@ describe('scan choices of the run form', () => {
   })
 
   it('resolves linked scans by id, drops missing ones and keeps the chosen ones as items', async () => {
-    const scan = (id: string, name: string) => ({ id, name, state: 'completed', revision: { ref: 'echo@1' } })
+    const scan = (id: string, name: string) => ({ id, name, state: 'completed', revision: { ref: 'echo@1' }, groupId: null, ownerId: 'owner-1' })
     vi.stubGlobal('useApi', () => (path: string, options: { query?: Record<string, string> } = {}) => {
       if (path === '/api/scans') {
         expect(options.query?.userId).toBe('owner-1')
+        expect(options.query?.group).toBeUndefined()
         return Promise.resolve({ items: [scan('s-2', 'second')], nextCursor: null })
       }
       return path === '/api/scans/s-1' ? Promise.resolve(scan('s-1', 'first')) : Promise.reject(new Error('notFound'))
     })
     stubPoll()
-    const choices = effectScope().run(() => useScanChoices('owner-1'))!
+    const choices = effectScope().run(() => useScanChoices({ groupId: null, ownerId: 'owner-1' }))!
     await choices.load()
     expect(await choices.resolve(['s-1', 'missing'])).toEqual(['s-1'])
     expect(choices.items.value.map((item) => item.id)).toEqual(['s-1', 's-2'])
     choices.keep(['s-2'])
     expect(choices.items.value.map((item) => item.id)).toEqual(['s-2'])
+  })
+
+  it('lists the scans of a group script\'s group, never by the creator\'s user id, and drops linked scans of other spaces', async () => {
+    const group = 'group-1'
+    const queries: Record<string, string>[] = []
+    vi.stubGlobal('useApi', () => (path: string, options: { query?: Record<string, string> } = {}) => {
+      if (path === '/api/scans') {
+        queries.push(options.query ?? {})
+        return Promise.resolve({ items: [], nextCursor: null })
+      }
+      const personal = { id: 's-personal', name: 'mine', state: 'completed', revision: { ref: 'echo@1' }, groupId: null, ownerId: 'member-2' }
+      const shared = { id: 's-group', name: 'ours', state: 'completed', revision: { ref: 'team-a/echo@1' }, groupId: group, ownerId: null }
+      return Promise.resolve(path === '/api/scans/s-group' ? shared : personal)
+    })
+    stubPoll()
+    const choices = effectScope().run(() => useScanChoices({ groupId: group, ownerId: null }))!
+    await choices.load()
+    expect(queries.at(-1)).toMatchObject({ group })
+    expect(queries.at(-1)?.userId).toBeUndefined()
+    expect(await choices.resolve(['s-group', 's-personal'])).toEqual(['s-group'])
   })
 })

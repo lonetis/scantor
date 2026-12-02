@@ -81,7 +81,7 @@ async function unban(user: User): Promise<void> {
 async function remove(user: User): Promise<void> {
   const confirmed = await confirm({
     title: `Delete ${user.email}`,
-    description: 'The user is signed out at once; their tasks, scans, results, credentials and keys are deleted in the background. This cannot be undone.',
+    description: 'The user is signed out at once and removed from every group. Their personal space (tasks, scripts, scans, results, uploads and credentials) and their keys are deleted in the background; resources they created in a group stay with the group. This cannot be undone.',
     confirmLabel: 'Delete user',
     typeToConfirm: user.email,
   })

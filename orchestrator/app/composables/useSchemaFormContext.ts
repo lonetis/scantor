@@ -1,4 +1,5 @@
 import type { ComputedRef, InjectionKey } from 'vue'
+import type { SpaceOf } from '~/utils/groups'
 import type { PathSegment } from '~/utils/json-pointer'
 import type { JsonSchema } from '~/utils/schema-subset'
 
@@ -9,6 +10,8 @@ export interface SchemaFormContext {
   root: ComputedRef<JsonSchema>
   /** Instance pointers of upload fields from describe (`/list`, `/items/*`). */
   uploadPaths: ComputedRef<readonly string[]>
+  /** The space of the resource being created, whose uploads upload fields offer; null: the caller's personal space. */
+  uploadSpace: ComputedRef<SpaceOf | null>
   disabled: ComputedRef<boolean>
   /** Rendered field paths, so server issues can land on the nearest rendered field. */
   register: (path: string) => void

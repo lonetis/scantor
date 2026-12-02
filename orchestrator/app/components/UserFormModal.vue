@@ -73,7 +73,7 @@ const title = computed(() => {
 })
 // A user gets the instance default when created without a limit (docs/data-model.md §3); updateUser has no reset
 // to it, so an emptied field keeps the stored limit.
-const workerLimitHelp = computed(() => `Active workers across all scans of this user; 0 = unlimited. ${
+const workerLimitHelp = computed(() => `Active workers across the scans of this user's personal space (group scans count against the group's limit); 0 = unlimited. ${
   props.mode === 'create' ? 'Empty uses the instance default.' : 'Empty keeps the current limit.'
 }`)
 const submitLabel = computed(() => (props.mode === 'create' ? 'Create user' : props.mode === 'password' ? 'Set password' : 'Save user'))
@@ -138,7 +138,7 @@ async function submitPassword(event: FormSubmitEvent<z.output<typeof passwordSch
     <UFormField label="Role" name="role" :help="isSelf ? 'You cannot change your own role.' : undefined">
       <USelect v-model="profile.role" :items="ROLE_ITEMS" :disabled="isSelf" class="w-40" />
     </UFormField>
-    <UFormField name="canRunPrivileged" help="Privileged tasks run Docker-in-Docker on nodes with DinD enabled.">
+    <UFormField name="canRunPrivileged" help="Privileged tasks run Docker-in-Docker on nodes with DinD enabled. Applies to the user's personal space; groups have their own setting.">
       <USwitch v-model="profile.canRunPrivileged" label="Can run privileged tasks" />
     </UFormField>
     <UFormField label="Worker limit" name="maxWorkers" :help="workerLimitHelp">

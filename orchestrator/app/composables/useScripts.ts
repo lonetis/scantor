@@ -1,6 +1,7 @@
 import { refDebounced } from '@vueuse/core'
 import { computed, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import type { CreateScriptBody } from '#shared/schemas/scripts'
+import { spaceQuery, type SpaceListQuery, type SpaceOf } from '../utils/groups'
 import { isScriptRunActive } from './useScriptRuns'
 
 // Scripts (docs/api.md tags `scripts` and `script-files`, docs/ui.md §5, §9): the list (30 s poll), one script (10 s
@@ -17,11 +18,11 @@ const SCRIPT_CHOICES_LIMIT = 50
 
 export interface ScriptFilters {
   q?: string
-  /** admins: restrict to this owner */
-  userId?: string | null
+  /** the space selector (groupFilterQuery): one group, the caller's personal space, or the caller's spaces */
+  space?: SpaceListQuery
 }
 
-/** The path of one script's routes (`{script}` is its id or, among the caller's own scripts, its name). */
+/** The path of one script's routes; the UI always passes the id (a group script's name alone is ambiguous). */
 export function scriptPath(script: string): string {
   return `/api/scripts/${encodeURIComponent(script)}`
 }
@@ -38,7 +39,7 @@ export function useScripts(filters: MaybeRefOrGetter<ScriptFilters>) {
   const list = useCursorList<Script>((cursor, { background }) => {
     const current = toValue(filters)
     return api<Page<Script>>('/api/scripts', {
-      query: apiQuery({ q: current.q?.trim() || null, userId: current.userId ?? null, cursor, limit: 50 }),
+      query: apiQuery({ q: current.q?.trim() || null, ...current.space, cursor, limit: 50 }),
       background,
     })
   })
@@ -80,10 +81,11 @@ export function useScript(scriptId: MaybeRefOrGetter<string>) {
 
 /**
  * The scripts a search offers (the scan page's "Run script" dialog): the matches of `listScripts?q=<typed text>`
- * (debounced) among the scripts of `owner`, because a script run reads only scans of the script's owner. Nothing is
- * loaded while `owner` is null (the dialog is closed).
+ * (debounced) among the scripts of `space` (the scan's), because a script run reads only scans of the script's own
+ * space: `group=<id>` for a group, `userId=<owner>` for a personal space (never the scan's creator, who may be another
+ * member). Nothing is loaded while `space` is null (the dialog is closed).
  */
-export function useScriptChoices(owner: MaybeRefOrGetter<string | null>) {
+export function useScriptChoices(space: MaybeRefOrGetter<SpaceOf | null>) {
   const api = useApi()
   const search = ref('')
   const query = refDebounced(computed(() => search.value.trim().slice(0, SCRIPT_SEARCH_MAX_LENGTH)), SCRIPT_SEARCH_DEBOUNCE_MS)
@@ -95,15 +97,15 @@ export function useScriptChoices(owner: MaybeRefOrGetter<string | null>) {
 
   async function load(): Promise<void> {
     const current = ++generation
-    const userId = toValue(owner)
-    if (userId === null) {
+    const target = toValue(space)
+    if (target === null) {
       loading.value = false
       return
     }
     loading.value = true
     try {
       const page = await api<Page<Script>>('/api/scripts', {
-        query: apiQuery({ q: query.value || null, userId, limit: SCRIPT_CHOICES_LIMIT }),
+        query: apiQuery({ q: query.value || null, ...spaceQuery(target), limit: SCRIPT_CHOICES_LIMIT }),
         toast: false,
       })
       if (current !== generation) return
@@ -117,7 +119,7 @@ export function useScriptChoices(owner: MaybeRefOrGetter<string | null>) {
     }
   }
 
-  watch([query, () => toValue(owner)], () => void load())
+  watch([query, () => JSON.stringify(toValue(space))], () => void load())
 
   return { search, scripts, loading, loaded, error, load }
 }

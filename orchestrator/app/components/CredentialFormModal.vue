@@ -5,21 +5,26 @@ import { CREDENTIAL_NAME_MAX, CREDENTIAL_TOKEN_MAX, CREDENTIAL_USERNAME_MAX, cre
 import type { CreateCredentialBody, UpdateCredentialBody } from '#shared/schemas/tasks'
 import type { GitCredential } from '#shared/types/credentials'
 
-// Create or edit a git credential (docs/ui.md §5.19): kind gitToken, name, host[:port], username (default
-// x-access-token) and the token as a password input; when editing, an empty token keeps the stored one unless the
-// host changes (a token is bound to its host, so a new host needs it again). Tokens are never shown again.
-const props = defineProps<{
+// Create or edit a git credential (docs/ui.md §5.19): the group (create only; the space it lives in, default the space
+// the list shows; moving is a separate action), kind gitToken, name, host[:port], username (default x-access-token)
+// and the token as a password input; when editing, an empty token keeps the stored one unless the host changes (a
+// token is bound to its host, so a new host needs it again). Tokens are never shown again.
+const props = withDefaults(defineProps<{
   credential: GitCredential | null
+  /** the space a new credential is created in by default (a group id, or null for personal) */
+  groupId?: string | null
   actions: {
     createCredential: (body: CreateCredentialBody) => Promise<GitCredential>
     updateCredential: (credentialId: string, body: UpdateCredentialBody) => Promise<GitCredential>
   }
-}>()
+}>(), { groupId: null })
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ saved: [credential: GitCredential] }>()
 
 const editing = computed(() => props.credential !== null)
 const state = reactive({ name: '', host: '', username: 'x-access-token', token: '' })
+const group = ref<string | null>(null)
+const { groups } = useGroups()
 /** Editing with a host other than the stored one (compared normalised, as the API does). */
 const hostChanged = computed(() => {
   if (!props.credential) return false
@@ -53,6 +58,7 @@ watch(open, (value) => {
     username: props.credential?.username ?? 'x-access-token',
     token: '',
   })
+  group.value = props.groupId
 }, { immediate: true })
 
 async function submit(event: FormSubmitEvent<{ name: string; host: string; username: string; token: string }>): Promise<void> {
@@ -73,13 +79,15 @@ async function submit(event: FormSubmitEvent<{ name: string; host: string; usern
       }
       saved = await props.actions.updateCredential(props.credential.id, changes)
     } else {
-      saved = await props.actions.createCredential({ kind: 'gitToken', name: form.name, host: form.host, username: form.username, token: form.token })
+      saved = await props.actions.createCredential({ kind: 'gitToken', name: form.name, host: form.host, username: form.username, token: form.token, group: group.value })
     }
     open.value = false
     emit('saved', saved)
   } catch (cause) {
     const apiError = toApiError(cause)
-    error.value = apiError.code === 'alreadyExists' ? 'A credential with this name already exists.' : apiError.message
+    error.value = apiError.code === 'alreadyExists'
+      ? `A credential with this name already exists in ${spaceLabel(props.credential ? props.credential.groupId : group.value, groups.value)}.`
+      : apiError.message
   } finally {
     saving.value = false
   }
@@ -93,6 +101,7 @@ async function submit(event: FormSubmitEvent<{ name: string; host: string; usern
     </template>
     <template #body>
       <UForm id="credential-form" :schema="schema" :state="state" class="space-y-3" @submit="submit">
+        <GroupSelect v-if="!editing" v-model="group" help="A group credential is usable by every member for the group's git tasks." />
         <UFormField label="Name" name="name" required>
           <UInput v-model="state.name" autocomplete="off" class="w-full" placeholder="github" />
         </UFormField>

@@ -51,6 +51,7 @@ export const SIDEBAR_GROUPS: readonly NavigationGroup[] = [
     links: [
       { label: 'Nodes', to: '/admin/nodes', icon: 'i-lucide-server', visible: 'admin', badge: 'offlineNodes' },
       { label: 'Users', to: '/admin/users', icon: 'i-lucide-users', visible: 'admin' },
+      { label: 'Groups', to: '/admin/groups', icon: 'i-lucide-group', visible: 'admin' },
       { label: 'Admin tools', to: '/admin/tools', icon: 'i-lucide-wrench', visible: 'admin' },
     ],
   },

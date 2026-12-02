@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// Editor (docs/ui.md §5.17): the state of the caller's browser editor, with "Open editor" and "Stop editor".
+// Editor (docs/ui.md §5.17): the state of the caller's browser editor, its mounted group workspaces, with "Open editor"
+// and "Stop editor"; a notice when the caller's groups changed since it started (the editor page restarts it).
 const { status, state, live, stopping, pollIntervalMs, load, stop } = useEditor()
 const { confirm } = useConfirm()
 const toast = useToast()
@@ -60,7 +61,8 @@ async function stopEditor(): Promise<void> {
     </div>
 
     <p class="text-xs text-muted">
-      A code-server in your browser on your own workspace, with the scantor CLI preinstalled.
+      A code-server in your browser on your own workspace, with the scantor CLI preinstalled. The workspaces of your
+      groups appear under <span class="font-mono">groups/</span>; group changes apply after a restart of the editor.
       <template v-if="idleText">It {{ idleText }}.</template>
     </p>
 
@@ -69,7 +71,21 @@ async function stopEditor(): Promise<void> {
       <dd><RelativeTime :value="status.startedAt" /></dd>
       <dt class="text-muted">Last activity</dt>
       <dd><RelativeTime :value="status.lastActivityAt" /></dd>
+      <template v-if="live && (status.groups ?? []).length > 0">
+        <dt class="text-muted">Group workspaces</dt>
+        <dd class="font-mono">{{ (status.groups ?? []).map((group) => group.name).join(', ') }}</dd>
+      </template>
     </dl>
+
+    <UAlert
+      v-if="live && status?.restartRequired"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-group"
+      title="Your groups changed"
+      description="The editor shows the group workspaces it mounted when it started. Restart it on the editor page to see your current groups."
+      :actions="[{ label: 'Open editor', color: 'neutral', variant: 'outline', to: '/editor' }]"
+    />
 
     <UAlert
       v-if="status?.error && state === 'stopped'"

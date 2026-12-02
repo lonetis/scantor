@@ -36,6 +36,7 @@ const sourceUrl = computed(() => `/api/tasks/${encodeURIComponent(taskId.value)}
           <div class="flex min-w-0 items-center gap-2">
             <UButton :to="`/tasks/${taskId}?tab=revisions`" icon="i-lucide-arrow-left" color="neutral" variant="ghost" size="xs" aria-label="Back to the task" />
             <span class="font-mono font-semibold">{{ revision?.ref ?? 'Revision' }}</span>
+            <GroupBadge v-if="revision?.group" :group="revision.group" kind="tasks" />
             <StatusBadge v-if="revision" kind="revision" :state="revision.state" />
             <UBadge v-if="revision?.privileged" label="privileged" color="warning" variant="outline" size="xs" icon="i-lucide-shield-alert" />
           </div>

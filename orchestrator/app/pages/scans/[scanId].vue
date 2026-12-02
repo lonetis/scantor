@@ -4,11 +4,10 @@
 // Results, query, exports and the drawer are components of the results area.
 const route = useRoute()
 const router = useRouter()
-const api = useApi()
-const { isAdmin } = useAuth()
 
 const scanId = computed(() => String(route.params.scanId))
 const { scan, error, loaded, polling, refresh, set } = useScan(scanId)
+const users = useUserLabels()
 
 useHead({ title: computed(() => `${scan.value?.name || (scan.value ? `Scan ${shortId(scan.value.id)}` : 'Scan')} · scantor`) })
 
@@ -38,15 +37,6 @@ const scanRef = computed(() => scan.value)
 const actions = useScanActions(scanRef, { onChanged: set })
 const canResume = computed(() => actions.available.value.has('resume'))
 
-// Owner (admins).
-const ownerEmail = ref<string | null | undefined>(undefined)
-watch(() => scan.value?.userId, async (userId) => {
-  if (!isAdmin.value || !userId) return
-  ownerEmail.value = null
-  const owner = await api<User>(`/api/users/${encodeURIComponent(userId)}`, { background: true }).catch(() => null)
-  ownerEmail.value = owner?.email ?? null
-}, { immediate: true })
-
 // Workers tab.
 const NON_TERMINAL_WORKER_STATES: WorkerState[] = ['pending', 'assigned', 'pulling', 'starting', 'running', 'backoff', 'draining']
 const workerStateFilter = ref<WorkerState[]>([...NON_TERMINAL_WORKER_STATES])
@@ -72,10 +62,11 @@ const EVENT_TYPES = [
 const eventType = ref('all')
 const events = useEvents(scanId, { type: () => (eventType.value === 'all' ? null : eventType.value), enabled: () => tab.value === 'events' && scan.value !== null })
 
-// "Run script": choose one of the owner's scripts and open its run form with this scan preselected.
+// "Run script": choose one of the scripts of the scan's space and open its run form with this scan preselected.
 const runScriptOpen = ref(false)
 
 async function refreshAll(): Promise<void> {
+  users.refresh()
   await refresh()
   if (tab.value === 'workers') await Promise.all([workers.refresh(), refreshInflight()])
   if (tab.value === 'events') await events.refresh()
@@ -114,7 +105,7 @@ async function refreshAll(): Promise<void> {
         v-if="loaded && !scan && error"
         icon="i-lucide-radar"
         :title="error.code === 'notFound' ? 'Scan not found' : 'The scan could not be loaded'"
-        :description="error.code === 'notFound' ? 'It does not exist or belongs to someone else.' : error.message"
+        :description="error.code === 'notFound' ? 'It does not exist, or it is in a space you cannot access: a personal space of another user, or a group you are not a member of.' : error.message"
         action-label="All scans"
         action-to="/scans"
       />
@@ -122,7 +113,7 @@ async function refreshAll(): Promise<void> {
 
       <div v-else class="space-y-6">
         <div class="space-y-3">
-          <ScanHeader :scan="scan" :owner-email="isAdmin ? ownerEmail : undefined" />
+          <ScanHeader :scan="scan" />
           <ScanControls :scan="scan" @changed="set" />
         </div>
 

@@ -24,7 +24,7 @@ const source = computed({
 const folderKey = computed(() => `${props.task.id}@${props.revision ?? 'workspace'}`)
 const list = () => actions.listFiles(props.task.id, { path: '', recursive: true, revision: props.revision })
 const read = (path: string) => actions.readFile(props.task.id, path, props.revision)
-const editorTo = computed(() => (props.editorEnabled ? `/editor?task=${encodeURIComponent(props.task.name)}` : null))
+const editorTo = computed(() => (props.editorEnabled ? editorLink('task', props.task) : null))
 </script>
 
 <template>

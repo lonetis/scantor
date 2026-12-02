@@ -1,11 +1,13 @@
 <script setup lang="ts">
-// "Run script" of the scan page: searches the scripts of the scan's owner (a script run reads only scans of the
-// script's owner) and opens the chosen script's runs tab with this scan preselected.
-const props = defineProps<{ scan: Pick<Scan, 'id' | 'userId' | 'name'> }>()
+// "Run script" of the scan page: searches the scripts of the scan's space (a script run reads only scans of the
+// script's own space: a group's scripts read that group's scans, personal scripts the personal scans) and opens the
+// chosen script's runs tab with this scan preselected.
+const props = defineProps<{ scan: Pick<Scan, 'id' | 'name' | 'groupId' | 'ownerId' | 'group'> }>()
 const open = defineModel<boolean>('open', { default: false })
 
-const owner = computed(() => (open.value ? props.scan.userId : null))
-const choices = useScriptChoices(owner)
+const space = computed(() => (open.value ? { groupId: props.scan.groupId, ownerId: props.scan.ownerId } : null))
+const choices = useScriptChoices(space)
+const spaceText = computed(() => (props.scan.group ? `the group ${props.scan.group.name}` : 'the personal space of the scan'))
 
 function targetOf(script: Script): string {
   return `/scripts/${script.id}?tab=runs&scan=${encodeURIComponent(props.scan.id)}`
@@ -16,7 +18,7 @@ function targetOf(script: Script): string {
   <UModal
     v-model:open="open"
     title="Run script"
-    :description="`Choose a script to evaluate ${scan.name || `scan ${shortId(scan.id)}`}.`"
+    :description="`Choose a script of ${spaceText} to evaluate ${scan.name || `scan ${shortId(scan.id)}`}.`"
     :ui="{ content: 'sm:max-w-lg' }"
     :content="dialogContent"
   >
@@ -40,9 +42,9 @@ function targetOf(script: Script): string {
           v-else-if="choices.loaded.value"
           icon="i-lucide-file-code-2"
           :title="choices.search.value.trim() ? 'No script matches' : 'No scripts yet'"
-          description="A script reads the results and files of your scans and computes a summary or output files."
+          :description="`A script reads the results and files of the scans of its space and computes a summary or output files. Only scripts of ${spaceText} can read this scan.`"
           action-label="New script"
-          action-to="/scripts/new"
+          :action-to="scan.groupId ? `/scripts/new?group=${scan.groupId}` : '/scripts/new'"
           action-icon="i-lucide-plus"
         />
       </div>

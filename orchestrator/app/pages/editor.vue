@@ -1,18 +1,20 @@
 <script setup lang="ts">
 // Editor (docs/ui.md §5.10): the caller's code-server, embedded from the separate editor origin. Every iframe load
 // and every new tab uses a fresh one-time session URL (createEditorSession; valid 60 s, single use). `?task=<name>`
-// opens that task's folder, `?script=<name>` that script's folder. Visiting the page opens the editor, unless its last
-// start failed (then the error and "Retry" are shown) or the user stopped it here. The editor origin is internal, so
-// the page is not served through the tunnel URL.
+// opens that task's folder, `?script=<name>` that script's folder; with `&group=<group name>` the folder of a group
+// task or script (the editor mounts the workspace of every group of the caller at /home/coder/groups/<name> when it
+// starts). When the caller's groups changed since the start (`restartRequired`), a notice offers "Restart editor".
+// Visiting the page opens the editor, unless its last start failed (then the error and "Retry" are shown) or the user
+// stopped it here. The editor origin is internal, so the page is not served through the tunnel URL.
 definePageMeta({ tunnel: false })
 useHead({ title: 'Editor · scantor' })
 
-type Phase = 'loading' | 'starting' | 'ready' | 'stopped' | 'failed' | 'busy' | 'taskMissing' | 'scriptMissing'
+type Phase = 'loading' | 'starting' | 'ready' | 'stopped' | 'failed' | 'busy' | 'taskMissing' | 'scriptMissing' | 'groupNotMounted'
 
 const route = useRoute()
 const toast = useToast()
 const { confirm } = useConfirm()
-const { status, state, live, stopping, pollIntervalMs, load, openSession, stop } = useEditor()
+const { status, state, live, stopping, pollIntervalMs, load, openSession, stop, restart } = useEditor()
 
 const phase = ref<Phase>('loading')
 const frameUrl = ref<string | null>(null)
@@ -23,11 +25,22 @@ const opening = ref(false)
 
 const task = computed(() => (typeof route.query.task === 'string' && route.query.task !== '' ? route.query.task : null))
 const script = computed(() => (!task.value && typeof route.query.script === 'string' && route.query.script !== '' ? route.query.script : null))
+const group = computed(() => (typeof route.query.group === 'string' && route.query.group !== '' ? route.query.group : null))
 /** The folder the session opens: `?task=` wins over `?script=` (the API accepts only one of them). */
 const folder = computed<EditorFolder | null>(() => {
-  if (task.value) return { kind: 'task', name: task.value }
-  if (script.value) return { kind: 'script', name: script.value }
+  if (task.value) return { kind: 'task', name: task.value, group: group.value }
+  if (script.value) return { kind: 'script', name: script.value, group: group.value }
   return null
+})
+/** The group workspaces the running editor mounts, and whether the caller's groups changed since it started. */
+const mountedGroups = computed(() => status.value?.groups ?? [])
+const restartRequired = computed(() => live.value && status.value?.restartRequired === true)
+const restarting = ref(false)
+const missingText = computed(() => {
+  const kind = folder.value?.kind === 'script' ? 'scripts' : 'tasks'
+  return group.value
+    ? `The group ${group.value} has no ${kind.slice(0, -1)} of this name, or you are not a member of it. Open the editor on your whole workspace instead.`
+    : `None of your personal ${kind} has this name. Open the editor on your whole workspace instead.`
 })
 const idleText = computed(() => idleTimeoutText(status.value?.idleTimeoutMs))
 
@@ -40,6 +53,11 @@ function fail(error: unknown): void {
   // `?task=` or `?script=` names no task or script of the caller: retrying cannot help, opening the workspace root can.
   if (apiError.code === 'notFound' && folder.value) {
     phase.value = folder.value.kind === 'script' ? 'scriptMissing' : 'taskMissing'
+    return
+  }
+  // A group joined after the editor started is not mounted yet: a restart mounts it.
+  if (apiError.code === 'invalidState' && apiError.details.restartRequired === true) {
+    phase.value = 'groupNotMounted'
     return
   }
   failure.value = apiError.message
@@ -118,6 +136,34 @@ async function openInNewTab(): Promise<void> {
   }
 }
 
+/** Stops the editor and starts it with the caller's current groups mounted, then opens the requested folder again. */
+async function restartEditor(): Promise<void> {
+  const confirmed = await confirm({
+    title: 'Restart editor',
+    description: 'Open editor tabs disconnect and reconnect after the start; unsaved changes in them are lost. The files in your workspaces stay.',
+    confirmLabel: 'Restart editor',
+    confirmColor: 'warning',
+  })
+  if (!confirmed) return
+  restarting.value = true
+  failure.value = null
+  frameUrl.value = null
+  try {
+    const session = await restart(folder.value)
+    if (session.editor.state === 'running') {
+      frameUrl.value = session.url
+      frameStartedAt.value = session.editor.startedAt
+      phase.value = 'ready'
+    } else {
+      phase.value = 'starting'
+    }
+  } catch (error) {
+    fail(error)
+  } finally {
+    restarting.value = false
+  }
+}
+
 async function stopEditor(): Promise<void> {
   const confirmed = await confirm({
     title: 'Stop editor',
@@ -147,9 +193,22 @@ async function stopEditor(): Promise<void> {
         </template>
         <template #trailing>
           <StatusBadge v-if="state" kind="editor" :state="state" />
+          <UTooltip v-if="live && mountedGroups.length > 0" :text="`Group workspaces under /home/coder/groups: ${mountedGroups.map((item) => item.name).join(', ')}`">
+            <UBadge :label="plural(mountedGroups.length, 'group')" icon="i-lucide-group" color="neutral" variant="soft" size="sm" data-testid="editor-groups" />
+          </UTooltip>
           <span v-if="idleText" class="hidden text-xs text-muted sm:inline">{{ idleText }}</span>
         </template>
         <template #right>
+          <UButton
+            v-if="restartRequired"
+            label="Restart editor"
+            icon="i-lucide-refresh-cw"
+            color="warning"
+            variant="soft"
+            size="sm"
+            :loading="restarting"
+            @click="restartEditor"
+          />
           <UButton
             label="Open in new tab"
             icon="i-lucide-external-link"
@@ -174,6 +233,16 @@ async function stopEditor(): Promise<void> {
     </template>
 
     <template #body>
+      <UAlert
+        v-if="restartRequired && phase === 'ready'"
+        class="m-2 w-auto"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-group"
+        title="Your groups changed"
+        description="The editor shows the group workspaces it mounted when it started. Restart it to see your current groups."
+        data-testid="editor-restart-notice"
+      />
       <iframe
         v-if="phase === 'ready' && frameUrl"
         :key="frameUrl"
@@ -208,7 +277,7 @@ async function stopEditor(): Promise<void> {
           variant="subtle"
           icon="i-lucide-folder-x"
           :title="`Task “${task}” was not found`"
-          description="None of your tasks has this name. Open the editor on your whole workspace instead."
+          :description="missingText"
           :actions="[{ label: 'Open workspace', color: 'neutral', variant: 'outline', loading: opening, onClick: () => { void openWorkspace() } }]"
         />
 
@@ -219,8 +288,19 @@ async function stopEditor(): Promise<void> {
           variant="subtle"
           icon="i-lucide-folder-x"
           :title="`Script “${script}” was not found`"
-          description="None of your scripts has this name. Open the editor on your whole workspace instead."
+          :description="missingText"
           :actions="[{ label: 'Open workspace', color: 'neutral', variant: 'outline', loading: opening, onClick: () => { void openWorkspace() } }]"
+        />
+
+        <UAlert
+          v-else-if="phase === 'groupNotMounted'"
+          class="max-w-lg"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-group"
+          :title="`The group ${group ?? ''} is not in the editor yet`"
+          description="The editor mounts the workspaces of your groups when it starts, and you joined this group later. Restart the editor to open the folder."
+          :actions="[{ label: 'Restart editor', color: 'warning', variant: 'outline', loading: restarting, onClick: () => { void restartEditor() } }]"
         />
 
         <UAlert
@@ -238,7 +318,7 @@ async function stopEditor(): Promise<void> {
           v-else
           icon="i-lucide-code"
           title="The editor is stopped"
-          description="Open it to edit your tasks and scripts in the browser. Your workspace files are kept while it is stopped."
+          description="Open it to edit your tasks and scripts, and those of your groups, in the browser. Your workspace files are kept while it is stopped."
           action-label="Open editor"
           action-icon="i-lucide-play"
           @action="open"

@@ -18,7 +18,9 @@ const props = withDefaults(defineProps<{
   /** `configInvalid` issues of the whole request (JSON pointers); only this form's part is used. */
   serverIssues?: readonly PointerIssue[]
   disabled?: boolean
-}>(), { name: undefined, uploadPaths: () => [], serverIssues: () => [], disabled: false })
+  /** the space of the resource being created, whose uploads upload fields offer; null: the caller's personal space */
+  uploadSpace?: SpaceOf | null
+}>(), { name: undefined, uploadPaths: () => [], serverIssues: () => [], disabled: false, uploadSpace: null })
 
 const model = defineModel<Record<string, unknown>>({ default: () => ({}) })
 
@@ -47,6 +49,7 @@ const rendered = new Map<string, number>()
 provideSchemaFormContext({
   root: rootSchema,
   uploadPaths: computed(() => props.uploadPaths),
+  uploadSpace: computed(() => props.uploadSpace),
   disabled: computed(() => props.disabled),
   register: (path) => rendered.set(path, (rendered.get(path) ?? 0) + 1),
   unregister: (path) => {

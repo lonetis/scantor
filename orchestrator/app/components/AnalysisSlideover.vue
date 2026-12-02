@@ -53,8 +53,9 @@ async function load(): Promise<void> {
 // Separate sources, so a new `scan` object of the same scan (every poll of the page) does not reload the analysis.
 watch([() => props.scan.id, seq], () => void load(), { immediate: true })
 
-// The describe output names where FileRefs live in the result (`fileRefPaths`).
-const revisionPath = computed(() => (open.value ? `/api/tasks/${props.scan.task.id}/revisions/${props.scan.revision.id}` : null))
+// The describe output names where FileRefs live in the result (`fileRefPaths`); the revision is read through the scan
+// (getScanRevision), which works also when the task is in a space the caller cannot access.
+const revisionPath = computed(() => (open.value ? `/api/scans/${encodeURIComponent(props.scan.id)}/revision` : null))
 const { data: revision } = useApiFetch<Revision>(revisionPath, { toast: false })
 const resultFiles = computed(() => {
   const result = analysis.value?.result

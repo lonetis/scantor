@@ -16,6 +16,7 @@ const scriptId = computed(() => String(route.params.scriptId))
 const runId = computed(() => String(route.params.runId))
 const detail = useScriptRun(runId)
 const run = detail.run
+const users = useUserLabels()
 const active = detail.active
 const log = useScriptRunLog(runId, {
   ready: () => run.value !== null,
@@ -54,6 +55,7 @@ async function onRestarted(next: ScriptRun): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
+  users.refresh()
   await Promise.all([detail.refresh(), log.refresh()])
 }
 
@@ -93,6 +95,7 @@ function formatTimeout(ms: number | null): string {
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <UButton :to="`/scripts/${scriptId}?tab=runs`" icon="i-lucide-arrow-left" color="neutral" variant="ghost" size="xs" aria-label="Back to the script" />
             <span class="truncate font-mono font-semibold">{{ run?.scriptName ?? 'Script run' }}</span>
+            <GroupBadge v-if="run?.group" :group="run.group" kind="scripts" />
             <IdChip v-if="run" :id="run.id" copy-label="Copy script run id" />
             <StatusBadge v-if="run" kind="scriptRun" :state="run.state" />
           </div>
@@ -165,7 +168,7 @@ function formatTimeout(ms: number | null): string {
 
       <div v-if="run" class="space-y-6">
         <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-muted">
-          <span>created <RelativeTime :value="run.createdAt" /></span>
+          <span>created <RelativeTime :value="run.createdAt" /> by {{ users.label(run.userId, run.groupId) }}</span>
           <span v-if="run.startedAt">started <RelativeTime :value="run.startedAt" /></span>
           <span v-if="run.finishedAt">finished <RelativeTime :value="run.finishedAt" /></span>
           <span v-if="durationMs !== null">ran <DurationText :ms="durationMs" /></span>

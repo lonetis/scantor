@@ -2,7 +2,7 @@
 import { restartScanBody } from '#shared/schemas/scans'
 
 // Restart a scan (docs/ui.md §5.13 "Restart"): a new scan with the same revision, configs (secrets are copied on the
-// server) and settings; name, workers and processes can be changed.
+// server) and settings in the same space as the original; name, workers and processes can be changed.
 const props = defineProps<{ scan: Scan | ScanSummary, saving?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ submit: [values: { name?: string, settings?: { workers?: number, processes?: number } }] }>()
@@ -36,7 +36,13 @@ function submit(): void {
 </script>
 
 <template>
-  <UModal v-model:open="open" title="Restart scan" description="Creates a new scan of the same revision with the same configuration." :ui="{ content: 'sm:max-w-md' }" :content="dialogContent">
+  <UModal
+    v-model:open="open"
+    title="Restart scan"
+    :description="`Creates a new scan of the same revision with the same configuration, in ${scan.group ? `the group ${scan.group.name}` : 'the same personal space'}.`"
+    :ui="{ content: 'sm:max-w-md' }"
+    :content="dialogContent"
+  >
     <template #close="{ ui }">
       <CloseButton :class="ui.close()" />
     </template>

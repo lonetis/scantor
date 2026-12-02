@@ -1,30 +1,35 @@
 <script setup lang="ts">
 import { refDebounced } from '@vueuse/core'
 
-// Tasks list (docs/ui.md §5.5): search, language filter, an admin-only "Only mine" switch, the table and "Load
-// more". Polls every 30 s while visible.
+// Tasks list (docs/ui.md §5.5): search, language filter, the group filter (`?group=`), the table and "Load more".
+// Polls every 30 s while visible.
 useHead({ title: 'Tasks · scantor' })
 
-const { user, isAdmin } = useAuth()
 const { languages } = useLanguages()
 
 const search = ref('')
 const debouncedSearch = refDebounced(search, 300)
 const language = ref<string>('all')
-const onlyMine = ref(false)
+const group = useGroupFilter({ syncQuery: true })
 
 const filters = computed<TaskFilters>(() => ({
   q: debouncedSearch.value,
   language: language.value === 'all' ? null : language.value,
-  userId: isAdmin.value && onlyMine.value ? (user.value?.id ?? null) : null,
+  space: group.query.value,
 }))
 const tasks = useTasks(filters)
+const users = useUserLabels()
+
+async function refresh(): Promise<void> {
+  users.refresh()
+  await tasks.refresh()
+}
 
 const languageItems = computed(() => [
   { label: 'All languages', value: 'all' },
   ...(languages.value ?? []).map((item) => ({ label: item.title, value: item.language })),
 ])
-const hasFilters = computed(() => Boolean(debouncedSearch.value.trim()) || language.value !== 'all' || onlyMine.value)
+const hasFilters = computed(() => Boolean(debouncedSearch.value.trim()) || language.value !== 'all' || group.active.value)
 </script>
 
 <template>
@@ -35,7 +40,7 @@ const hasFilters = computed(() => Boolean(debouncedSearch.value.trim()) || langu
           <SidebarCollapseButton />
         </template>
         <template #right>
-          <RefreshButton :loading="tasks.loading.value || tasks.refreshing.value" @click="tasks.refresh()" />
+          <RefreshButton :loading="tasks.loading.value || tasks.refreshing.value" @click="refresh()" />
           <UButton to="/tasks/new" label="New task" icon="i-lucide-plus" size="sm" />
         </template>
       </UDashboardNavbar>
@@ -43,7 +48,7 @@ const hasFilters = computed(() => Boolean(debouncedSearch.value.trim()) || langu
         <div class="flex w-full flex-wrap items-center gap-2">
           <UInput v-model="search" icon="i-lucide-search" placeholder="Search tasks" aria-label="Search tasks" size="sm" class="w-full max-w-xs" />
           <USelect v-model="language" :items="languageItems" size="sm" class="w-44" aria-label="Language" />
-          <USwitch v-if="isAdmin" v-model="onlyMine" label="Only mine" size="sm" />
+          <GroupFilter v-model="group.filter.value" />
         </div>
       </UDashboardToolbar>
     </template>
@@ -67,7 +72,7 @@ const hasFilters = computed(() => Boolean(debouncedSearch.value.trim()) || langu
         action-icon="i-lucide-plus"
       />
       <template v-else>
-        <TaskTable :tasks="tasks.items.value" :loading="tasks.loading.value && !tasks.loaded.value" :show-owner="isAdmin" />
+        <TaskTable :tasks="tasks.items.value" :loading="tasks.loading.value && !tasks.loaded.value" />
         <LoadMoreButton :has-more="tasks.hasMore.value" :loading="tasks.loading.value" @load="tasks.loadMore()" />
       </template>
     </template>

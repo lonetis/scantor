@@ -1,7 +1,10 @@
 <script setup lang="ts">
 // Upload a task folder (docs/ui.md §5.6): a .tar.gz (the CLI's `scantor push` is the main path), "Publish a revision"
-// (default on), "Replace unpublished changes" (force) and an optional message. 409 workspaceDirty offers
-// "Replace anyway"; manifest and path errors are shown inline.
+// (default on), "Replace unpublished changes" (force) and an optional message. The manifest's name is looked up and
+// created in `groupId`'s space (`?group=`; null: the caller's personal space). 409 workspaceDirty (a task of that
+// space with unpublished changes, or in a group an untracked folder of that name) offers "Replace anyway"; manifest and
+// path errors are shown inline.
+const props = withDefaults(defineProps<{ groupId?: string | null }>(), { groupId: null })
 const emit = defineEmits<{ uploaded: [result: UploadTaskResult] }>()
 
 const actions = useTaskActions()
@@ -22,7 +25,7 @@ async function upload(options: { force?: boolean } = {}): Promise<void> {
   dirty.value = false
   manifestErrors.value = []
   try {
-    const result = await actions.uploadTask(file.value, { publish: publish.value, force: options.force ?? force.value, message: message.value })
+    const result = await actions.uploadTask(file.value, { publish: publish.value, force: options.force ?? force.value, message: message.value, group: props.groupId })
     emit('uploaded', result)
   } catch (cause) {
     const apiError = toApiError(cause)

@@ -117,7 +117,13 @@ async function submit(_event: FormSubmitEvent<unknown>): Promise<void> {
     <section aria-labelledby="script-run-scans" class="space-y-2">
       <h3 id="script-run-scans" class="section-label">Scans</h3>
       <UFormField name="scans" required help="The scans whose results and files the script reads.">
-        <ScriptScanPicker v-model="state.scans" :owner="script.userId" :initial="initialScans" :disabled="submitting !== null" />
+        <ScriptScanPicker
+          v-model="state.scans"
+          :space="{ groupId: script.groupId, ownerId: script.ownerId }"
+          :group="script.group"
+          :initial="initialScans"
+          :disabled="submitting !== null"
+        />
       </UFormField>
     </section>
 

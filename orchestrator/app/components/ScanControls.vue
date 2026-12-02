@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Lifecycle controls of a scan (docs/ui.md §5.13 "Controls"): availability from scanActions() (the server's own
-// table); a disabled control explains why in its tooltip. Retry-failed follows its job inline.
+// table); a disabled control explains why in its tooltip. Retry-failed follows its job inline. "Move scan" moves the scan
+// into another space (every state but deleting and deleted).
 const props = defineProps<{ scan: Scan }>()
 const emit = defineEmits<{ changed: [scan: Scan] }>()
 
@@ -10,12 +11,13 @@ const actions = useScanActions(scanRef, { onChanged: (next) => emit('changed', n
 const scaleOpen = ref(false)
 const restartOpen = ref(false)
 const exportOpen = ref(false)
+const moveOpen = ref(false)
 const retryJobId = ref<string | null>(null)
 const { job: retryJob, percent: retryPercent, settled: retrySettled } = useJob(retryJobId)
 
 const retryable = computed(() => props.scan.stats.failed + props.scan.stats.lost > 0)
 
-const REASONS: Record<ScanAction | 'export', string> = {
+const REASONS: Record<ScanAction | 'export' | 'move', string> = {
   pause: 'Only running scans can be paused',
   resume: 'Only paused scans can be resumed',
   scale: 'Only creating, running or paused scans can be scaled',
@@ -24,6 +26,7 @@ const REASONS: Record<ScanAction | 'export', string> = {
   restart: 'Deleted scans cannot be restarted',
   delete: 'Only completed, failed or cancelled scans can be deleted',
   export: 'Deleted scans have no results',
+  move: 'Deleted scans cannot be moved',
 }
 
 function allowed(action: ScanAction): boolean {
@@ -32,9 +35,10 @@ function allowed(action: ScanAction): boolean {
 }
 
 const exportAllowed = computed(() => props.scan.state !== 'deleting' && props.scan.state !== 'deleted')
+const moveAllowed = exportAllowed
 
 interface Control {
-  key: ScanAction | 'export'
+  key: ScanAction | 'export' | 'move'
   label: string
   icon: string
   color: 'neutral' | 'error' | 'primary' | 'warning'
@@ -50,6 +54,7 @@ const controls = computed<Control[]>(() => [
   { key: 'retryFailed', label: 'Retry failed analyses', icon: 'i-lucide-rotate-ccw', color: 'neutral', enabled: allowed('retryFailed'), run: () => void retry() },
   { key: 'restart', label: 'Restart scan', icon: 'i-lucide-refresh-cw', color: 'neutral', enabled: allowed('restart'), run: () => (restartOpen.value = true) },
   { key: 'export', label: 'Export results', icon: 'i-lucide-download', color: 'neutral', enabled: exportAllowed.value, run: () => (exportOpen.value = true) },
+  { key: 'move', label: 'Move scan', icon: 'i-lucide-folder-input', color: 'neutral', enabled: moveAllowed.value, run: () => (moveOpen.value = true) },
   { key: 'delete', label: 'Delete scan', icon: 'i-lucide-trash-2', color: 'error', enabled: allowed('delete'), run: () => void remove() },
 ])
 
@@ -102,5 +107,12 @@ async function restart(values: { name?: string, settings?: { workers?: number, p
     <ScaleModal v-model:open="scaleOpen" :scan="scan" :saving="actions.busy.value === 'scale'" @submit="scale" />
     <RestartModal v-model:open="restartOpen" :scan="scan" :saving="actions.busy.value === 'restart'" @submit="restart" />
     <ExportModal v-if="exportOpen" v-model:open="exportOpen" :scan="scan" />
+    <MoveModal
+      v-model:open="moveOpen"
+      kind="scan"
+      :resource="scan"
+      :name="scan.name || `Scan ${shortId(scan.id)}`"
+      @moved="(moved: Scan) => emit('changed', moved)"
+    />
   </div>
 </template>

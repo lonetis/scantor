@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import type { TableColumn, TableRow } from '@nuxt/ui'
 
-// The tasks list (docs/ui.md §5.5): name, language, source, latest revision, unpublished changes, privileged,
-// revision count, owner (admins) and last update. A row opens the task.
+// The tasks list (docs/ui.md §5.5): name, group (the space; a badge linking to the filtered list), language, source,
+// latest revision, unpublished changes, privileged, revision count, the creator (admins, and members for group tasks)
+// and last update. A row opens the task.
 const props = withDefaults(defineProps<{
   tasks: Task[]
   loading?: boolean
-  showOwner?: boolean
   compact?: boolean
-}>(), { loading: false, showOwner: false, compact: false })
+}>(), { loading: false, compact: false })
+
+const { user, isAdmin } = useAuth()
+const users = useUserLabels()
+const showCreator = computed(() => !props.compact && (isAdmin.value || props.tasks.some((task) => task.groupId !== null)))
 
 const table = useTemplateRef('table')
 const getRowId = tableRowId((task: Task) => task.id)
@@ -23,11 +27,12 @@ const SOURCE_ICONS: Record<string, string> = {
 const columns = computed<TableColumn<Task>[]>(() => {
   const all: (TableColumn<Task> | false)[] = [
     { accessorKey: 'name', header: 'Name' },
+    { id: 'group', header: 'Group' },
     { accessorKey: 'language', header: 'Language' },
     !props.compact && { id: 'source', header: 'Source' },
     { id: 'latestRevision', header: 'Latest revision' },
     !props.compact && { accessorKey: 'revisionCount', header: 'Revisions' },
-    props.showOwner && { accessorKey: 'userId', header: 'Owner' },
+    showCreator.value && { accessorKey: 'userId', header: 'Created by' },
     { accessorKey: 'updatedAt', header: 'Updated' },
   ]
   return all.filter((column): column is TableColumn<Task> => column !== false)
@@ -67,6 +72,13 @@ function open(_event: Event, row: TableRow<Task>): void {
       </div>
       <p v-if="row.original.description && !compact" class="max-w-md truncate text-xs text-muted">{{ row.original.description }}</p>
     </template>
+    <template #group-cell="{ row }">
+      <GroupBadge
+        :group="row.original.group"
+        kind="tasks"
+        :owner-label="isAdmin && row.original.ownerId && row.original.ownerId !== user?.id ? users.label(row.original.ownerId) : null"
+      />
+    </template>
     <template #language-cell="{ row }">
       <UBadge :label="row.original.language" color="neutral" variant="soft" size="xs" />
     </template>
@@ -87,7 +99,7 @@ function open(_event: Event, row: TableRow<Task>): void {
       <span class="tabular-nums">{{ row.original.revisionCount }}</span>
     </template>
     <template #userId-cell="{ row }">
-      <IdChip :id="row.original.userId" :copy-label="`Copy owner id of task ${row.original.name}`" />
+      <span class="text-xs">{{ users.label(row.original.userId, row.original.groupId) }}</span>
     </template>
     <template #updatedAt-cell="{ row }">
       <RelativeTime :value="row.original.updatedAt" />

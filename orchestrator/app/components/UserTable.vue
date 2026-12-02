@@ -56,7 +56,7 @@ const columns: TableColumn<User>[] = [
   { id: 'status', header: 'Status' },
   { accessorKey: 'canRunPrivileged', header: 'Privileged' },
   { accessorKey: 'maxWorkers', header: 'Worker limit' },
-  { id: 'usage', header: 'Usage' },
+  { id: 'usage', header: 'Personal usage' },
   { accessorKey: 'createdAt', header: 'Created' },
   { id: 'actions', header: '', meta: { class: { td: 'text-end w-px' } } },
 ]
@@ -110,7 +110,7 @@ const columns: TableColumn<User>[] = [
       <span class="tabular-nums">{{ row.original.maxWorkers === 0 ? 'unlimited' : formatCount(row.original.maxWorkers) }}</span>
     </template>
     <template #usage-cell="{ row }">
-      <span class="text-xs text-muted tabular-nums" :title="`${row.original.usage.activeWorkers} active workers, ${row.original.usage.tasks} tasks, ${row.original.usage.scans} scans`">
+      <span class="text-xs text-muted tabular-nums" :title="`${row.original.usage.activeWorkers} active workers, ${row.original.usage.tasks} tasks, ${row.original.usage.scans} scans in the personal space`">
         {{ row.original.usage.activeWorkers }} workers · {{ row.original.usage.tasks }} tasks · {{ row.original.usage.scans }} scans
       </span>
     </template>

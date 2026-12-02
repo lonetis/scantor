@@ -2,10 +2,11 @@
 import type { TableColumn } from '@nuxt/ui'
 import type { GitCredential } from '#shared/types/credentials'
 
-// Git credentials (docs/ui.md §5.19): name, host, username, the token's last 4 characters, last use and creation;
-// edit and a two-step delete per row.
+// Git credentials (docs/ui.md §5.19) of one space: name, host, username, the token's last 4 characters, last use and
+// creation (with its creator in a group); edit, move and a two-step delete per row.
 withDefaults(defineProps<{ credentials: GitCredential[]; loading?: boolean }>(), { loading: false })
-const emit = defineEmits<{ edit: [credential: GitCredential]; delete: [credential: GitCredential] }>()
+const emit = defineEmits<{ edit: [credential: GitCredential]; move: [credential: GitCredential]; delete: [credential: GitCredential] }>()
+const users = useUserLabels()
 
 const table = useTemplateRef('table')
 const getRowId = tableRowId((credential: GitCredential) => credential.id)
@@ -61,11 +62,15 @@ const columns: TableColumn<GitCredential>[] = [
     </template>
     <template #createdAt-cell="{ row }">
       <RelativeTime :value="row.original.createdAt" />
+      <span v-if="row.original.groupId" class="ms-1 text-xs text-muted">by {{ users.label(row.original.userId, row.original.groupId) }}</span>
     </template>
     <template #actions-cell="{ row }">
       <div class="flex items-center justify-end gap-1">
         <UTooltip :text="`Edit credential ${row.original.name}`">
           <UButton icon="i-lucide-pencil" size="xs" color="neutral" variant="ghost" :aria-label="`Edit credential ${row.original.name}`" @click="emit('edit', row.original)" />
+        </UTooltip>
+        <UTooltip :text="`Move credential ${row.original.name}`">
+          <UButton icon="i-lucide-folder-input" size="xs" color="neutral" variant="ghost" :aria-label="`Move credential ${row.original.name}`" @click="emit('move', row.original)" />
         </UTooltip>
         <UTooltip :text="armed === row.original.id ? `Confirm deleting credential ${row.original.name}` : `Delete credential ${row.original.name}`">
           <UButton

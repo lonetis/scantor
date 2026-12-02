@@ -5,6 +5,7 @@ import type { ScriptRunLogLine, ScriptRunLogsPage } from '#shared/types/scripts'
 import { SCRIPT_RUN_LOG_STREAMS } from '#shared/utils/enums'
 import { toLogLines } from '../utils/ansi'
 import { shortId } from '../utils/format'
+import { inSpace, spaceQuery, type SpaceOf } from '../utils/groups'
 
 // Script runs (docs/api.md tag `script-runs`, docs/ui.md §5, §9): the run history of a script (10 s poll while its runs
 // tab is open), one run (2 s poll while it is active), its log read incrementally with `afterLine` (every 2 s until the
@@ -222,11 +223,12 @@ export function scanChoice(scan: Pick<ScanSummary, 'id' | 'name' | 'state'> & { 
 }
 
 /**
- * The scans the run form offers: the matches of `listScans?q=<typed text>` (debounced) among the scans of `owner` (a
- * script run reads only scans of the script's owner), plus the chosen scans, which stay items while the search shows
- * others. `resolve` loads scans by id (the `?scan=` prefill).
+ * The scans the run form offers: the matches of `listScans?q=<typed text>` (debounced) among the scans of `space` (a
+ * script run reads only scans of the script's own space: `group=<id>` for a group script, `userId=<owner>` for a
+ * personal one, never the script's creator, who may be another member), plus the chosen scans, which stay items while
+ * the search shows others. `resolve` loads scans by id (the `?scan=` prefill) and drops scans of another space.
  */
-export function useScanChoices(owner: MaybeRefOrGetter<string | null>) {
+export function useScanChoices(space: MaybeRefOrGetter<SpaceOf>) {
   const api = useApi()
   const search = ref('')
   const query = refDebounced(computed(() => search.value.trim().slice(0, SCAN_SEARCH_MAX_LENGTH)), SCAN_SEARCH_DEBOUNCE_MS)
@@ -241,7 +243,7 @@ export function useScanChoices(owner: MaybeRefOrGetter<string | null>) {
     loading.value = true
     try {
       const page = await api<Page<ScanSummary>>('/api/scans', {
-        query: apiQuery({ q: query.value || null, userId: toValue(owner), limit: SCAN_CHOICES_LIMIT }),
+        query: apiQuery({ q: query.value || null, ...spaceQuery(toValue(space)), limit: SCAN_CHOICES_LIMIT }),
         toast: false,
       })
       if (current !== generation) return
@@ -254,7 +256,7 @@ export function useScanChoices(owner: MaybeRefOrGetter<string | null>) {
     }
   }
 
-  watch([query, () => toValue(owner)], () => void load())
+  watch([query, () => JSON.stringify(toValue(space))], () => void load())
 
   const items = computed(() => [...chosen.value.filter((item) => !found.value.some((other) => other.id === item.id)), ...found.value])
 
@@ -270,7 +272,7 @@ export function useScanChoices(owner: MaybeRefOrGetter<string | null>) {
   /** Loads scans by id and keeps them as items; returns the ids that exist (the others are dropped). */
   async function resolve(ids: readonly string[]): Promise<string[]> {
     const loaded = await Promise.all(ids.map((id) =>
-      api<Scan>(`/api/scans/${encodeURIComponent(id)}`, { toast: false }).then(scanChoice, () => null),
+      api<Scan>(`/api/scans/${encodeURIComponent(id)}`, { toast: false }).then((scan) => (inSpace(scan, toValue(space)) ? scanChoice(scan) : null), () => null),
     ))
     const existing = loaded.filter((item): item is ScanChoice => item !== null)
     chosen.value = [...chosen.value.filter((item) => !existing.some((other) => other.id === item.id)), ...existing]

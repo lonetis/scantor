@@ -1,9 +1,11 @@
 <script setup lang="ts">
-// New scan (docs/ui.md §5.12). `?revision=<task>@<N>` preselects a revision.
+// New scan (docs/ui.md §5.12). `?revision=<task>@<N>` preselects a revision (`<task>` may be a qualified name
+// `<group>/<name>`), `?group=<id|personal>` the scan's group.
 useHead({ title: 'New scan · scantor' })
 
 const route = useRoute()
 const initialRevision = computed(() => (typeof route.query.revision === 'string' ? route.query.revision : null))
+const initialGroup = computed(() => (typeof route.query.group === 'string' && route.query.group !== '' ? route.query.group : null))
 </script>
 
 <template>
@@ -18,7 +20,7 @@ const initialRevision = computed(() => (typeof route.query.revision === 'string'
 
     <template #body>
       <div class="max-w-5xl">
-        <NewScanForm :initial-revision="initialRevision" />
+        <NewScanForm :initial-revision="initialRevision" :initial-group="initialGroup" />
       </div>
     </template>
   </UDashboardPanel>

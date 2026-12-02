@@ -1,7 +1,8 @@
 import type { EffectScope } from 'vue'
 
-// Singleton poll for the sidebar badges (docs/ui.md §3.2, §9): the caller's scans in creating/running/paused
-// and, for admins, the offline nodes. One poll for every consumer; it lives until the next full page load.
+// Singleton poll for the sidebar badges (docs/ui.md §3.2, §9): the scans of the caller's spaces (personal and the
+// caller's groups, `mine=true`, also for admins) in creating/running/paused and, for admins, the offline nodes. One poll
+// for every consumer; it lives until the next full page load.
 
 const SIDEBAR_POLL_MS = 15_000
 /** Largest page the list APIs return; a full page shows as "200+". */
@@ -20,10 +21,9 @@ export function useSidebarCounts() {
     scope = effectScope(true)
     scope.run(() => {
       const poll = usePoll(async () => {
-        const userId = user.value?.id
-        if (!userId) return
+        if (!user.value?.id) return
         const scans = await api<Page<ScanSummary>>('/api/scans', {
-          query: apiQuery({ state: [...ACTIVE_SCAN_STATES], userId, limit: COUNT_LIMIT }),
+          query: apiQuery({ state: [...ACTIVE_SCAN_STATES], mine: true, limit: COUNT_LIMIT }),
           background: true,
         })
         activeScans.value = scans.items.length

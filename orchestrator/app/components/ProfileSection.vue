@@ -3,11 +3,12 @@ import { z } from 'zod'
 import type { FormSubmitEvent } from '@nuxt/ui'
 import { updateAccountBody } from '#shared/schemas/account'
 
-// Profile (docs/ui.md §5.17): name via updateAccount, email via better-auth changeEmail; role and limits are
-// read-only.
+// Profile (docs/ui.md §5.17): name via updateAccount, email via better-auth changeEmail; role, the limits of the
+// personal space and the caller's groups (Account.groups, read fresh with the account) are read-only.
 const { account, load, set } = useCurrentUser()
 const { client } = useAuth()
 const api = useApi()
+const { byId } = useGroups()
 
 const nameState = reactive({ name: '' })
 const nameError = ref<string | null>(null)
@@ -80,9 +81,22 @@ async function saveEmail(event: FormSubmitEvent<z.output<typeof emailSchema>>): 
       <dt>Role</dt>
       <dd><UBadge :label="account.role" :color="account.role === 'admin' ? 'warning' : 'neutral'" variant="subtle" size="xs" /></dd>
       <dt>Privileged tasks</dt>
-      <dd>{{ account.canRunPrivileged ? 'allowed' : 'not allowed' }}</dd>
+      <dd>{{ account.canRunPrivileged ? 'allowed' : 'not allowed' }} <span class="text-xs text-muted">(personal space)</span></dd>
       <dt>Worker limit</dt>
-      <dd>{{ account.maxWorkers === 0 ? 'unlimited' : formatCount(account.maxWorkers) }}</dd>
+      <dd>{{ account.maxWorkers === 0 ? 'unlimited' : formatCount(account.maxWorkers) }} <span class="text-xs text-muted">(personal space)</span></dd>
+      <dt>Groups</dt>
+      <dd>
+        <div v-if="account.groups.length > 0" class="flex flex-wrap items-center gap-1" aria-label="Your groups">
+          <UTooltip
+            v-for="group in account.groups"
+            :key="group.id"
+            :text="byId(group.id)?.description || `${plural(byId(group.id)?.memberCount ?? 0, 'member')}`"
+          >
+            <span><GroupBadge :group="group" kind="tasks" /></span>
+          </UTooltip>
+        </div>
+        <span v-else class="text-xs text-dimmed">none; admins add you to groups</span>
+      </dd>
       <dt>Member since</dt>
       <dd><RelativeTime :value="account.createdAt" /></dd>
     </dl>

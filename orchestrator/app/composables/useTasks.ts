@@ -1,6 +1,8 @@
 import { refDebounced } from '@vueuse/core'
 import { computed, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import type { CreateTaskBody, ImportGitBody } from '#shared/schemas/tasks'
+import { isUuid, parseQualifiedName } from '#shared/utils/slug'
+import { notFoundError, qualifiedLabel, type SpaceListQuery } from '../utils/groups'
 
 // Tasks (docs/api.md §4.6–§4.8, docs/ui.md §5.5–§5.7, §9): the list (30 s poll), one task (10 s poll, 2 s while
 // its latest revision builds), its files, and the task mutations. Mutations that forms show inline pass
@@ -18,7 +20,8 @@ const TASK_CHOICES_LIMIT = 200
 export interface TaskFilters {
   q?: string
   language?: string | null
-  userId?: string | null
+  /** the space selector (groupFilterQuery): one group, the caller's personal space, or the caller's spaces */
+  space?: SpaceListQuery
 }
 
 export function useTasks(filters: MaybeRefOrGetter<TaskFilters>) {
@@ -26,7 +29,7 @@ export function useTasks(filters: MaybeRefOrGetter<TaskFilters>) {
   const list = useCursorList<Task>((cursor) => {
     const current = toValue(filters)
     return api<Page<Task>>('/api/tasks', {
-      query: apiQuery({ q: current.q?.trim() || null, language: current.language ?? null, userId: current.userId ?? null, cursor, limit: 50 }),
+      query: apiQuery({ q: current.q?.trim() || null, language: current.language ?? null, ...current.space, cursor, limit: 50 }),
       background: true,
     })
   })
@@ -67,10 +70,18 @@ export function useTask(taskId: MaybeRefOrGetter<string>) {
   return { task, error, refreshing: poll.running, refresh: poll.refresh }
 }
 
+/** The label of a task in a picker: `team-a/echo` for a group task, `echo` for a personal one (names repeat). */
+export function taskChoiceLabel(task: Pick<Task, 'name' | 'group'>): string {
+  return qualifiedLabel(task)
+}
+
 /**
  * The tasks a searchable select offers (the new-scan task picker, the scans list's task filter): the matches of
  * `listTasks?q=<typed text>` (debounced), so every task of the caller can be found, not only the newest page, plus the
- * chosen task, which stays an item while the search shows others. `resolve` loads a task by id or name.
+ * chosen task, which stays an item while the search shows others. `resolve` loads a task by id, bare name (the
+ * caller's personal space) or qualified name `<group>/<name>`; a qualified name is looked up with
+ * `listTasks?group=<group>&q=<name>` and matched exactly, so the picker never sends an encoded `/` (`%2F`) in a path:
+ * getTask accepts one and Traefik passes it, but another reverse proxy in front of the master may decode or refuse it.
  */
 export function useTaskChoices() {
   const api = useApi()
@@ -104,15 +115,26 @@ export function useTaskChoices() {
   }
 
   async function resolve(task: string): Promise<Task> {
-    const resolved = await api<Task>(`/api/tasks/${encodeURIComponent(task)}`, { toast: false })
+    const resolved = await resolveTaskRef(task)
     chosen.value = resolved
     return resolved
+  }
+
+  async function resolveTaskRef(ref: string): Promise<Task> {
+    if (isUuid(ref)) return api<Task>(`/api/tasks/${encodeURIComponent(ref)}`, { toast: false })
+    const parsed = parseQualifiedName(ref)
+    if (!parsed) throw notFoundError(`task ${ref} not found`)
+    if (parsed.group === undefined) return api<Task>(`/api/tasks/${encodeURIComponent(parsed.name)}`, { toast: false })
+    const page = await api<Page<Task>>('/api/tasks', { query: apiQuery({ group: parsed.group, q: parsed.name, limit: TASK_CHOICES_LIMIT }), toast: false })
+    const found = page.items.find((item) => item.name === parsed.name)
+    if (!found) throw notFoundError(`task ${ref} not found`)
+    return found
   }
 
   return { search, tasks, loading, load, choose, resolve }
 }
 
-/** Task mutations and on-demand reads. */
+/** Task mutations and on-demand reads; `task` is always a task id (a group task's name alone is ambiguous). */
 export function useTaskActions() {
   const api = useApi()
   const path = (task: string) => `/api/tasks/${encodeURIComponent(task)}`
@@ -120,17 +142,24 @@ export function useTaskActions() {
   return {
     createTask: (body: CreateTaskBody) => api<Task>('/api/tasks', { method: 'POST', body, toast: false }),
     importGitTask: (body: ImportGitBody) => api<ImportGitResult>('/api/tasks/import-git', { method: 'POST', body, toast: false }),
-    uploadTask: (file: Blob, options: { publish: boolean; force: boolean; message?: string }) =>
+    /** uploadTask; `group` (a group id) uploads into that group's space, null into the caller's personal space. */
+    uploadTask: (file: Blob, options: { publish: boolean; force: boolean; message?: string; group?: string | null }) =>
       api<UploadTaskResult>('/api/tasks/upload', {
         method: 'POST',
         body: file,
         headers: { 'content-type': 'application/gzip' },
-        query: apiQuery({ publish: options.publish, force: options.force, message: options.message?.trim() || null }),
+        query: apiQuery({ publish: options.publish, force: options.force, message: options.message?.trim() || null, group: options.group ?? null }),
         toast: false,
       }),
     deleteTask: (task: string) => api<{ job: JobRef }>(path(task), { method: 'DELETE', toast: false }),
     getWorkspace: (task: string) => api<TaskWorkspaceStatus>(`${path(task)}/workspace`, { toast: false }),
-    pullGitTask: (task: string, force: boolean) => api<PullGitResult>(`${path(task)}/git/pull`, { method: 'POST', body: { force }, toast: false }),
+    /** pullGitTask; `credentialId` (a credential of the task's space, or null for none) replaces the stored credential. */
+    pullGitTask: (task: string, force: boolean, credentialId?: string | null) =>
+      api<PullGitResult>(`${path(task)}/git/pull`, {
+        method: 'POST',
+        body: { force, ...(credentialId !== undefined ? { credentialId } : {}) },
+        toast: false,
+      }),
     publishRevision: (task: string, message?: string) =>
       api<Revision>(`${path(task)}/revisions`, { method: 'POST', body: message?.trim() ? { message: message.trim() } : {}, toast: false }),
     listFiles: (task: string, options: { path?: string; recursive?: boolean; revision?: string | null }) =>

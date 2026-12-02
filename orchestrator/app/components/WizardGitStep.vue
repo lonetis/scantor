@@ -4,11 +4,14 @@ import { z } from 'zod'
 import { gitUrl } from '#shared/schemas/tasks'
 
 // Import from git (docs/ui.md §5.6): url (https), ref, path and an optional credential for the URL's host. Several
-// manifests in the repository add a selection of candidates; a second call imports the selected paths.
+// manifests in the repository add a selection of candidates; a second call imports the selected paths. The tasks land
+// in `groupId`'s space (null: the caller's personal space), and only credentials of that space are offered: a group
+// task pulls with a group credential, never with one member's personal token. "already exists" refers to that space.
+const props = withDefaults(defineProps<{ groupId?: string | null }>(), { groupId: null })
 const emit = defineEmits<{ imported: [tasks: Task[]] }>()
 
 const actions = useTaskActions()
-const { credentials } = useCredentials()
+const { credentials, load: loadCredentials } = useCredentials(() => props.groupId)
 
 const schema = z.object({
   url: gitUrl(),
@@ -39,6 +42,7 @@ async function run(select?: string[]): Promise<void> {
       path: state.path.trim(),
       ...(state.credentialId !== 'none' ? { credentialId: state.credentialId } : {}),
       ...(select ? { select } : {}),
+      group: props.groupId,
     })
     if (result.imported.length > 0) {
       emit('imported', result.imported)
@@ -61,6 +65,14 @@ function submit(_event: FormSubmitEvent<z.output<typeof schema>>): void {
   void run()
 }
 
+// Another space has other credentials and other existing task names.
+watch(() => props.groupId, () => {
+  state.credentialId = 'none'
+  candidates.value = null
+  selected.value = []
+  void loadCredentials()
+})
+
 function toggle(path: string, checked: boolean | 'indeterminate'): void {
   selected.value = checked === true ? [...selected.value, path] : selected.value.filter((item) => item !== path)
 }
@@ -80,10 +92,10 @@ function toggle(path: string, checked: boolean | 'indeterminate'): void {
           <UInput v-model="state.path" autocomplete="off" class="w-full font-mono" />
         </UFormField>
       </div>
-      <UFormField label="Credential" name="credentialId">
+      <UFormField label="Credential" name="credentialId" :help="groupId ? 'Credentials of the group: every member pulls with them.' : 'Your personal credentials.'">
         <div class="flex items-center gap-2">
           <USelect v-model="state.credentialId" :items="credentialItems" class="w-72" aria-label="Git credential" />
-          <ULink to="/account/credentials" target="_blank" class="text-xs text-primary hover:underline">Add a credential</ULink>
+          <ULink :to="groupListLink('credentials', groupId)" target="_blank" class="text-xs text-primary hover:underline">Add a credential</ULink>
         </div>
       </UFormField>
       <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" title="The import failed" :description="error" />
@@ -105,7 +117,7 @@ function toggle(path: string, checked: boolean | 'indeterminate'): void {
           <span class="font-mono font-medium">{{ candidate.name }}</span>
           <UBadge :label="candidate.language" color="neutral" variant="soft" size="xs" />
           <span class="truncate font-mono text-xs text-muted">{{ candidate.path }}</span>
-          <UBadge v-if="candidate.exists" label="already exists" color="warning" variant="subtle" size="xs" class="ms-auto" />
+          <UBadge v-if="candidate.exists" :label="groupId ? 'already exists in the group' : 'already exists'" color="warning" variant="subtle" size="xs" class="ms-auto" />
         </li>
       </ul>
       <UButton

@@ -139,7 +139,10 @@ const nodeStats = computed(() => {
                 </UTooltip>
                 <StatusBadge kind="scan" :state="scan.state" />
               </div>
-              <p class="font-mono text-xs text-muted">{{ scan.revision.ref }}</p>
+              <p class="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted">
+                {{ scan.revision.ref }}
+                <GroupBadge v-if="scan.group" :group="scan.group" />
+              </p>
               <ScanProgress :progress="scan.progress" compact :label="`Progress of ${scanName(scan)}`" />
               <div class="flex flex-wrap items-center gap-x-3 text-xs text-muted tabular-nums">
                 <span>{{ formatRate(scan.stats.ratePerMin) }}</span>
@@ -187,6 +190,7 @@ const nodeStats = computed(() => {
             <ul class="divide-y divide-default rounded-lg border border-default">
               <li v-for="task in recentTasks" :key="task.id" class="flex flex-wrap items-center gap-2 px-3 py-2" :data-row-id="task.id">
                 <NuxtLink :to="`/tasks/${task.id}`" class="font-mono text-sm font-medium hover:underline">{{ task.name }}</NuxtLink>
+                <GroupBadge v-if="task.group" :group="task.group" kind="tasks" />
                 <UBadge :label="task.language" color="neutral" variant="subtle" size="xs" />
                 <span v-if="task.latestRevision" class="inline-flex items-center gap-1">
                   <span class="font-mono text-xs text-muted">@{{ task.latestRevision.number }}</span>

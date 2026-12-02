@@ -3,11 +3,13 @@ import { useDebounceFn } from '@vueuse/core'
 import { startScanBody } from '#shared/schemas/scans'
 import type { PointerIssue } from '~/utils/json-pointer'
 
-// The new-scan form (docs/ui.md §5.12): revision, name, task and scan config (JSON-Schema forms), scaling and limits,
-// the estimate with its confirmation for template schedules, then startScan. Static parts validate with
+// The new-scan form (docs/ui.md §5.12): revision, name and group, task and scan config (JSON-Schema forms), scaling and
+// limits, the estimate with its confirmation for template schedules, then startScan. Static parts validate with
 // startScanBody, configs in the browser with the revision's schemas; the server stays authoritative and its
-// 422 configInvalid issues land on the config fields.
-const props = defineProps<{ initialRevision?: string | null }>()
+// 422 configInvalid issues land on the config fields. The group (the space the scan lands in: the caller's personal
+// space or a group) defaults to the revision's task's group, else Personal; `?group=` overrides it once. Upload fields
+// offer the uploads of that space. Tasks of another user's personal space cannot be scanned (RevisionPicker says so).
+const props = withDefaults(defineProps<{ initialRevision?: string | null; initialGroup?: string | null }>(), { initialRevision: null, initialGroup: null })
 
 const ESTIMATE_DEBOUNCE_MS = 500
 /** The request's settings: ScanSettings without `privileged` (copied from the revision by the server). */
@@ -25,7 +27,33 @@ const FALLBACK_SETTINGS: SettingsInput = {
 
 const api = useApi()
 const { limits, loadInfo } = useInstance()
+const { user } = useAuth()
+const { account, load: loadAccount } = useCurrentUser()
+const { groups, loaded: groupsLoaded } = useGroups()
 const picker = useTemplateRef<{ blocked: boolean }>('picker')
+
+/** The space of the scan: a group id, or null for the caller's personal space; always sent as startScan's `group`. */
+const group = ref<string | null>(null)
+/** `?group=` applies to the first revision only; afterwards a revision change resets the group to its default. */
+let groupLink: string | null = props.initialGroup
+/**
+ * The first revision's group while its link waits for the caller's groups (a cold load renders before them, and only
+ * they resolve a group name): resolved once they are loaded, unless the user chose a group or another revision meanwhile.
+ */
+let pendingLink: { revisionId: string; link: string; group: string | null } | null = null
+/** The space upload fields list and create uploads in: the scan's group, or the caller's personal space. */
+const uploadSpace = computed<SpaceOf>(() => ({ groupId: group.value, ownerId: group.value ? null : (user.value?.id ?? null) }))
+/** canRunPrivileged of the target group, read with getGroup (members may read their groups). */
+const groupPrivileged = ref<boolean | null>(null)
+watch(group, async (id) => {
+  groupPrivileged.value = null
+  if (!id) return
+  const loaded = await api<Group>(`/api/groups/${encodeURIComponent(id)}`, { background: true }).catch(() => null)
+  if (id === group.value) groupPrivileged.value = loaded?.canRunPrivileged ?? null
+})
+/** Whether the scan's space may run privileged revisions; null while unknown (the server decides). */
+const privilegedAllowed = computed<boolean | null>(() => (group.value ? groupPrivileged.value : (account.value?.canRunPrivileged ?? null)))
+const groupText = computed(() => (group.value ? spaceLabel(group.value, groups.value) : 'personal'))
 
 const revision = shallowRef<Revision | null>(null)
 const state = reactive<{
@@ -62,12 +90,27 @@ const nameModel = computed({
 /** Counts estimates; a revision change counts too, so only the answer of the latest one for this revision applies. */
 let estimateGeneration = 0
 
+watch(groupsLoaded, (isLoaded) => {
+  const pending = pendingLink
+  if (!isLoaded || !pending) return
+  pendingLink = null
+  if (revision.value?.id === pending.revisionId && group.value === pending.group) group.value = linkedGroupChoice(pending.link, groups.value, true) ?? null
+})
+
 function onRevision(next: Revision | null): void {
   // An estimate still in flight belongs to the previous revision.
   estimateGeneration++
   estimating.value = false
   revision.value = next
   state.revision = next?.id ?? ''
+  pendingLink = null
+  if (next) {
+    const link = groupLink
+    groupLink = null
+    const linked = link === null ? undefined : linkedGroupChoice(link, groups.value, groupsLoaded.value)
+    group.value = linked !== undefined ? linked : defaultScanGroup(next)
+    if (link !== null && !groupsLoaded.value) pendingLink = { revisionId: next.id, link, group: group.value }
+  }
   state.taskConfig = {}
   state.scanConfig = {}
   state.settings = structuredClone(defaults.value)
@@ -181,6 +224,7 @@ async function submit(): Promise<void> {
         scanConfig: state.scanConfig,
         ...(settings ? { settings } : {}),
         ...(needsConfirmation.value ? { confirm: state.confirm } : {}),
+        group: group.value,
       },
     })
     await navigateTo(`/scans/${scan.id}`)
@@ -203,6 +247,7 @@ async function submit(): Promise<void> {
 
 onMounted(() => {
   loadInfo().catch(() => {})
+  loadAccount().catch(() => {})
 })
 </script>
 
@@ -210,15 +255,19 @@ onMounted(() => {
   <UForm :schema="startScanBody" :state="state" class="space-y-6" @submit="submit" @error="onFormError">
     <section aria-labelledby="new-scan-revision" class="space-y-2">
       <h2 id="new-scan-revision" class="section-label">1 · Revision</h2>
-      <RevisionPicker ref="picker" :initial-ref="props.initialRevision ?? null" @change="onRevision" />
+      <RevisionPicker ref="picker" :initial-ref="props.initialRevision ?? null" :privileged-allowed="privilegedAllowed" @change="onRevision" />
     </section>
 
     <template v-if="revision && description">
       <section aria-labelledby="new-scan-name" class="space-y-2">
-        <h2 id="new-scan-name" class="section-label">2 · Name</h2>
+        <h2 id="new-scan-name" class="section-label">2 · Name and group</h2>
         <UFormField label="Name" name="name" hint="optional, at most 100 characters">
           <UInput v-model="nameModel" :maxlength="100" placeholder="for example: tranco top 100k" class="w-full sm:max-w-md" />
         </UFormField>
+        <GroupSelect
+          v-model="group"
+          help="The space the scan lives in: members of a group see and control its scans. Upload fields offer the uploads of this space."
+        />
       </section>
 
       <section aria-labelledby="new-scan-task-config" class="space-y-2" data-config-issues>
@@ -228,6 +277,7 @@ onMounted(() => {
           :schema="description.schemas.taskConfig"
           name="taskConfig"
           :upload-paths="description.uploadPaths.taskConfig"
+          :upload-space="uploadSpace"
           :server-issues="issues"
         />
       </section>
@@ -239,6 +289,7 @@ onMounted(() => {
           :schema="description.schemas.scanConfig"
           name="scanConfig"
           :upload-paths="description.uploadPaths.scanConfig"
+          :upload-space="uploadSpace"
           :server-issues="issues"
         />
       </section>
@@ -261,7 +312,7 @@ onMounted(() => {
       <div class="flex flex-wrap items-center gap-3 border-t border-default pt-4">
         <UButton type="submit" label="Start scan" aria-label="Start scan" icon="i-lucide-play" :loading="submitting" :disabled="!canStart" />
         <span class="text-xs text-muted tabular-nums">
-          {{ revision.ref }} · {{ state.settings.workers }} × {{ state.settings.processes }}
+          {{ revision.ref }} · {{ groupText }} · {{ state.settings.workers }} × {{ state.settings.processes }}
           <template v-if="estimate?.expectedTotal != null"> · {{ estimate.exact ? '' : '≈ ' }}{{ formatCount(estimate.expectedTotal) }} analyses</template>
         </span>
       </div>

@@ -3,12 +3,17 @@ import type { StepperItem } from '@nuxt/ui'
 import type { WizardSource } from '~/components/WizardSourceStep.vue'
 import { CUSTOM_TEMPLATE } from '#shared/schemas/tasks'
 
-// New-task wizard (docs/ui.md §5.6): source → (scaffold: language → template → name) | git | upload. A created task
-// opens its page with a banner offering "Open in editor", "Start test run" and "Publish".
+// New-task wizard (docs/ui.md §5.6): the group above the stepper (the space every source creates the task in: Personal
+// by default, `?group=<id|name>` preselects), then source → (scaffold: language → template → name) | git | upload. A
+// created task opens its page with a banner offering "Open in editor", "Start test run" and "Publish".
 useHead({ title: 'New task · scantor' })
 
+const route = useRoute()
 const toast = useToast()
 const actions = useTaskActions()
+const { groups } = useGroups()
+const group = useLinkedGroupChoice(route.query.group)
+const groupLabel = computed(() => spaceLabel(group.value, groups.value))
 const { languages, loadScaffolds, scaffoldTemplates } = useLanguages()
 const { templates } = useTemplates()
 
@@ -53,11 +58,17 @@ async function create(): Promise<void> {
   nameError.value = null
   createError.value = null
   try {
-    const task = await actions.createTask({ name: name.value.trim(), language: language.value, template: template.value, description: description.value.trim() || undefined })
+    const task = await actions.createTask({
+      name: name.value.trim(),
+      language: language.value,
+      template: template.value,
+      description: description.value.trim() || undefined,
+      group: group.value,
+    })
     await navigateTo({ path: `/tasks/${task.id}`, query: { created: '1' } })
   } catch (cause) {
     const apiError = toApiError(cause)
-    if (apiError.code === 'alreadyExists') nameError.value = 'A task with this name already exists.'
+    if (apiError.code === 'alreadyExists') nameError.value = `A task with this name already exists in ${groupLabel.value}.`
     else createError.value = apiError.message
   } finally {
     creating.value = false
@@ -96,6 +107,7 @@ watch(source, () => {
 
     <template #body>
       <div class="mx-auto w-full max-w-5xl space-y-6">
+        <GroupSelect v-model="group" help="The space the new task lives in. Members of a group share its tasks, and their editors show its folders." />
         <UStepper v-model="step" :items="items" size="sm" :linear="false" />
 
         <WizardSourceStep v-if="step === 0" v-model="source" @next="next" />
@@ -113,8 +125,8 @@ watch(source, () => {
           </div>
         </template>
 
-        <WizardGitStep v-else-if="source === 'git'" @imported="imported" />
-        <WizardUploadStep v-else-if="source === 'upload'" @uploaded="uploaded" />
+        <WizardGitStep v-else-if="source === 'git'" :group-id="group" @imported="imported" />
+        <WizardUploadStep v-else-if="source === 'upload'" :group-id="group" @uploaded="uploaded" />
 
         <div v-if="step > 0" class="flex gap-2">
           <UButton label="Back" icon="i-lucide-arrow-left" color="neutral" variant="ghost" size="sm" @click="step--" />

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-// Task detail (docs/ui.md §5.7, §5.8): header, actions (editor, publish, start scan, git pull, download, delete) and
-// the tabs overview, files, revisions and test (`?tab=`). Polls the task every 10 s, every 2 s while its latest
+// Task detail (docs/ui.md §5.7, §5.8): header, actions (editor, publish, start scan, git pull, download, move, delete)
+// and the tabs overview, files, revisions and test (`?tab=`). Polls the task every 10 s, every 2 s while its latest
 // revision builds.
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const { confirm } = useConfirm()
 const { features, loadInfo } = useInstance()
+const { user } = useAuth()
+const users = useUserLabels()
 const actions = useTaskActions()
 
 loadInfo().catch((cause: unknown) => console.error('[tasks] loading instance info failed', cause))
@@ -44,6 +46,7 @@ watch(() => revisionsVersion(task.value), (version, previous) => {
 })
 
 async function refresh(): Promise<void> {
+  users.refresh()
   const reloadRevisions = revisions.loaded.value
     ? revisions.refresh().catch((cause: unknown) => console.error('[tasks] reloading the revisions failed', cause))
     : Promise.resolve()
@@ -60,18 +63,27 @@ const latestRevision = useApiFetch<Revision>(
 )
 
 const publishOpen = ref(false)
+const moveOpen = ref(false)
 const pulling = ref(false)
 const deleting = ref(false)
+const editorTo = computed(() => (task.value ? editorLink('task', task.value) : null))
+
+function onMoved(moved: Task): void {
+  detail.task.value = moved
+}
 
 async function onPublished(revision: Revision): Promise<void> {
   await navigateTo(`/tasks/${taskId.value}/revisions/${revision.number}`)
 }
 
-async function pull(force = false): Promise<void> {
+const credentialOpen = ref(false)
+
+async function pull(force = false, credentialId?: string | null): Promise<void> {
   if (!task.value) return
   pulling.value = true
   try {
-    const result = await actions.pullGitTask(task.value.id, force)
+    const result = await actions.pullGitTask(task.value.id, force, credentialId)
+    credentialOpen.value = false
     detail.task.value = result.task
     toast.add({
       title: result.changed ? `Pulled ${result.commit.slice(0, 8)}` : 'Already up to date',
@@ -87,7 +99,12 @@ async function pull(force = false): Promise<void> {
         confirmLabel: 'Overwrite workspace',
         confirmColor: 'warning',
       })
-      if (overwrite) await pull(true)
+      if (overwrite) await pull(true, credentialId)
+      return
+    }
+    // The stored credential is not in the task's space (the task or the credential moved): choose one of the space.
+    if (apiError.code === 'invalidState' && apiError.details.reason === 'credentialNotInSpace') {
+      credentialOpen.value = true
       return
     }
     toast.add({ title: errorTitle(apiError.code), description: apiError.message, color: 'error', icon: 'i-lucide-circle-alert' })
@@ -147,8 +164,8 @@ function dismissCreated(): void {
           <RefreshButton :loading="detail.refreshing.value || revisions.refreshing.value" @click="refresh()" />
           <template v-if="task">
             <UButton
-              v-if="features.editor"
-              :to="`/editor?task=${encodeURIComponent(task.name)}`"
+              v-if="features.editor && editorTo"
+              :to="editorTo"
               label="Open in editor"
               aria-label="Open in editor"
               icon="i-lucide-code"
@@ -194,6 +211,16 @@ function dismissCreated(): void {
               :ui="{ label: 'hidden xl:inline' }"
             />
             <UButton
+              label="Move task"
+              aria-label="Move task"
+              icon="i-lucide-folder-input"
+              size="sm"
+              color="neutral"
+              variant="ghost"
+              :ui="{ label: 'hidden xl:inline' }"
+              @click="moveOpen = true"
+            />
+            <UButton
               label="Delete task"
               aria-label="Delete task"
               icon="i-lucide-trash-2"
@@ -236,7 +263,7 @@ function dismissCreated(): void {
           @update:open="dismissCreated"
         >
           <template #actions>
-            <UButton v-if="features.editor" :to="`/editor?task=${encodeURIComponent(task.name)}`" label="Open the editor" size="xs" variant="outline" />
+            <UButton v-if="features.editor && editorTo" :to="editorTo" label="Open the editor" size="xs" variant="outline" />
             <UButton label="Try a test run" size="xs" variant="outline" @click="tab = 'test'" />
             <UButton label="Publish now" size="xs" variant="outline" @click="publishOpen = true" />
           </template>
@@ -260,7 +287,7 @@ function dismissCreated(): void {
                 <dt class="text-xs text-muted">Latest ready</dt>
                 <dd>
                   <NuxtLink v-if="task.latestReadyRevision" :to="`/tasks/${task.id}/revisions/${task.latestReadyRevision.number}`" class="font-mono text-xs hover:underline">
-                    {{ task.name }}@{{ task.latestReadyRevision.number }}
+                    {{ qualifiedLabel(task) }}@{{ task.latestReadyRevision.number }}
                   </NuxtLink>
                   <span v-else class="text-xs text-dimmed">none</span>
                 </dd>
@@ -271,6 +298,16 @@ function dismissCreated(): void {
             <UCard :ui="{ body: 'p-4 sm:p-4' }">
               <p class="section-label mb-2">Source</p>
               <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+                <dt class="text-xs text-muted">Group</dt>
+                <dd>
+                  <GroupBadge
+                    :group="task.group"
+                    kind="tasks"
+                    :owner-label="task.ownerId && task.ownerId !== user?.id ? users.label(task.ownerId) : null"
+                  />
+                </dd>
+                <dt class="text-xs text-muted">Created</dt>
+                <dd><RelativeTime :value="task.createdAt" /> by {{ users.label(task.userId, task.groupId) }}</dd>
                 <dt class="text-xs text-muted">Kind</dt>
                 <dd>{{ task.source.kind }}</dd>
                 <template v-if="task.source.template">
@@ -338,6 +375,16 @@ function dismissCreated(): void {
         />
 
         <PublishModal v-model:open="publishOpen" :task="task" @published="onPublished" />
+        <MoveModal v-model:open="moveOpen" kind="task" :resource="task" :name="task.name" @moved="onMoved" />
+        <GitCredentialModal
+          v-if="task.source.kind === 'git' && credentialOpen"
+          v-model:open="credentialOpen"
+          :group-id="task.groupId"
+          :owner-id="task.ownerId"
+          :task-name="task.name"
+          :saving="pulling"
+          @choose="pull(false, $event)"
+        />
       </template>
     </template>
   </UDashboardPanel>

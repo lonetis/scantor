@@ -21,8 +21,10 @@ const router = useRouter()
 const prefs = useUiPrefs()
 const analyses = useAnalyses(() => props.scan.id)
 
+// The pinned revision through the scan (getScanRevision): readable whenever the scan is, also when its task lives in
+// a space the caller cannot access (a moved scan, a group scan of a personal task).
 const { data: revision, pending: revisionPending } = useApiFetch<Revision>(
-  () => `/api/tasks/${props.scan.task.id}/revisions/${props.scan.revision.id}`,
+  () => `/api/scans/${encodeURIComponent(props.scan.id)}/revision`,
   { toast: false },
 )
 const resultSchema = computed(() => revision.value?.description?.schemas.result ?? null)

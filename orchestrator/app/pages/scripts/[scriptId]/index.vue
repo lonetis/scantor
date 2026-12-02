@@ -1,12 +1,13 @@
 <script setup lang="ts">
-// Script detail: header, actions (editor, run, download, delete) and the tabs overview, files and runs (`?tab=`). The
-// runs tab holds the run form (prefilled by `?scan=<scanId>` from the scan page's "Run script") and the run history.
-// Polls the script every 10 s, every 3 s while its latest run is active.
+// Script detail: header (with the group), actions (editor, run, download, move, delete) and the tabs overview, files and
+// runs (`?tab=`). The runs tab holds the run form (prefilled by `?scan=<scanId>` from the scan page's "Run script") and
+// the run history. Polls the script every 10 s, every 3 s while its latest run is active.
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const { confirm } = useConfirm()
-const { isAdmin } = useAuth()
+const { user } = useAuth()
+const users = useUserLabels()
 const { features, loadInfo } = useInstance()
 const actions = useScriptActions()
 
@@ -44,11 +45,17 @@ watch(() => (script.value?.latestRun ? `${script.value.latestRun.id}:${script.va
 })
 
 async function refresh(): Promise<void> {
+  users.refresh()
   const reloadRuns = runs.loaded.value ? runs.refresh().catch((cause: unknown) => console.error('[scripts] reloading the runs failed', cause)) : Promise.resolve()
   await Promise.all([detail.refresh(), reloadRuns])
 }
 
-const editorTo = computed(() => (features.value.editor && script.value ? `/editor?script=${encodeURIComponent(script.value.name)}` : null))
+const editorTo = computed(() => (features.value.editor && script.value ? editorLink('script', script.value) : null))
+const moveOpen = ref(false)
+
+function onMoved(moved: Script): void {
+  detail.script.value = moved
+}
 const filesKey = computed(() => script.value?.id ?? '')
 const listFiles = () => actions.listFiles(scriptId.value, { path: '', recursive: true })
 const readFile = (path: string) => actions.readFile(scriptId.value, path)
@@ -100,6 +107,7 @@ const describeCurrent = computed(() => describe.value !== null && describe.value
           <div v-if="script" class="flex min-w-0 flex-wrap items-center gap-2">
             <UButton to="/scripts" icon="i-lucide-arrow-left" color="neutral" variant="ghost" size="xs" aria-label="Back to the scripts" />
             <span class="truncate font-mono font-semibold">{{ script.name }}</span>
+            <GroupBadge v-if="script.group" :group="script.group" kind="scripts" />
             <UBadge :label="script.language" color="neutral" variant="soft" size="xs" />
             <StatusBadge v-if="script.latestRun" kind="scriptRun" :state="script.latestRun.state" />
           </div>
@@ -138,6 +146,16 @@ const describeCurrent = computed(() => describe.value !== null && describe.value
               color="neutral"
               variant="ghost"
               :ui="{ label: 'hidden xl:inline' }"
+            />
+            <UButton
+              label="Move script"
+              aria-label="Move script"
+              icon="i-lucide-folder-input"
+              size="sm"
+              color="neutral"
+              variant="ghost"
+              :ui="{ label: 'hidden xl:inline' }"
+              @click="moveOpen = true"
             />
             <UButton
               label="Delete script"
@@ -235,12 +253,16 @@ const describeCurrent = computed(() => describe.value !== null && describe.value
               <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
                 <dt class="text-xs text-muted">Kind</dt>
                 <dd>{{ script.source.kind }}</dd>
+                <dt class="text-xs text-muted">Group</dt>
+                <dd>
+                  <GroupBadge
+                    :group="script.group"
+                    kind="scripts"
+                    :owner-label="script.ownerId && script.ownerId !== user?.id ? users.label(script.ownerId) : null"
+                  />
+                </dd>
                 <dt class="text-xs text-muted">Created</dt>
-                <dd><RelativeTime :value="script.createdAt" /></dd>
-                <template v-if="isAdmin">
-                  <dt class="text-xs text-muted">Owner</dt>
-                  <dd><IdChip :id="script.userId" copy-label="Copy owner id" /></dd>
-                </template>
+                <dd><RelativeTime :value="script.createdAt" /> by {{ users.label(script.userId, script.groupId) }}</dd>
               </dl>
             </UCard>
           </div>
@@ -310,6 +332,8 @@ const describeCurrent = computed(() => describe.value !== null && describe.value
             <LoadMoreButton :has-more="runs.hasMore.value" :loading="runs.loading.value" @load="runs.loadMore()" />
           </section>
         </div>
+
+        <MoveModal v-model:open="moveOpen" kind="script" :resource="script" :name="script.name" @moved="onMoved" />
       </template>
     </template>
   </UDashboardPanel>

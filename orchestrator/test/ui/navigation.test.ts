@@ -15,6 +15,7 @@ describe('sidebar navigation (docs/ui.md §3.2)', () => {
       ['Access', 'Git credentials', '/account/credentials', 'i-lucide-key-round'],
       ['Admin', 'Nodes', '/admin/nodes', 'i-lucide-server'],
       ['Admin', 'Users', '/admin/users', 'i-lucide-users'],
+      ['Admin', 'Groups', '/admin/groups', 'i-lucide-group'],
       ['Admin', 'Admin tools', '/admin/tools', 'i-lucide-wrench'],
     ])
   })
@@ -33,7 +34,7 @@ describe('sidebar navigation (docs/ui.md §3.2)', () => {
     const tunnel = visibleGroups({ isAdmin: true, editorEnabled: true, isTunnel: true })
     expect(tunnel.map((group) => group.label)).toEqual(['Workspace', 'Access', 'Admin'])
     expect(labels(tunnel)).not.toContain('Editor')
-    expect(tunnel.find((group) => group.label === 'Admin')!.links.map((link) => link.label)).toEqual(['Nodes', 'Users', 'Admin tools'])
+    expect(tunnel.find((group) => group.label === 'Admin')!.links.map((link) => link.label)).toEqual(['Nodes', 'Users', 'Groups', 'Admin tools'])
     // The same links as on the public URL apart from the editor.
     expect(labels(tunnel)).toEqual(labels(visibleGroups({ isAdmin: true, editorEnabled: true })).filter((label) => label !== 'Editor'))
     expect(labels(visibleGroups({ isAdmin: true, editorEnabled: true, isTunnel: false }))).toContain('Editor')
