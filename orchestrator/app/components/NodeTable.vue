@@ -3,8 +3,9 @@ import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { ScantorNode } from '#shared/types/nodes'
 
 // Nodes list of /admin/nodes (docs/ui.md §5.15): state, cordon, pool, labels, capacity and warnings (including a node
-// resolver that cannot serve) per node, with row actions. Rotate, revoke and delete are disabled for the built-in
-// node, whose token is derived from SCANTOR_SECRET; its menu says so above them.
+// resolver that cannot serve and an opt-out list that is not applied or stale) per node, with row actions. Rotate,
+// revoke and delete are disabled for the built-in node, whose token is derived from SCANTOR_SECRET; its menu says so
+// above them.
 const props = withDefaults(defineProps<{
   nodes: ScantorNode[]
   loading?: boolean
@@ -40,6 +41,10 @@ function warnings(node: ScantorNode): string[] {
   if (offset !== undefined && Math.abs(offset) > CLOCK_SKEW_MS) result.push(`Clock off by ${formatDuration(Math.abs(offset))}`)
   const resolver = resolverWarning(node.info?.resolver)
   if (resolver) result.push(resolver)
+  // A missing report needs the blocklist to judge (nothing may be required), so the node page and the opt-outs'
+  // enforcement tab show it, not this table.
+  const optOut = nodeOptOutWarning(node.info?.optOut)
+  if (optOut) result.push(optOut)
   return result
 }
 

@@ -4,9 +4,9 @@ import type { ScantorEvent } from '#shared/types/events'
 import type { ScantorNode } from '#shared/types/nodes'
 import type { ScanWorker } from '#shared/types/workers'
 
-// Node detail (docs/ui.md §5.15): every reported info field, the lease holder, the node resolver, the daemon
-// configuration with its daemon overrides (edit, reset), the workers on the node and the node's events. Polls every
-// 10 s while visible.
+// Node detail (docs/ui.md §5.15): every reported info field (the opt-out table with its state, or the note that the
+// daemon does not report one), the lease holder, the node resolver, the daemon configuration with its daemon overrides
+// (edit, reset), the workers on the node and the node's events. Polls every 10 s while visible.
 definePageMeta({ admin: true })
 
 const toast = useToast()
@@ -73,6 +73,17 @@ const infoRows = computed<InfoRow[]>(() => {
     )
   }
   return rows
+})
+
+/** The opt-out row of the info card: absent from a daemon that does not report it, null when its report was invalid. */
+const optOut = computed(() => {
+  const info = node.value?.info
+  if (!info) return null
+  const report = info.optOut
+  const dnsText = resolverOptOutText(info.resolver?.stats)
+  if (report === undefined) return { report: null, summary: NODE_OPT_OUT_MISSING_TEXT, error: null, dnsText }
+  if (report === null) return { report: null, summary: 'The daemon sent an invalid opt-out report', error: null, dnsText }
+  return { report, summary: nodeOptOutSummary(report), error: nodeOptOutErrorText(report.error), dnsText }
 })
 
 const leaseRows = computed<InfoRow[]>(() => {
@@ -168,6 +179,17 @@ const eventColumns: TableColumn<ScantorEvent>[] = [
             <template v-for="row in infoRows" :key="row.label">
               <dt class="text-xs text-muted">{{ row.label }}</dt>
               <dd :class="row.mono ? 'font-mono text-xs' : ''">{{ row.value }}</dd>
+            </template>
+            <template v-if="optOut">
+              <dt class="text-xs text-muted">Opt-out list</dt>
+              <dd class="space-y-0.5">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <StatusBadge v-if="optOut.report" kind="nodeOptOut" :state="optOut.report.state" />
+                  <span :class="optOut.report ? 'text-xs text-muted' : 'text-muted'">{{ optOut.summary }}</span>
+                </div>
+                <p v-if="optOut.error" class="text-xs" :class="optOut.report?.state === 'failed' ? 'text-error' : 'text-warning'">{{ optOut.error }}</p>
+                <p v-if="optOut.dnsText" class="text-xs text-muted">Node resolver {{ optOut.dnsText }}</p>
+              </dd>
             </template>
           </dl>
           <div v-if="Object.keys(node.labels).length > 0" class="mt-3 flex flex-wrap gap-1">

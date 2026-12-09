@@ -1,4 +1,6 @@
-import type { MaybeRefOrGetter } from 'vue'
+import { ref, shallowRef, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
+import { ApiError, toApiError } from '../utils/errors'
+import { apiQuery } from './useApi'
 
 export interface ApiFetchOptions<T> {
   query?: MaybeRefOrGetter<Record<string, string | number | boolean | readonly string[] | null | undefined> | undefined>

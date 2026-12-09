@@ -1,6 +1,6 @@
 // Status colors, icons and labels for every state machine of the data model (docs/data-model.md §6, docs/ui.md §10),
-// the node resolver states and the sources of a daemon configuration value. Components never pick status colors
-// themselves.
+// the node resolver states, the sources of a daemon configuration value, opt-out requests and resolutions and the
+// opt-out table of a node. Components never pick status colors themselves.
 
 export type StatusColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'
 
@@ -21,6 +21,9 @@ export type StatusKind =
   | 'editor'
   | 'conditionSeverity'
   | 'eventLevel'
+  | 'optOutRequest'
+  | 'optOutResolution'
+  | 'nodeOptOut'
 
 export interface StatusMeta {
   color: StatusColor
@@ -150,6 +153,21 @@ const STATUS_STYLES = {
     info: { color: 'info', icon: 'i-lucide-info' },
     warning: { color: 'warning', icon: 'i-lucide-triangle-alert' },
     error: { color: 'error', icon: 'i-lucide-circle-alert' },
+  },
+  optOutRequest: {
+    pending: { color: 'warning', icon: 'i-lucide-clock' },
+    approved: { color: 'success', icon: 'i-lucide-check' },
+    rejected: { color: 'neutral', icon: 'i-lucide-x' },
+  },
+  optOutResolution: {
+    pending: { color: 'neutral', icon: 'i-lucide-clock' },
+    resolved: { color: 'success', icon: 'i-lucide-check' },
+    failed: { color: 'error', icon: 'i-lucide-circle-alert' },
+  },
+  nodeOptOut: {
+    applied: { color: 'success', icon: 'i-lucide-shield-check' },
+    failed: { color: 'error', icon: 'i-lucide-shield-alert' },
+    disabled: { color: 'neutral', icon: 'i-lucide-circle-off' },
   },
 } satisfies Record<StatusKind, Record<string, StatusStyle>>
 

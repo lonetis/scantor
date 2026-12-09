@@ -1,7 +1,7 @@
 // Sidebar navigation (docs/ui.md §3.2), defined once as data. Icon names stay literal strings so the
 // icon bundler finds them in this .ts file.
 
-export type NavigationBadge = 'activeScans' | 'offlineNodes'
+export type NavigationBadge = 'activeScans' | 'offlineNodes' | 'pendingOptOuts'
 
 export type NavigationVisibility = 'all' | 'admin' | 'editorFeature'
 
@@ -52,6 +52,9 @@ export const SIDEBAR_GROUPS: readonly NavigationGroup[] = [
       { label: 'Nodes', to: '/admin/nodes', icon: 'i-lucide-server', visible: 'admin', badge: 'offlineNodes' },
       { label: 'Users', to: '/admin/users', icon: 'i-lucide-users', visible: 'admin' },
       { label: 'Groups', to: '/admin/groups', icon: 'i-lucide-group', visible: 'admin' },
+      // Always visible to admins, with or without SCANTOR_DISCLAIMER_URL: the opt-out list is enforced either way.
+      { label: 'Disclaimer', to: '/admin/disclaimer', icon: 'i-lucide-scroll-text', visible: 'admin' },
+      { label: 'Opt-outs', to: '/admin/opt-outs', icon: 'i-lucide-shield-ban', visible: 'admin', badge: 'pendingOptOuts' },
       { label: 'Admin tools', to: '/admin/tools', icon: 'i-lucide-wrench', visible: 'admin' },
     ],
   },

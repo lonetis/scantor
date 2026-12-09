@@ -27,6 +27,7 @@ const PENDING_REASONS: Record<string, string> = {
   dindUnavailable: 'No node allows Docker-in-Docker',
   diskLow: 'Nodes are low on disk space',
   pullLimit: 'Waiting for other image pulls',
+  optOutNotApplied: 'Nodes do not enforce the opt-out list yet',
 }
 
 // Literal class names, so Tailwind generates them (status colors come from utils/status.ts).

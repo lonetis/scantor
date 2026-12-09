@@ -20,6 +20,10 @@ function badgeFor(link: NavigationLink): NavigationMenuItem['badge'] {
     const offline = counts.offlineNodes.value
     return offline ? { label: String(offline), color: 'error', variant: 'subtle' } : undefined
   }
+  if (link.badge === 'pendingOptOuts') {
+    const label = counts.pendingOptOutsLabel.value
+    return label ? { label, color: 'warning', variant: 'subtle' } : undefined
+  }
   return undefined
 }
 

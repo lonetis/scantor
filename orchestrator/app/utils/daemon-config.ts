@@ -38,7 +38,7 @@ export const DAEMON_CONFIG_FIELDS: readonly DaemonConfigField[] = [
   { key: 'builtIn', label: 'Built-in node', env: 'SCANTOR_NODE_BUILTIN', format: 'flag' },
   { key: 'maxWorkers', label: 'Max workers', env: 'SCANTOR_NODE_MAX_WORKERS', format: 'workers', input: 'count' },
   { key: 'dind', label: 'DinD mode', env: 'SCANTOR_NODE_DIND', format: 'text' },
-  { key: 'egressDeny', label: 'Egress deny list', env: 'SCANTOR_NODE_EGRESS_DENY', format: 'list', mono: true, empty: 'none (egress helper off)' },
+  { key: 'egressDeny', label: 'Egress deny list', env: 'SCANTOR_NODE_EGRESS_DENY', format: 'list', mono: true, empty: 'none (egress rules off)' },
   { key: 'allowUnisolatedNetworks', label: 'Unisolated networks allowed', env: 'SCANTOR_ALLOW_UNISOLATED_NETWORKS', format: 'flag' },
   { key: 'allowInsecureTransport', label: 'Insecure transport allowed', env: 'SCANTOR_ALLOW_INSECURE_TRANSPORT', format: 'flag' },
   { key: 'caCertificates', label: 'CA certificates', env: 'SCANTOR_CA_CERT', format: 'certificates' },
