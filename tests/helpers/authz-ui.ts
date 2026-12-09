@@ -5,6 +5,7 @@ import type { Analysis } from '#shared/types/analyses'
 import type { ItemList, Page as ListPage } from '#shared/types/common'
 import type { Group } from '#shared/types/groups'
 import type { Node } from '#shared/types/nodes'
+import type { OptOut } from '#shared/types/opt-outs'
 import type { Scan } from '#shared/types/scans'
 import type { Script, ScriptRun } from '#shared/types/scripts'
 import type { Task } from '#shared/types/tasks'
@@ -14,7 +15,9 @@ import { env } from './env'
 import { GIT_REPOS } from './fixtures-server'
 import { createGroup, deleteGroup } from './groups'
 import type { OpenApiIndex } from './openapi'
+import { withDomainListChange } from './opt-outs'
 import { SMALL_SETTINGS, startScan, waitForScanState } from './scans'
+import { submitOptOutForm } from './singletons'
 import { exampleTaskDir, fixtureTaskDir, uploadAndPublish, type UploadedTask } from './tasks'
 import { unique } from './unique'
 import { createUser, deleteUser, newApiContext, signedInContext, type TestUser } from './users'
@@ -226,6 +229,47 @@ export async function deleteUiGroup(adminApi: ApiClient, uiGroup: UiGroup): Prom
   }
 }
 
+/**
+ * The opt-out request and the opt-out of the admin's opt-out pages: a pending request submitted through the shared
+ * disclaimer page's form, and a DNS-only domain opt-out (no address coverage, so placement never waits for it). Both
+ * are master-wide; {@link deleteUiOptOuts} removes them. The opt-out's creation and deletion change the domain list
+ * (withDomainListChange).
+ */
+export interface UiOptOuts {
+  optOutRequestId: string
+  /** the request's first (and only) target */
+  requestTarget: string
+  optOutId: string
+  optOutValue: string
+}
+
+export async function createUiOptOuts(adminApi: ApiClient, label: string): Promise<UiOptOuts> {
+  const optOutValue = `${unique(`${label}-opt-out`)}.example`
+  const optOut = await withDomainListChange(async () =>
+    ok(
+      await adminApi.call<OptOut>('createOptOut', { body: { target: optOutValue, blockAddresses: false, note: `The ${label} crawl's opt-out.` } }),
+      'createOptOut',
+    ),
+  )
+  try {
+    const requestTarget = `${unique(`${label}-request`)}.example`
+    const optOutRequestId = await submitOptOutForm({ targets: requestTarget, name: `${label} crawl`, message: `The ${label} crawl's request.` })
+    return { optOutRequestId, requestTarget, optOutId: optOut.id, optOutValue }
+  } catch (error) {
+    await withDomainListChange(() => adminApi.call('deleteOptOut', { path: { optOutId: optOut.id } }))
+    throw error
+  }
+}
+
+/** Deletes the crawl's opt-out and opt-out request (an absent one counts as deleted). */
+export async function deleteUiOptOuts(adminApi: ApiClient, optOuts: UiOptOuts): Promise<void> {
+  const answers = [
+    await withDomainListChange(() => adminApi.call('deleteOptOut', { path: { optOutId: optOuts.optOutId } })),
+    await adminApi.call('deleteOptOutRequest', { path: { optOutRequestId: optOuts.optOutRequestId } }),
+  ]
+  for (const answer of answers) if (![204, 404].includes(answer.status)) throw new Error(`deleting the crawl's opt-outs answered ${answer.status}`)
+}
+
 /** The built-in node (read-only: its detail page is only viewed). */
 export async function builtinNode(adminApi: ApiClient): Promise<Node> {
   const nodes = ok(await adminApi.call<ItemList<Node>>('listNodes'), 'listNodes').items
@@ -258,9 +302,14 @@ const row = (page: Page, id: string | number) => expect(page.locator(`tr[data-ro
 const testId = (page: Page, id: string) => expect(page.getByTestId(id).first()).toBeVisible({ timeout: SLOW })
 const button = (page: Page, name: string | RegExp) =>
   expect(page.getByRole('button', { name, exact: typeof name === 'string' }).first()).toBeVisible({ timeout: SLOW })
+/** A table (or its wrapper) by its aria-label. */
+const labelled = (page: Page, label: string) => expect(page.locator(`[aria-label="${label}"]`).first()).toBeVisible({ timeout: SLOW })
 
-/** Every route of docs/ui.md §4 (tabs of the detail pages included) with the world's ids. */
-export function uiPages(world: UiWorld, tenant: UiTenant, node: Node, uiGroup: UiGroup): UiPage[] {
+/**
+ * Every route of docs/ui.md §4 (tabs of the detail pages included) with the world's ids. With `optOuts` the opt-out
+ * pages wait for the crawl's own request and opt-out and include the request modal; without, for their tables.
+ */
+export function uiPages(world: UiWorld, tenant: UiTenant, node: Node, uiGroup: UiGroup, optOuts?: UiOptOuts): UiPage[] {
   const zoo = world.zoo.task
   const scan = world.scan
   const script = world.script
@@ -342,6 +391,32 @@ export function uiPages(world: UiWorld, tenant: UiTenant, node: Node, uiGroup: U
     // Any group row, like the users: the list is shared by every concurrent spec.
     { name: 'groups', path: '/admin/groups', viewer: 'admin', ready: (p) => expect(p.locator('tr[data-row-id]').first()).toBeVisible({ timeout: SLOW }) },
     { name: 'group', path: `/admin/groups/${uiGroup.group.id}`, viewer: 'admin', ready: (p) => row(p, uiGroup.member.id) },
+    // The page global setup published, with the opt-out form.
+    { name: 'disclaimer', path: '/admin/disclaimer', viewer: 'admin', ready: (p) => testId(p, 'disclaimer-state') },
+    { name: 'disclaimer preview', path: '/admin/disclaimer?tab=preview', viewer: 'admin', ready: (p) => testId(p, 'disclaimer-preview') },
+    {
+      name: 'opt-out requests',
+      path: '/admin/opt-outs?tab=requests',
+      viewer: 'admin',
+      ready: (p) => (optOuts ? row(p, optOuts.optOutRequestId) : labelled(p, 'Opt-out requests')),
+    },
+    ...(optOuts
+      ? [
+          {
+            name: 'opt-out request',
+            path: `/admin/opt-outs?tab=requests&request=${optOuts.optOutRequestId}`,
+            viewer: 'admin' as const,
+            ready: (p: Page) => testId(p, 'opt-out-request'),
+          },
+        ]
+      : []),
+    {
+      name: 'opt-out list',
+      path: '/admin/opt-outs?tab=list',
+      viewer: 'admin',
+      ready: (p) => (optOuts ? row(p, optOuts.optOutId) : labelled(p, 'Opt-out list')),
+    },
+    { name: 'opt-out enforcement', path: '/admin/opt-outs?tab=enforcement', viewer: 'admin', ready: (p) => testId(p, 'opt-out-enforcement') },
   ]
 }
 
@@ -549,6 +624,11 @@ export const STATUS_LABELS = [
   'info',
   'warning',
   'error',
+  'approved',
+  'rejected',
+  'resolved',
+  'applied',
+  'disabled',
 ]
 
 export interface TableFacts {
@@ -608,8 +688,11 @@ export async function domFacts(page: Page): Promise<DomFacts> {
     const testIds = [...new Set([...document.querySelectorAll('[data-testid]')].map((el) => el.getAttribute('data-testid')!))]
     let probe = 0
     // Buttons proper: a <button> with another role (switch, radio, checkbox, tab, menu item) is not an icon-only button.
+    // A modal dialog hides the page behind it (aria-hidden, and its focus trap would close a probed tooltip at once):
+    // only the dialog's own buttons count then.
     const iconButtons = [...document.querySelectorAll('button, [role="button"]')]
       .filter((el) => (el.getAttribute('role') ?? 'button') === 'button')
+      .filter((el) => !el.closest('[aria-hidden="true"], [inert]'))
       .filter((el) => visible(el) && !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true')
       .filter((el) => ((el as HTMLElement).innerText ?? '').trim() === '' && (el.getAttribute('aria-label') ?? '').trim() !== '')
       .map((el) => {

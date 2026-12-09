@@ -1,11 +1,13 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { request, type APIRequestContext } from '@playwright/test'
+import type { Disclaimer } from '#shared/types/disclaimer'
 import type { Health } from '#shared/types/instance'
 import type { ItemList } from '#shared/types/common'
 import type { Node } from '#shared/types/nodes'
 import { env } from './helpers/env'
 import { verifyVectors } from './helpers/keys'
 import { resetLocks } from './helpers/limiter'
+import { DISCLAIMER_TUNNEL_URL, DISCLAIMER_URL, resetSingletonLocks, SHARED_DISCLAIMER_PAGE } from './helpers/singletons'
 import { signIn } from './helpers/users'
 
 // Global setup (docs/testing.md §7.6). Fails loudly: every problem throws, nothing is swallowed, so a broken stack
@@ -73,6 +75,7 @@ export default async function globalSetup(): Promise<void> {
 
   await mkdir(env.paths.auth, { recursive: true })
   await resetLocks()
+  await resetSingletonLocks()
 
   const admin = await request.newContext({ baseURL: env.publicUrl, extraHTTPHeaders: { Origin: env.publicUrl } })
   try {
@@ -92,8 +95,46 @@ export default async function globalSetup(): Promise<void> {
       if (node?.state !== 'online') throw new Error(`node ${name} is ${node ? node.state : 'missing'}, expected online`)
     }
     await waitForNodeResolvers(admin)
+    await publishDisclaimerPage(admin)
   } finally {
     await admin.dispose()
+  }
+}
+
+/**
+ * Publishes the shared disclaimer page (helpers/singletons.ts SHARED_DISCLAIMER_PAGE: enabled, Markdown, with the
+ * opt-out form) and waits until Traefik and the stand-in tunnel serve it. Every spec may rely on it; none unpublishes
+ * it or removes the form (docs/testing.md §7.6).
+ */
+async function publishDisclaimerPage(admin: APIRequestContext): Promise<void> {
+  const response = await admin.patch('/api/disclaimer', { data: SHARED_DISCLAIMER_PAGE })
+  if (!response.ok()) throw new Error(`updateDisclaimer answered ${response.status()}: ${await response.text()}`)
+  const page = (await response.json()) as Disclaimer
+  if (page.url !== DISCLAIMER_URL) throw new Error(`the stack's SCANTOR_DISCLAIMER_URL is ${page.url}, expected ${DISCLAIMER_URL} (tests/docker/stack.env)`)
+  if (!page.published || !page.formActive) throw new Error(`the shared disclaimer page is not published with the opt-out form: ${JSON.stringify(page)}`)
+  for (const base of [DISCLAIMER_URL, DISCLAIMER_TUNNEL_URL]) await waitForDisclaimerPage(base)
+}
+
+/** Waits until the disclaimer page at `base` answers 200 with the opt-out form. */
+async function waitForDisclaimerPage(base: string): Promise<void> {
+  const context = await request.newContext({ baseURL: base })
+  try {
+    const deadline = Date.now() + 60_000
+    let last = 'no answer'
+    for (;;) {
+      try {
+        const response = await context.get('/', { maxRedirects: 0 })
+        const html = await response.text()
+        if (response.status() === 200 && html.includes('id="opt-out"')) return
+        last = `${response.status()} ${html.slice(0, 300)}`
+      } catch (error) {
+        last = String(error)
+      }
+      if (Date.now() > deadline) throw new Error(`${base}/ does not serve the disclaimer page with the opt-out form after 60 s: ${last}`)
+      await sleep(1000)
+    }
+  } finally {
+    await context.dispose()
   }
 }
 

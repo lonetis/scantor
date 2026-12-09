@@ -5,10 +5,13 @@ import { join } from 'node:path'
 import type { ApiKey } from '#shared/types/account'
 import type { Credential } from '#shared/types/credentials'
 import type { ItemList } from '#shared/types/common'
+import type { OptOut } from '#shared/types/opt-outs'
 import type { TestInfo } from '@playwright/test'
-import { ApiClient, type ApiResponse } from './api-client'
+import { ApiClient, ApiError, ok, type ApiResponse } from './api-client'
 import { env } from './env'
 import type { OpenApiIndex } from './openapi'
+import { withDomainListChange } from './opt-outs'
+import { submitOptOutForm } from './singletons'
 import { newApiContext } from './users'
 
 // The seeded principals and resources of the authorization matrix (docs/security.md §7, docs/testing.md §8.5): the
@@ -152,12 +155,56 @@ export interface Seed {
   g: SeededGroup
   /** remote-1, used read-only as node N1 */
   n1: { id: string; name: string; pool: string; token: string }
+  /**
+   * The admin-only opt-out resources the admin operations address (no space; master-wide): a DNS-only domain opt-out
+   * (never address coverage) and a pending opt-out request submitted through the shared disclaimer page's form. The
+   * teardown deletes both.
+   */
+  optOutId: string
+  optOutRequestId: string
   /** fingerprint of A's GET representations right after seeding, and the representations (for a diff) */
   fingerprint: string
   representations: Record<string, unknown>
   /** fingerprint of G's GET representations (read as M) right after seeding, and the representations */
   groupFingerprint: string
   groupRepresentations: Record<string, unknown>
+}
+
+/** The opt-out and the opt-out request that the admin operations of the matrix address. */
+export interface MatrixOptOuts {
+  optOutId: string
+  optOutRequestId: string
+}
+
+/**
+ * A DNS-only domain opt-out `<label>.example` (no address coverage, so it never gates placement) and a pending opt-out
+ * request for `<label>.request.example`, submitted through the shared disclaimer page's form like a visitor's (an
+ * opt-out request is created only that way). `label` is a DNS label (at most 63 characters). The opt-out's creation
+ * and deletion change the domain list (withDomainListChange).
+ */
+export async function createMatrixOptOuts(adminApi: ApiClient, label: string): Promise<MatrixOptOuts> {
+  const optOut = await withDomainListChange(async () =>
+    ok(
+      await adminApi.call<OptOut>('createOptOut', { body: { target: `${label}.example`, blockAddresses: false, note: 'authorization matrix' } }),
+      'createOptOut',
+    ),
+  )
+  try {
+    const optOutRequestId = await submitOptOutForm({ targets: `${label}.request.example`, message: 'authorization matrix' })
+    return { optOutId: optOut.id, optOutRequestId }
+  } catch (error) {
+    await deleteMatrixOptOuts(adminApi, { optOutId: optOut.id })
+    throw error
+  }
+}
+
+/** Deletes the matrix's opt-out and opt-out request (an absent one counts as deleted). */
+export async function deleteMatrixOptOuts(adminApi: ApiClient, ids: Partial<MatrixOptOuts>): Promise<void> {
+  const answers: [string, ApiResponse][] = []
+  const { optOutId } = ids
+  if (optOutId) answers.push(['deleteOptOut', await withDomainListChange(() => adminApi.call('deleteOptOut', { path: { optOutId } }))])
+  if (ids.optOutRequestId) answers.push(['deleteOptOutRequest', await adminApi.call('deleteOptOutRequest', { path: { optOutRequestId: ids.optOutRequestId } })])
+  for (const [operation, answer] of answers) if (answer.status !== 204 && answer.status !== 404) throw new ApiError(operation, answer)
 }
 
 export async function saveSeed(testInfo: TestInfo, seed: Seed): Promise<void> {

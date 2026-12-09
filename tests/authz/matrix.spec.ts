@@ -8,6 +8,7 @@ import type { Credential } from '#shared/types/credentials'
 import type { Export } from '#shared/types/exports'
 import type { Group, GroupSummary } from '#shared/types/groups'
 import type { NodeWithToken } from '#shared/types/nodes'
+import type { OptOut, OptOutRequest } from '#shared/types/opt-outs'
 import type { Scan } from '#shared/types/scans'
 import type { Script, ScriptRun } from '#shared/types/scripts'
 import type { Task } from '#shared/types/tasks'
@@ -37,13 +38,25 @@ import {
   type Answer,
   type PrincipalName,
 } from '../helpers/authz-matrix'
-import { clientFor, fingerprint, groupPrefix, loadSeed, representationsOfA, representationsOfGroup, type Seed } from '../helpers/authz-seed'
+import {
+  clientFor,
+  createMatrixOptOuts,
+  deleteMatrixOptOuts,
+  fingerprint,
+  groupPrefix,
+  loadSeed,
+  representationsOfA,
+  representationsOfGroup,
+  type MatrixOptOuts,
+  type Seed,
+} from '../helpers/authz-seed'
 import { GIT_REPOS } from '../helpers/fixtures-server'
 import { addGroupMember, createGroup, deleteGroupAndResources, getGroup, listAll, qualifiedName, qualifiedRevision, removeGroupMember } from '../helpers/groups'
 import { stackKeys } from '../helpers/keys'
 import { connectWithGrant, registerMatrixClient, type McpGrant } from '../helpers/authz-mcp'
 import { connectMcpWithKey, DEFAULT_MCP_SCOPES, resultText } from '../helpers/mcp'
 import type { OpenApiIndex, OpenApiOperation } from '../helpers/openapi'
+import { domainListChangeFixture } from '../helpers/opt-outs'
 import { cancelAndDeleteScan, SMALL_SETTINGS, startScan } from '../helpers/scans'
 import { fetchFromScriptsNetwork } from '../helpers/security-scripts'
 import { isTunnelRefusedPath } from '../helpers/tunnel'
@@ -76,6 +89,10 @@ const test = base.extend<MatrixFixtures>({
     await principals.dispose()
   },
 })
+
+// The admin case creates and deletes a domain opt-out, which replaces every node resolver: it holds the domain list
+// shared (helpers/opt-outs.ts withDomainListChange).
+const domainListTest = test.extend<{ domainListChange: void }>({ domainListChange: [domainListChangeFixture, { auto: true }] })
 
 // The matrix uses the seeded principals only: the worker's own tenant is never created.
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -339,7 +356,8 @@ test.describe('authorization matrix', () => {
     ).toEqual([])
     for (const op of openapi.operations.values()) {
       for (const param of op.parameters.filter((p) => p.in === 'path')) {
-        if (['userId', 'nodeId', 'template', 'language', 'guide'].includes(param.name)) continue
+        // Platform and admin-only resources: users, nodes, the catalog, and the opt-outs and their requests (no space).
+        if (['userId', 'nodeId', 'template', 'language', 'guide', 'optOutId', 'optOutRequestId'].includes(param.name)) continue
         expect.soft(OWNED_PARAMS.has(param.name), `{${param.name}} of ${op.operationId} is classified as an owned resource`).toBe(true)
       }
     }
@@ -1747,20 +1765,24 @@ test.describe('authorization matrix', () => {
     })
   })
 
-  test('an admin performs every admin-scope operation', { tag: ['@AUTHZ-008'] }, async ({ openapi, seed, principals, adminApi }, testInfo) => {
+  domainListTest('an admin performs every admin-scope operation', { tag: ['@AUTHZ-008'] }, async ({ openapi, seed, principals, adminApi }, testInfo) => {
     const user = await createUser(adminApi, { prefix: 'authz-admin-target' })
     const node = ok(await adminApi.call<NodeWithToken>('createNode', { body: { name: unique('authz-admin-target'), pool: unique('authz') } }), 'createNode')
     // A throwaway group without resources: the member operations add and remove the throwaway user, deleteGroup ends it.
     const group = await createGroup(adminApi, { name: unique(`${groupPrefix(testInfo)}-t`) })
+    // A throwaway DNS-only opt-out and opt-out request: the deletes end them (the seed's stay for the other cases).
+    let optOuts: MatrixOptOuts | undefined
     try {
-      const ids = idsOfA(seed, { userId: user.id, nodeId: node.node.id, group: group.id })
+      optOuts = await createMatrixOptOuts(adminApi, unique('authz-admin-target'))
+      const ids = idsOfA(seed, { userId: user.id, nodeId: node.node.id, group: group.id, ...optOuts })
       const operations = operationsOf(openapi, 'admin').sort((x, y) => (isDestructive(x) ? 1 : 0) - (isDestructive(y) ? 1 : 0))
-      // deleteUser, deleteNode and deleteGroup end the targets, so they run last (removeGroupMember before them).
-      const ending = ['deleteUser', 'deleteNode', 'deleteGroup']
+      // These end their targets, so they run last (removeGroupMember before them), once: a second delete would be 404.
+      const ending = ['deleteUser', 'deleteNode', 'deleteGroup', 'deleteOptOut', 'deleteOptOutRequest']
+      const once = ['deleteUser', 'deleteNode', 'deleteOptOut', 'deleteOptOutRequest']
       const last = (op: OpenApiOperation) => (ending.includes(op.operationId) ? 1 : 0)
       for (const op of operations.sort((x, y) => last(x) - last(y))) {
         for (const name of ['adminSession', 'adminKey'] as const) {
-          if (name === 'adminKey' && (op.operationId === 'deleteUser' || op.operationId === 'deleteNode')) continue
+          if (name === 'adminKey' && once.includes(op.operationId)) continue
           const answer = await send(await principals.get(name), op, buildRequest(op, ids, 'safe'))
           if (op.extensions['x-session-only'] === true && name === 'adminKey') await expectStatus(name, op, answer, 403, 'sessionRequired')
           else expect.soft(isOk(answer.status), `${name}: ${describeAnswer(op, answer)}`).toBe(true)
@@ -1770,6 +1792,7 @@ test.describe('authorization matrix', () => {
       await deleteGroupAndResources(adminApi, group.id)
       await deleteUser(adminApi, user.id)
       await adminApi.deleteNode(node.node.id)
+      if (optOuts) await deleteMatrixOptOuts(adminApi, optOuts)
     }
   })
 
@@ -1796,6 +1819,12 @@ test.describe('authorization matrix', () => {
             'deleteGroup',
             'addGroupMember',
             'removeGroupMember',
+            'updateDisclaimer',
+            'approveOptOutRequest',
+            'deleteOptOutRequests',
+            'createOptOut',
+            'deleteOptOut',
+            'refreshOptOuts',
           ]),
         )
         // Throwaway targets, so a missing check could never touch a real user, node or group; and nonexistent ids.
@@ -1803,9 +1832,10 @@ test.describe('authorization matrix', () => {
         const node = ok(await adminApi.call<NodeWithToken>('createNode', { body: { name: unique('authz-target'), pool: unique('authz') } }), 'createNode')
         const group = await createGroup(adminApi, { name: unique(`${groupPrefix(testInfo)}-t`), description: 'authz matrix target' })
         try {
+          // The seed's opt-out and opt-out request are the matrix's own: a missing check would change only them.
           const targets = [
             idsOfA(seed, { userId: user.id, nodeId: node.node.id, group: group.id }),
-            idsOfA(seed, { userId: randomUUID(), nodeId: randomUUID(), group: randomUUID() }),
+            idsOfA(seed, { userId: randomUUID(), nodeId: randomUUID(), group: randomUUID(), optOutId: randomUUID(), optOutRequestId: randomUUID() }),
           ]
           for (const ids of targets) {
             for (const op of operations)
@@ -1825,6 +1855,12 @@ test.describe('authorization matrix', () => {
           expect([after.deleting, after.memberCount, after.description]).toEqual([false, 0, 'authz matrix target'])
           const refused = `${seed.groupPrefix}-matrix-group`
           expect(await findInList<GroupSummary>(adminApi, 'listGroups', { q: refused }, (g) => g.name === refused)).toBeUndefined()
+          // The seed's request is still pending and undecided, its opt-out unchanged, and no opt-out was created.
+          const request = ok(await adminApi.call<OptOutRequest>('getOptOutRequest', { path: { optOutRequestId: seed.optOutRequestId } }), 'getOptOutRequest')
+          expect([request.state, request.note, request.optOutIds]).toEqual(['pending', null, []])
+          const optOut = ok(await adminApi.call<OptOut>('getOptOut', { path: { optOutId: seed.optOutId } }), 'getOptOut')
+          expect([optOut.blockAddresses, optOut.note]).toEqual([false, 'authorization matrix'])
+          expect(await findInList<OptOut>(adminApi, 'listOptOuts', { q: 'authz-matrix.example' }, (o) => o.value === 'authz-matrix.example')).toBeUndefined()
         } finally {
           await deleteGroupAndResources(adminApi, group.id)
           await deleteUser(adminApi, user.id)
@@ -1990,6 +2026,7 @@ test.describe('authorization matrix', () => {
     expect(operations.map((op) => op.operationId).sort()).toEqual([
       'createRegistryToken',
       'getNodeAssignments',
+      'getNodeOptOut',
       'getRegistryToken',
       'nodeHello',
       'postNodeStatus',
@@ -2026,9 +2063,11 @@ test.describe('authorization matrix', () => {
       expect(claims.sub).toBe(`node:${seed.n1.id}`)
       expect(claims.access.filter((a) => a.name === `tasks/${seed.a.taskId}` && a.actions.length > 0)).toEqual([])
       const foreign = idsOfA(seed, { instanceId: `${randomUUID()}:authz` })
-      const assignments = await send(n1, openapi.get('getNodeAssignments'), buildRequest(openapi.get('getNodeAssignments'), foreign))
-      expect(assignments.status, assignments.text).toBe(409)
-      expect(errorCode(assignments)).toBe('nodeInstanceConflict')
+      for (const operationId of ['getNodeAssignments', 'getNodeOptOut']) {
+        const answer = await send(n1, openapi.get(operationId), buildRequest(openapi.get(operationId), foreign))
+        expect(answer.status, `${operationId}: ${answer.text}`).toBe(409)
+        expect(errorCode(answer), operationId).toBe('nodeInstanceConflict')
+      }
     } finally {
       await n1.dispose()
     }
@@ -2045,6 +2084,17 @@ test.describe('authorization matrix', () => {
       const assignments = await send(t, openapi.get('getNodeAssignments'), buildRequest(openapi.get('getNodeAssignments'), ids))
       expect(assignments.status, assignments.text).toBe(200)
       expect((assignments.json as { workers: unknown[] }).workers).toEqual([])
+      // The lease holder reads the blocklist (docs/api.md §7.5): never a 304, the sha256 as an informational ETag.
+      const optOut = await send(t, openapi.get('getNodeOptOut'), buildRequest(openapi.get('getNodeOptOut'), ids))
+      expect(optOut.status, optOut.text).toBe(200)
+      const list = optOut.json as { revision: number; sha256: string; v4: string[]; v6: string[]; domains: string[] }
+      expect(list).toMatchObject({
+        revision: expect.any(Number),
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        v4: expect.any(Array),
+        domains: expect.any(Array),
+      })
+      expect(optOut.headers.etag).toBe(`"${list.sha256}"`)
       // A status report and a log answer about A's worker (placed on another node) are ignored or refused.
       const status = await send(t, openapi.get('postNodeStatus'), buildRequest(openapi.get('postNodeStatus'), ids))
       expect(status.status, status.text).toBe(200)

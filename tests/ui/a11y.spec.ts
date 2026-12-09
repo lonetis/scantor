@@ -6,11 +6,13 @@ import { ok } from '../helpers/api-client'
 import {
   builtinNode,
   createUiGroup,
+  createUiOptOuts,
   createUiTenant,
   createWorld,
   CRAWL_CONCURRENCY,
   CRAWL_TIMEOUT_MS,
   deleteUiGroup,
+  deleteUiOptOuts,
   domFacts,
   labelShape,
   mapConcurrently,
@@ -26,6 +28,7 @@ import {
   visit,
   type DomFacts,
   type UiGroup,
+  type UiOptOuts,
   type UiPage,
   type UiTenant,
   type UiWorld,
@@ -58,6 +61,8 @@ interface A11yWorker {
   world: UiWorld
   /** the group of the admin group pages */
   uiGroup: UiGroup
+  /** the opt-out request and the opt-out of the admin opt-out pages */
+  uiOptOuts: UiOptOuts
   crawl: PageReport[]
 }
 
@@ -94,12 +99,24 @@ const test = base.extend<{ viewers: Viewers }, A11yWorker>({
     },
     { scope: 'worker', timeout: 60_000 },
   ],
+  uiOptOuts: [
+    async ({ adminApi }, use) => {
+      const optOuts = await createUiOptOuts(adminApi, 'a11y')
+      try {
+        await use(optOuts)
+      } finally {
+        await deleteUiOptOuts(adminApi, optOuts)
+      }
+    },
+    // The opt-out's creation and deletion wait while a spec holds the domain list quiet (helpers/opt-outs.ts).
+    { scope: 'worker', timeout: 600_000 },
+  ],
   crawl: [
-    async ({ browser, adminApi, openapi, uiTenant, world, uiGroup }, use) => {
+    async ({ browser, adminApi, openapi, uiTenant, world, uiGroup, uiOptOuts }, use) => {
       const node = await builtinNode(adminApi)
       const viewers = new Viewers(browser, uiTenant)
       try {
-        const reports = await crawlAll(viewers, uiPages(world, uiTenant, node, uiGroup))
+        const reports = await crawlAll(viewers, uiPages(world, uiTenant, node, uiGroup, uiOptOuts))
         await stopTenantEditor(uiTenant, openapi)
         await use(reports)
       } finally {
@@ -261,7 +278,25 @@ const CANONICAL_NAMES = [
   'Add member',
   'Delete group',
   'Group actions',
+  'Save disclaimer page',
+  'Open disclaimer page',
+  'Insert example',
+  'View opt-out request',
+  'Approve opt-out request',
+  'Reject opt-out request',
+  'Delete opt-out request',
+  'Delete pending requests',
+  'Add opt-out',
+  'Edit opt-out',
+  'Remove opt-out',
+  'Refresh domains and AS numbers',
+  'Check target',
 ]
+
+/** The row menu of a request or an opt-out: the button of its row whose name is "… actions for <target>". */
+const ROW_MENU = /actions for /i
+/** Canonical names that only the row menus of the opt-out pages hold. */
+const OPT_OUT_MENU_NAMES = ['View opt-out request', 'Delete opt-out request', 'Delete pending requests', 'Edit opt-out']
 
 /** A script that ticks once a second for an hour: its runs stay active until they are cancelled. */
 const SLEEPING_SCRIPT_MAIN = `"""Ticks once a second for an hour (a run that stays active until it is cancelled)."""
@@ -333,10 +368,12 @@ test.describe('dashboard accessibility', () => {
         '/account',
         '/account/access',
         '/account/credentials',
+        '/admin/disclaimer',
         '/admin/groups',
         '/admin/groups/:id',
         '/admin/nodes',
         '/admin/nodes/:id',
+        '/admin/opt-outs',
         '/admin/tools',
         '/admin/users',
         '/editor',
@@ -396,7 +433,7 @@ test.describe('dashboard accessibility', () => {
     expect(missing).toEqual([])
   })
 
-  test('repeated controls carry their context in the name', { tag: ['@UI-NAV-023'] }, ({ crawl, world, uiGroup }) => {
+  test('repeated controls carry their context in the name', { tag: ['@UI-NAV-023'] }, ({ crawl, world, uiGroup, uiOptOuts }) => {
     expectComplete(crawl)
     const names = (name: string) => new Set(namesIn(crawl.find((r) => r.spec.name === name)!.snapshot).map((x) => x.name))
     expect([...names('scans')]).toEqual(expect.arrayContaining([`Scan actions for ${world.scan.name}`, `Scan actions for ${world.pendingScan.name}`]))
@@ -429,6 +466,12 @@ test.describe('dashboard accessibility', () => {
     ).toBe(true)
     // The output files of a script run (the scaffold stores analyses.csv).
     expect([...names('script run')]).toEqual(expect.arrayContaining(['Download analyses.csv', 'Copy SHA-256 of analyses.csv']))
+    // The rows of the opt-out pages name their target.
+    expect([...names('opt-out list')]).toContain(`Remove opt-out ${uiOptOuts.optOutValue}`)
+    expect(
+      [...names('opt-out requests')].some((n) => ROW_MENU.test(n) && n.endsWith(uiOptOuts.requestTarget)),
+      'the row menu of a request names its first target',
+    ).toBe(true)
   })
 
   test('no two buttons in a table share a name', { tag: ['@UI-NAV-023'] }, ({ crawl }) => {
@@ -549,9 +592,38 @@ test.describe('dashboard accessibility', () => {
       await adminApi.deleteNode(created.node.id)
     }
 
-    expect(CANONICAL_NAMES.filter((name) => !hasName(names, name))).toEqual([])
+    // The row menus of the opt-out pages are opened by the next test.
+    expect(CANONICAL_NAMES.filter((name) => !OPT_OUT_MENU_NAMES.includes(name) && !hasName(names, name))).toEqual([])
     expect(dialogs).toEqual([])
   })
+
+  test(
+    'the row menus of the opt-out pages hold their canonical names',
+    { tag: ['@UI-NAV-023', '@UI-OPTOUT-001', '@UI-OPTOUT-002'] },
+    async ({ viewers, uiOptOuts }) => {
+      const admin = await (await viewers.context('admin')).newPage()
+      const dialogs = forbidNativeDialogs(admin)
+      const names = new Set<string>()
+      try {
+        // A pending request: "View …", "Approve …", "Reject …", "Delete opt-out request", "Delete pending requests from
+        // <block>"; an opt-out: "Edit opt-out".
+        for (const [tab, id] of [
+          ['requests', uiOptOuts.optOutRequestId],
+          ['list', uiOptOuts.optOutId],
+        ] as const) {
+          const rowMenu = admin.locator(`tr[data-row-id="${id}"]`).getByRole('button', { name: ROW_MENU })
+          await open(admin, `/admin/opt-outs?tab=${tab}`, () => expect(rowMenu).toBeVisible({ timeout: 20_000 }), 'admin')
+          await rowMenu.click()
+          for (const item of await admin.getByRole('menuitem').allTextContents()) names.add(item.trim())
+          await admin.keyboard.press('Escape')
+        }
+      } finally {
+        await admin.close()
+      }
+      expect(OPT_OUT_MENU_NAMES.filter((name) => !hasName(names, name))).toEqual([])
+      expect(dialogs).toEqual([])
+    },
+  )
 
   test('tables are labelled and the rows of resource tables carry data-row-id', { tag: ['@UI-NAV-024'] }, ({ crawl }) => {
     expectComplete(crawl)
@@ -578,6 +650,9 @@ test.describe('dashboard accessibility', () => {
         'Scripts',
         'Script run history',
         'Groups',
+        'Opt-out requests',
+        'Opt-out list',
+        'Opt-out enforcement by node',
       ]),
     )
     expect(resources.filter((t) => t.rowsWithoutId > 0).map((t) => `${t.where} "${t.componentLabel}": ${t.rowsWithoutId} of ${t.dataRows} rows`)).toEqual([])
@@ -615,6 +690,10 @@ test.describe('dashboard accessibility', () => {
       'script-run-result',
       'script-run-outputs',
       'script-run-log',
+      'disclaimer-state',
+      'disclaimer-preview',
+      'opt-out-enforcement',
+      'opt-out-request',
     ]
     expect(documented.filter((id) => !ids.has(id))).toEqual([])
   })
@@ -658,6 +737,40 @@ test.describe('dashboard accessibility', () => {
         await api.request.dispose()
       }
       expect(dialogs).toEqual([])
+    },
+  )
+
+  test(
+    'the opt-out request modal has a title, traps the focus and shows the visitor’s text as text',
+    { tag: ['@UI-NAV-025', '@UI-OPTOUT-001'] },
+    async ({ viewers, uiOptOuts }) => {
+      const admin = await (await viewers.context('admin')).newPage()
+      const dialogs = forbidNativeDialogs(admin)
+      try {
+        const rowMenu = admin.locator(`tr[data-row-id="${uiOptOuts.optOutRequestId}"]`).getByRole('button', { name: ROW_MENU })
+        await open(admin, '/admin/opt-outs?tab=requests', () => expect(rowMenu).toBeVisible({ timeout: 20_000 }), 'admin')
+        await rowMenu.click()
+        await admin.getByRole('menuitem', { name: 'View opt-out request' }).click()
+        const dialog = admin.getByRole('dialog')
+        await expect(dialog.getByTestId('opt-out-request')).toBeVisible()
+        await expect(dialog).toHaveAccessibleName(/\S/)
+        await expect(dialog.getByText(uiOptOuts.requestTarget).first()).toBeVisible()
+        await expect(dialog.getByRole('button', { name: 'Approve opt-out request', exact: true })).toBeVisible()
+        await expect(dialog.getByRole('button', { name: 'Reject opt-out request', exact: true })).toBeVisible()
+        await expectFocusTrapped(admin, dialog)
+        await closeWithEscape(admin, dialog)
+        expect(await admin.evaluate(() => document.activeElement?.isConnected && !document.activeElement.closest('[role="dialog"]'))).toBe(true)
+        // The modal opens from the link too (?request=).
+        await open(
+          admin,
+          `/admin/opt-outs?tab=requests&request=${uiOptOuts.optOutRequestId}`,
+          (p) => expect(p.getByTestId('opt-out-request')).toBeVisible(),
+          'admin',
+        )
+        expect(dialogs).toEqual([])
+      } finally {
+        await admin.close()
+      }
     },
   )
 

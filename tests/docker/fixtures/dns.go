@@ -31,8 +31,12 @@ const (
 
 // fixturesZone is the zone the server answers from: the root zone of the fake internet. Below scantor.test
 // it has an address (a), a TXT record, a CNAME (www) and a chain of two (alias), names with only AAAA (v6)
-// or both families (dual), and the empty non-terminals test. and scantor.test. Every other name is
-// NXDOMAIN. Negative answers are cached for 30 s (min of the SOA TTL and its MINIMUM).
+// or both families (dual), and the empty non-terminals test. and scantor.test. The opt-out specs use the
+// rest (SCANTOR_OPT_OUT_DNS_SERVERS of the test stack): a name with both families in documentation ranges
+// (optout) and a subdomain of it (x.optout), which resolve until they are opted out, a CNAME to it
+// (to-optout) and a CNAME that leaves its domain for another one (cdn-alias → edge.cdn), whose addresses an
+// approval does not block by default. Every other name is NXDOMAIN. Negative answers are cached for 30 s (min
+// of the SOA TTL and its MINIMUM).
 var fixturesZone = []string{
 	". 300 IN SOA ns.scantor.test. hostmaster.scantor.test. 1 3600 600 86400 30",
 	". 300 IN NS ns.scantor.test.",
@@ -44,6 +48,12 @@ var fixturesZone = []string{
 	"v6.scantor.test. 300 IN AAAA 2001:db8::10",
 	"dual.scantor.test. 300 IN A 192.0.2.11",
 	"dual.scantor.test. 300 IN AAAA 2001:db8::11",
+	"optout.scantor.test. 300 IN A 198.51.100.77",
+	"optout.scantor.test. 300 IN AAAA 2001:db8::77",
+	"x.optout.scantor.test. 300 IN A 198.51.100.77",
+	"to-optout.scantor.test. 300 IN CNAME optout.scantor.test.",
+	"cdn-alias.scantor.test. 300 IN CNAME edge.cdn.scantor.test.",
+	"edge.cdn.scantor.test. 300 IN A 198.51.100.78",
 }
 
 // zone is one authoritative zone held in memory. Owner names are lowercase and fully qualified.

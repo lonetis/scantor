@@ -1,8 +1,10 @@
 import { isIP } from 'node:net'
 import { dashboardListenerUrl, rawRequest, type RawResponse } from '../helpers/api-auth'
+import { CONTAINERS, docker, DockerError } from '../helpers/docker'
 import { ThrowawayOrchestrator, type LogLine } from '../helpers/orchestrator'
-import { mapLimit } from '../helpers/security'
+import { containerImage, mapLimit } from '../helpers/security'
 import { withSecurityTenants } from '../helpers/security-tenants'
+import { DISCLAIMER_TUNNEL_URL, DISCLAIMER_URL } from '../helpers/singletons'
 import {
   connectToTunnelNetwork,
   newTunnelContext,
@@ -10,6 +12,7 @@ import {
   statusFromNetwork,
   statusFromTunnelPeer,
   TUNNEL_HOST,
+  TUNNEL_NETWORK,
   tunnelPeerAddress,
   waitForOrchestratorLog,
 } from '../helpers/tunnel'
@@ -22,8 +25,9 @@ import { expect, test as base, unique } from '../fixtures'
 // exist, and the client IP is the rightmost X-Forwarded-For entry. The stack's stand-in tunnel (docs/testing.md §7.3)
 // is the `cloudflared` peer; other peers are the runner on the dashboard listener and containers on scantor-sandbox and
 // scantor-scripts (a container there that claims the alias `cloudflared` is in chaos/tunnel.spec.ts, because it takes
-// the name over from the stand-in). Throwaway orchestrators show the behaviour without a tunnel URL and the
-// configuration checks.
+// the name over from the stand-in). The disclaimer host has a route of its own to the disclaimer listener (:3002) and
+// is refused on the dashboard listener. Throwaway orchestrators show the behaviour without a tunnel URL, with only a
+// disclaimer URL, and the configuration checks.
 
 const test = withSecurityTenants(base)
 
@@ -34,6 +38,22 @@ function expectMisdirected(response: RawResponse, label: string): void {
   expect(response.status, `${label}: ${response.text().slice(0, 200)}`).toBe(421)
   expect(response.headers['content-type'], label).toMatch(/^text\/plain/)
   expect(response.text(), label).toContain('Misdirected Request')
+}
+
+/**
+ * The status of one request from a throwaway container on scantor-tunnel without the alias `cloudflared`: a peer inside
+ * the tunnel network's subnet at another address than the stand-in's, as a recreated cloudflared is while the
+ * orchestrator still holds the old address.
+ */
+async function statusFromTunnelSubnet(url: string, host: string): Promise<number> {
+  const args = [
+    ...['run', '--rm', '--name', unique('scantor-test-tunnel-subnet'), '--label', 'scantor.test=true', '--network', TUNNEL_NETWORK],
+    ...['--entrypoint', 'wget', await containerImage(CONTAINERS.node), '-q', '-S', '-O', '/dev/null', '-T', '20', '--header', `Host: ${host}`, url],
+  ]
+  const result = await docker(args, { allowFailure: true })
+  const match = /HTTP\/1\.[01] (\d{3})/.exec(`${result.stderr}\n${result.stdout}`)
+  if (!match) throw new DockerError(args, result)
+  return Number(match[1])
 }
 
 /**
@@ -77,6 +97,35 @@ test.describe('tunnel requests', () => {
       expect(await statusFromNetwork(network, env.domain, '/api/health'), `${network}, public host`).toBe(200)
     }
   })
+
+  test(
+    'the disclaimer host reaches only the disclaimer listener: through the stand-in tunnel and Traefik, never the dashboard listener',
+    { tag: ['@DISC-006', '@DISC-003'] },
+    async () => {
+      const host = new URL(DISCLAIMER_URL).hostname
+      // The stand-in's second route: the published page with its opt-out form and the listener's headers.
+      for (const base of [DISCLAIMER_TUNNEL_URL, DISCLAIMER_URL]) {
+        const page = await rawRequest(`${base}/`)
+        expect(page.status, `${base}: ${page.text().slice(0, 200)}`).toBe(200)
+        expect(page.headers['content-type'], base).toMatch(/^text\/html/)
+        expect(page.headers['referrer-policy'], base).toBe('same-origin')
+        expect(page.headers['cache-control'], base).toBe('no-store')
+        expect(page.text(), base).toContain('id="opt-out"')
+        // The listener serves nothing else: no dashboard, REST API or MCP behind the disclaimer host.
+        for (const path of ['/api/health', '/mcp', '/login', '/_nuxt/entry.js']) {
+          const other = await rawRequest(`${base}${path}`)
+          expect(other.status, `${base}${path}`).toBe(404)
+          expect(other.headers['content-type'], `${base}${path}`).toMatch(/^text\/html/)
+        }
+      }
+      // The dashboard listener refuses the disclaimer host (an operator's proxy or tunnel route that sends it to :3000).
+      for (const path of ['/api/health', '/', '/mcp']) {
+        const direct = await rawRequest(`${dashboardListenerUrl()}${path}`, { headers: { Host: host } })
+        expectMisdirected(direct, `dashboard listener ${path}`)
+        expect(direct.text()).toContain('the disclaimer page is served by its own listener')
+      }
+    },
+  )
 
   test('the client IP of a tunnel request is the rightmost X-Forwarded-For entry', { tag: ['@TUNNEL-004', '@AUTH-012'] }, async ({ adminApi }) => {
     const user = await createUser(adminApi, { prefix: 'tunnel-ip' })
@@ -187,6 +236,45 @@ test.describe('the tunnel URL setting', () => {
     },
   )
 
+  test(
+    'with only SCANTOR_DISCLAIMER_URL every request of the cloudflared peer on the dashboard listener gets 421, also from a stale address on scantor-tunnel',
+    { tag: ['@TUNNEL-019'] },
+    async ({ throwawayInfra }) => {
+      test.setTimeout(300_000)
+      // The orchestrator reads the subnets of scantor-tunnel from its own Docker, the throwaway's private one, which gets
+      // the network with the runner's subnet, as the host's Docker has it in production.
+      const subnets = (await docker(['network', 'inspect', '--format', '{{range .IPAM.Config}}{{.Subnet}} {{end}}', TUNNEL_NETWORK])).stdout.trim().split(/\s+/)
+      const subnet = subnets.find((candidate) => candidate.includes('.'))
+      expect(subnet, `the IPv4 subnet of ${TUNNEL_NETWORK}`).toBeTruthy()
+      const inner = ['exec', throwawayInfra.docker.container, 'docker', 'network']
+      await docker([...inner, 'rm', TUNNEL_NETWORK], { allowFailure: true })
+      await docker([...inner, 'create', '--subnet', subnet!, TUNNEL_NETWORK])
+      try {
+        orchestrator = await ThrowawayOrchestrator.start({
+          name: 'tunnel-disclaimer',
+          infra: throwawayInfra,
+          env: { SCANTOR_DISCLAIMER_URL: 'https://disclaimer.example.test' },
+        })
+        const tunnelSide = await connectToTunnelNetwork(orchestrator.container)
+        await orchestrator.waitReady()
+        // No tunnel URL: whatever Host cloudflared sends to :3000, the dashboard, REST API and MCP are not served to it.
+        const publicHost = new URL(orchestrator.publicUrl).host
+        for (const host of [TUNNEL_HOST, publicHost, 'disclaimer.example.test']) {
+          await expect.poll(() => statusFromTunnelPeer(`${tunnelSide}/api/health`, host), { timeout: 30_000, intervals: [1_000] }).toBe(421)
+        }
+        expect(await statusFromTunnelPeer(`${tunnelSide}/api/node/hello`, publicHost, 'POST')).toBe(421)
+        // A peer in the tunnel network at another address (cloudflared recreated, its old address still known): 421 too.
+        expect(await statusFromTunnelSubnet(`${tunnelSide}/api/health`, publicHost)).toBe(421)
+        // The control: the runner, outside the tunnel network, is an ordinary client.
+        expect((await rawRequest(`${orchestrator.baseUrl}/api/health`)).status).toBe(200)
+      } finally {
+        await orchestrator?.dispose()
+        orchestrator = undefined
+        await docker([...inner, 'rm', TUNNEL_NETWORK], { allowFailure: true })
+      }
+    },
+  )
+
   test('an invalid tunnel URL or the cloudflare-tunnel profile without one aborts startup', { tag: ['@TUNNEL-017'] }, async () => {
     const cases: { env: Record<string, string>; problem: RegExp }[] = [
       { env: { SCANTOR_TUNNEL_URL: 'http://tunnel.example.test' }, problem: /must use https/ },
@@ -231,5 +319,18 @@ test.describe('the tunnel URL setting', () => {
         await started.dispose()
       }
     })
+
+    // The profile is accepted with only a disclaimer URL: the tunnel then serves only the disclaimer page.
+    const disclaimerOnly = await ThrowawayOrchestrator.start({
+      name: 'tunnel-config',
+      infra: false,
+      env: { COMPOSE_PROFILES: 'cloudflare-tunnel', SCANTOR_DISCLAIMER_URL: 'https://disclaimer.example.test' },
+    })
+    try {
+      const loaded = await disclaimerOnly.waitForLog((line) => line.msg === 'configuration loaded' || line.msg === 'invalid configuration', 30_000)
+      expect(loaded, JSON.stringify(loaded)).toMatchObject({ msg: 'configuration loaded', tunnelUrl: null })
+    } finally {
+      await disclaimerOnly.dispose()
+    }
   })
 })

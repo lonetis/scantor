@@ -25,7 +25,7 @@ interface LanguageRow {
 const languagesTable = JSON.parse(readFileSync(join(env.paths.repo, 'schemas', 'languages.json'), 'utf8')) as { languages: Record<string, LanguageRow> }
 const LANGUAGES = Object.keys(languagesTable.languages)
 const TEMPLATES = ['single', 'repeat', 'list', 'range', 'cidr', 'tranco', 'crux']
-const GUIDES = ['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes']
+const GUIDES = ['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes', 'responsible-scanning']
 
 function templateResolves(name: string): boolean {
   const file = JSON.parse(readFileSync(join(env.paths.repo, 'schemas', 'templates', `${name}.json`), 'utf8')) as {
@@ -168,7 +168,7 @@ test.describe('guides', () => {
     expect((await api.call('getAuthoringGuide', { path: { language: 'python' }, query: { kind: 'tasks' } })).status).toBe(400)
   })
 
-  test('getGuide serves the six named guides and 404 for any other name', { tag: ['@CAT-008'] }, async ({ api }) => {
+  test('getGuide serves the named guides and 404 for any other name', { tag: ['@CAT-008'] }, async ({ api }) => {
     for (const guide of GUIDES) {
       const response = await api.call('getGuide', { path: { guide } })
       expect(response.status, guide).toBe(200)

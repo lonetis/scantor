@@ -96,7 +96,7 @@ test.describe('sidebar of a user', () => {
       /Editor/,
     ])
     await expect(nav.getByText('Admin', { exact: true })).toHaveCount(0)
-    for (const name of ['Nodes', 'Users', 'Groups', 'Admin tools']) await expect(sidebarLink(page, name)).toHaveCount(0)
+    for (const name of ['Nodes', 'Users', 'Groups', 'Disclaimer', 'Opt-outs', 'Admin tools']) await expect(sidebarLink(page, name)).toHaveCount(0)
   })
 
   test(
@@ -309,6 +309,8 @@ test.describe('sidebar of a user', () => {
     '/admin/users',
     '/admin/groups',
     '/admin/groups/00000000-0000-4000-8000-000000000000',
+    '/admin/disclaimer',
+    '/admin/opt-outs',
     '/admin/tools',
   ]) {
     test(`a non-admin opening ${path} is sent to / with "Admins only"`, { tag: ['@UI-NAV-014'] }, async ({ page }) => {
@@ -323,7 +325,7 @@ test.describe('sidebar of a user', () => {
 test.describe('sidebar of an admin', () => {
   test.use({ role: 'admin' })
 
-  test('adds the Admin group with Nodes, Users, Groups and Admin tools', { tag: ['@UI-NAV-001'] }, async ({ page }) => {
+  test('adds the Admin group with Nodes, Users, Groups, Disclaimer, Opt-outs and Admin tools', { tag: ['@UI-NAV-001'] }, async ({ page }) => {
     await openPage(page, '/')
     const nav = mainNavigation(page)
     await expect(nav.getByText('Admin', { exact: true })).toBeVisible()
@@ -338,12 +340,22 @@ test.describe('sidebar of an admin', () => {
       ['Nodes', '/admin/nodes'],
       ['Users', '/admin/users'],
       ['Groups', '/admin/groups'],
+      ['Disclaimer', '/admin/disclaimer'],
+      ['Opt-outs', '/admin/opt-outs'],
       ['Admin tools', '/admin/tools'],
     ]) {
       await expect(sidebarLink(page, name!)).toHaveAttribute('href', path!)
     }
-    // The Admin group in its order: Groups follow Users.
-    await expect(nav.getByRole('link').filter({ hasText: /^(Nodes|Users|Groups|Admin tools)\b/ })).toHaveText([/^Nodes/, /^Users/, /^Groups/, /^Admin tools/])
+    // The Admin group in its order: Groups follow Users, the disclaimer page and the opt-outs come before the tools. The
+    // Opt-outs link may end in its badge of pending requests (another spec's request), so a digit may follow its name.
+    await expect(nav.getByRole('link').filter({ hasText: /^(Nodes|Users|Groups|Disclaimer|Opt-outs|Admin tools)(?![A-Za-z])/ })).toHaveText([
+      /^Nodes/,
+      /^Users/,
+      /^Groups/,
+      /^Disclaimer/,
+      /^Opt-outs/,
+      /^Admin tools/,
+    ])
   })
 
   test('admin page titles use the page, the node name and the group name', { tag: ['@UI-NAV-010'] }, async ({ page, adminApi }) => {
@@ -351,6 +363,8 @@ test.describe('sidebar of an admin', () => {
       ['/admin/nodes', 'Nodes · scantor'],
       ['/admin/users', 'Users · scantor'],
       ['/admin/groups', 'Groups · scantor'],
+      ['/admin/disclaimer', 'Disclaimer page · scantor'],
+      ['/admin/opt-outs', 'Opt-outs · scantor'],
       ['/admin/tools', 'Admin tools · scantor'],
     ]) {
       await openPage(page, path!)

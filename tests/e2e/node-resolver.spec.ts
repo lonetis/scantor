@@ -17,6 +17,7 @@ import {
   REMOTE_ENGINE,
   resolverOf,
   servingResolver,
+  settledResolver,
   waitForNode,
   waitForOverridesApplied,
   waitForResolverReady,
@@ -25,6 +26,7 @@ import {
   WORKER_NETWORK,
   type Engine,
 } from '../helpers/node-resolver'
+import { quietDomainListFixture } from '../helpers/opt-outs'
 import { SMALL_SETTINGS } from '../helpers/scans'
 import { waitForRunningWorker } from '../helpers/security'
 import { expect, test as base } from '../fixtures'
@@ -34,9 +36,11 @@ import { expect, test as base } from '../fixtures'
 // (helpers/node-resolver.ts ThrowawayNode): the blue/green replacement after a dns override, iterative resolution from
 // the fixtures server's root zone, and overrides of a real daemon. Specs never count the queries that reached an
 // upstream server (retries and the overlap of a replacement make them vary) and wait for a new resolver's spec hash and
-// the old one's removal after an override.
+// the old one's removal after an override. Every change of the opt-out domain list replaces every resolver: the specs
+// that rely on a resolver's identity hold the list quiet (`quietTest`, docs/testing.md §9 rule 19).
 
 const test = extendRuntime(base)
+const quietTest = test.extend<{ quietDomainList: void }>({ quietDomainList: [quietDomainListFixture, { auto: true }] })
 
 test.describe.configure({ timeout: 600_000 })
 
@@ -56,53 +60,55 @@ async function containerDns(engine: Engine, container: string): Promise<string[]
 }
 
 test.describe('the shared nodes', () => {
-  test('workers on the built-in node and on remote-1 resolve through their node resolver', { tag: ['@NODE-037'] }, async ({ api, adminApi, shared, scans }) => {
-    const { revision } = await shared.fixture('netprobe')
-    const nodes = ok(await adminApi.listNodes(), 'listNodes').items
-    const builtin = nodes.find((node) => node.builtIn)!
-    const remote = nodes.find((node) => node.name === 'remote-1')!
-    const cases: [Node, Engine, string, Record<string, unknown>][] = [
-      [builtin, BUILTIN_ENGINE, BUILTIN_NETWORK, { nodeSelector: { pool: builtin.pool, labels: {} } }],
-      [remote, REMOTE_ENGINE, WORKER_NETWORK, { nodeSelector: { pool: 'remote', labels: {} } }],
-    ]
-    await Promise.all(
-      cases.map(async ([node, engine, network, selector]) => {
-        const report = resolverOf(node)
-        const { gateway } = await networkAddresses(engine, network)
-        expect(report, node.name).toMatchObject({ mode: 'recursive', state: 'ready', address: gateway, error: null, upstreamOk: true })
-        expect(report.stats, node.name).toEqual(expect.objectContaining({ queries: expect.any(Number), qps: expect.any(Number) }))
-        const resolver = await servingResolver(engine, node.id, report.spec)
+  quietTest(
+    'workers on the built-in node and on remote-1 resolve through their node resolver',
+    { tag: ['@NODE-037'] },
+    async ({ api, adminApi, shared, scans }) => {
+      const { revision } = await shared.fixture('netprobe')
+      const nodes = ok(await adminApi.listNodes(), 'listNodes').items
+      const builtin = nodes.find((node) => node.builtIn)!
+      const remote = nodes.find((node) => node.name === 'remote-1')!
+      const cases: [Node, Engine, string, Record<string, unknown>][] = [
+        [builtin, BUILTIN_ENGINE, BUILTIN_NETWORK, { nodeSelector: { pool: builtin.pool, labels: {} } }],
+        [remote, REMOTE_ENGINE, WORKER_NETWORK, { nodeSelector: { pool: 'remote', labels: {} } }],
+      ]
+      await Promise.all(
+        cases.map(async ([node, engine, network, selector]) => {
+          const { report, resolver } = await settledResolver(adminApi, node.id, engine)
+          const { gateway } = await networkAddresses(engine, network)
+          expect(report, node.name).toMatchObject({ mode: 'recursive', state: 'ready', address: gateway, error: null, upstreamOk: true })
+          expect(report.stats, node.name).toEqual(expect.objectContaining({ queries: expect.any(Number), qps: expect.any(Number) }))
 
-        // netprobe holds its analysis, so the running worker's container can be read.
-        const scan = await scans.start({
-          revision: revision.ref,
-          taskConfig: { mode: 'resolve', names: [FIXTURES_HOST], txt: [PROBE_NAME], hold_seconds: 30 },
-          settings: { ...SMALL_SETTINGS, ...selector },
-        })
-        const worker = await waitForRunningWorker(api, scan.id, 'runner', 240_000)
-        expect(worker.nodeId, node.name).toBe(node.id)
-        expect(await containerDns(engine, `scantor-w-${worker.id}`), node.name).toEqual([gateway])
+          // netprobe holds its analysis, so the running worker's container can be read.
+          const scan = await scans.start({
+            revision: revision.ref,
+            taskConfig: { mode: 'resolve', names: [FIXTURES_HOST], txt: [PROBE_NAME], hold_seconds: 30 },
+            settings: { ...SMALL_SETTINGS, ...selector },
+          })
+          const worker = await waitForRunningWorker(api, scan.id, 'runner', 240_000)
+          expect(worker.nodeId, node.name).toBe(node.id)
+          expect(await containerDns(engine, `scantor-w-${worker.id}`), node.name).toEqual([gateway])
 
-        await scans.wait(scan.id, { timeoutMs: 240_000 })
-        const [analysis] = await allAnalyses(api, scan.id)
-        expect(analysis?.status, JSON.stringify(analysis)).toBe('succeeded')
-        const result = analysis!.result as unknown as NetprobeResult
-        expect(result.errors, node.name).toEqual({})
-        expect(result.addresses[FIXTURES_HOST], node.name).toEqual([DOCKER0])
-        expect(result.texts[PROBE_NAME], node.name).toEqual([`scantor-resolver node=${node.id} spec=${resolver.Config.Labels['scantor.spec-hash']}`])
-      }),
-    )
-  })
+          await scans.wait(scan.id, { timeoutMs: 240_000 })
+          const [analysis] = await allAnalyses(api, scan.id)
+          expect(analysis?.status, JSON.stringify(analysis)).toBe('succeeded')
+          const result = analysis!.result as unknown as NetprobeResult
+          expect(result.errors, node.name).toEqual({})
+          expect(result.addresses[FIXTURES_HOST], node.name).toEqual([DOCKER0])
+          expect(result.texts[PROBE_NAME], node.name).toEqual([`scantor-resolver node=${node.id} spec=${resolver.Config.Labels['scantor.spec-hash']}`])
+        }),
+      )
+    },
+  )
 })
 
 test.describe('a node of its own', () => {
-  test(
+  quietTest(
     'a dns override replaces the node resolver blue/green while lookups through the worker network keep being answered',
     { tag: ['@NODE-039'] },
     async ({ adminApi }) => {
       await withThrowawayNode(adminApi, { prefix: 'resolver-swap' }, async (node) => {
-        const before = resolverOf(await waitForResolverReady(adminApi, node.id))
-        const old = await servingResolver(node.engine, node.id, before.spec)
+        const { report: before, resolver: old } = await settledResolver(adminApi, node.id, node.engine)
         const { gateway } = await node.workerNetwork()
 
         await withDnsClient(node.engine, WORKER_NETWORK, { dns: gateway }, async (client) => {
@@ -148,12 +154,11 @@ test.describe('a node of its own', () => {
     },
   )
 
-  test('in iterative mode the node resolver resolves from its root server', { tag: ['@NODE-041'] }, async ({ adminApi }) => {
+  quietTest('in iterative mode the node resolver resolves from its root server', { tag: ['@NODE-041'] }, async ({ adminApi }) => {
     const since = new Date(Date.now() - 1000)
     const env = { SCANTOR_NODE_DNS_MODE: 'iterative', SCANTOR_NODE_DNS_ROOT_SERVERS: FIXTURES_DNS_SERVER }
     await withThrowawayNode(adminApi, { prefix: 'resolver-iterative', env }, async (node) => {
-      const ready = await waitForResolverReady(adminApi, node.id)
-      const report = resolverOf(ready)
+      const { node: ready, report } = await settledResolver(adminApi, node.id, node.engine)
       expect(report).toMatchObject({ mode: 'iterative', state: 'ready', upstreamOk: true })
       const config = daemonConfigOf(ready)
       expect(config.values.dns).toMatchObject({ mode: 'iterative', rootServers: [FIXTURES_DNS_SERVER] })

@@ -41,11 +41,21 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], viewport: { width: 1920, height: 1080 }, extraHTTPHeaders: {} },
     },
     {
+      // The specs that add address coverage to the opt-out list: a new required revision briefly pauses placement on
+      // every node in strict mode, so they run after the parallel projects and one at a time (docs/testing.md §8).
+      name: 'optouts',
+      testMatch: 'optouts/**/*.spec.ts',
+      timeout: 600_000,
+      fullyParallel: false,
+      workers: 1,
+      dependencies: ['api', 'authz', 'security', 'mcp', 'e2e', 'ui'],
+    },
+    {
       name: 'chaos',
       testMatch: 'chaos/**/*.spec.ts',
       timeout: 900_000,
       fullyParallel: false,
-      dependencies: ['api', 'authz', 'security', 'mcp', 'e2e', 'ui'],
+      dependencies: ['api', 'authz', 'security', 'mcp', 'e2e', 'ui', 'optouts'],
     },
   ],
 })

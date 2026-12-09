@@ -48,6 +48,11 @@ const VERBS = new Set([
   'post',
   'move',
   'add',
+  'approve',
+  'reject',
+  'check',
+  'refresh',
+  'preview',
 ])
 
 /**
@@ -59,18 +64,25 @@ const MACHINE_NAMESPACES: Record<string, string[]> = { node: ['node'], worker: [
 
 /** The operations docs/api.md §1.1 marks `x-session-only` and `x-destructive`. */
 const SESSION_ONLY = ['createApiKey', 'createToolsSession', 'removeAccountPassword', 'setAccountPassword']
-/** Moves revoke the access of the old space's members (docs/api.md §1.1). */
+/**
+ * Moves revoke the access of the old space's members; the opt-out writes add coverage that stops every worker from
+ * reaching the targets, and the disclaimer page is the master's public page (docs/api.md §1.1).
+ */
 const DESTRUCTIVE = [
+  'approveOptOutRequest',
   'banUser',
   'cancelScan',
   'cancelScriptRun',
   'cancelTestRun',
+  'createOptOut',
   'moveCredential',
   'moveScan',
   'moveScript',
   'moveTask',
   'moveUpload',
   'rotateNodeToken',
+  'updateDisclaimer',
+  'updateOptOut',
 ]
 /** Scopes whose credentials an MCP tool call can never carry: their operations are no tools (docs/mcp.md §5). */
 const MACHINE_SCOPES = ['node', 'worker', 'setup', 'tools', 'scriptRun']

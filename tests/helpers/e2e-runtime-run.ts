@@ -1,18 +1,19 @@
 import { readFileSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { env } from './env'
+import { processAlive, withFileLock, type FileLockOptions } from './file-lock'
 
 // Run-scoped sharing for the e2e runtime specs. The Playwright workers of one run are children of one runner
 // process; they share one tenant and the tasks it publishes, so every task image is built once per run instead of
 // once per worker (a publish builds an image, and the stack builds SCANTOR_BUILD_CONCURRENCY images at a time for
-// all users). The state lives in .auth/e2e-runtime/<run>/state.json, guarded by a lock directory:
+// all users). The state lives in .auth/e2e-runtime/<run>/state.json, guarded by a lock file (helpers/file-lock.ts):
 //   - `runOnce(key, produce)`: exactly one worker produces an entry while the others wait for it; an entry whose
 //     producer failed is removed, and one whose producer died is produced again by the next caller;
 //   - `joinRun()`/`leaveRun()`: worker membership; the last worker to leave clears the entries and owns their cleanup.
 
-const STALE_LOCK_MS = 15_000
-const LOCK_TIMEOUT_MS = 30_000
+/** A state update takes milliseconds: a lock not refreshed for 15 s belongs to a crashed worker. */
+const LOCK: FileLockOptions = { name: 'run', waitMs: 30_000, staleMs: 15_000, pollMs: [20, 50] }
 
 type Entry = { state: 'producing'; owner: number; since: number } | { state: 'ready'; value: unknown }
 
@@ -34,53 +35,25 @@ function runKey(): string {
 }
 
 /** The run's state paths, resolved on first use: listing the suite (`playwright test --list`) never needs them. */
-let paths: { runDir: string; stateFile: string; lockDir: string } | undefined
-function runPaths(): { runDir: string; stateFile: string; lockDir: string } {
+let paths: { stateFile: string; lockFile: string } | undefined
+function runPaths(): { stateFile: string; lockFile: string } {
   if (!paths) {
     const runDir = join(env.paths.auth, 'e2e-runtime', runKey())
-    paths = { runDir, stateFile: join(runDir, 'state.json'), lockDir: join(runDir, 'lock') }
+    paths = { stateFile: join(runDir, 'state.json'), lockFile: join(runDir, 'state.lock') }
   }
   return paths
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
 async function withLock<T>(fn: (state: RunState) => Promise<T>): Promise<T> {
-  const { runDir, stateFile, lockDir } = runPaths()
-  await mkdir(runDir, { recursive: true })
-  const deadline = Date.now() + LOCK_TIMEOUT_MS
-  for (;;) {
-    try {
-      await mkdir(lockDir)
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const info = await stat(lockDir).catch((statError: NodeJS.ErrnoException) => {
-        if (statError.code === 'ENOENT') return null
-        throw statError
-      })
-      if (info && Date.now() - info.mtimeMs > STALE_LOCK_MS) await rm(lockDir, { recursive: true, force: true })
-      if (Date.now() > deadline) throw new Error(`the run lock ${lockDir} is held for more than ${LOCK_TIMEOUT_MS / 1000} s`, { cause: error })
-      await sleep(20 + Math.random() * 30)
-    }
-  }
-  try {
+  const { stateFile, lockFile } = runPaths()
+  return withFileLock(lockFile, LOCK, async () => {
     const state = await readState(stateFile)
     const result = await fn(state)
     const temporary = `${stateFile}.${process.pid}`
     await writeFile(temporary, JSON.stringify(state))
     await rename(temporary, stateFile)
     return result
-  } finally {
-    await rm(lockDir, { recursive: true, force: true })
-  }
+  })
 }
 
 async function readState(stateFile: string): Promise<RunState> {
@@ -114,7 +87,7 @@ async function shared<T>(key: string, produce: () => Promise<T>): Promise<T> {
     const decision = await withLock(async (state): Promise<{ value: T } | 'wait' | 'produce'> => {
       const entry = state.entries[key]
       if (entry?.state === 'ready') return { value: entry.value as T }
-      if (entry?.state === 'producing' && entry.owner !== process.pid && alive(entry.owner)) return 'wait'
+      if (entry?.state === 'producing' && entry.owner !== process.pid && processAlive(entry.owner)) return 'wait'
       state.entries[key] = { state: 'producing', owner: process.pid, since: Date.now() }
       return 'produce'
     })
@@ -152,7 +125,7 @@ export async function joinRun(): Promise<void> {
  */
 export async function leaveRun(): Promise<{ last: false } | { last: true; values: Record<string, unknown> }> {
   return withLock(async (state) => {
-    state.members = state.members.filter((pid) => pid !== process.pid && alive(pid))
+    state.members = state.members.filter((pid) => pid !== process.pid && processAlive(pid))
     if (state.members.length > 0) return { last: false }
     const values: Record<string, unknown> = {}
     for (const [key, entry] of Object.entries(state.entries)) if (entry.state === 'ready') values[key] = entry.value

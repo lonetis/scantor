@@ -129,8 +129,8 @@ jobs:
 
   # The suite in groups of Playwright projects that run in parallel, each on its own runner with its own fresh stack
   # and one worker per CPU of the runner: on one runner the whole suite, with its serial chaos project at the end,
-  # outlasted the job limit (docs/testing.md §12). chaos runs without its dependencies: they order it after the
-  # other projects on a shared stack only.
+  # outlasted the job limit (docs/testing.md §12). optouts and chaos run without their dependencies: they order them
+  # after the other projects on a shared stack only.
   e2e:
     needs: e2e-images
     runs-on: ubuntu-latest
@@ -145,6 +145,8 @@ jobs:
             args: --project=e2e
           - group: ui
             args: --project=ui
+          - group: optouts
+            args: --project=optouts --no-deps
           - group: chaos
             args: --project=chaos --no-deps
     name: e2e (${{ matrix.group }})

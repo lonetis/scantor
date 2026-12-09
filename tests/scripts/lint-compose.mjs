@@ -22,6 +22,10 @@
 //   - no compose file (including the test runner's and the test stack override) gives a variable a default, except the
 //     image prefix fallback `${SCANTOR_IMAGE_PREFIX-ghcr.io/lonetis/}`; an alternative value (`${VAR:+…}`, only when
 //     VAR is set) is no default and stays allowed;
+//   - the orchestrator's default route is the network `scantor` (its attachment's gw_priority is at least 1 and above
+//     every other attachment's), never scantor-sandbox, whose bridge the built-in node's opt-out table matches; the
+//     Traefik router scantor-disclaimer routes disclaimer.<domain> to the disclaimer listener on port 3002, and the
+//     ports overlay publishes that port on SCANTOR_DISCLAIMER_PORT;
 //   - every persistent mount of the infrastructure services takes its source from its data-location variable
 //     (`${SCANTOR_MONGO_DATA}:/data/db`, …; docs/deployment.md §5.1), so each service's data can live at a host path;
 //   - mongo and rabbitmq run as their own users, and mongo, rabbitmq and rustfs start only after the one-shot
@@ -77,6 +81,17 @@ export const TUNNEL_NETWORK = 'scantor-tunnel'
 const CLOUDFLARED_METRICS = '127.0.0.1:20241'
 const CLOUDFLARED_TOKEN = 'TUNNEL_TOKEN=${SCANTOR_CLOUDFLARE_TUNNEL_TOKEN}'
 
+/** The orchestrator's network for its default route (docs/deployment.md §5). */
+const ORCHESTRATOR_ROUTE_NETWORK = 'scantor'
+/** The labels of the disclaimer listener's Traefik router (docs/deployment.md §7.3). */
+export const DISCLAIMER_ROUTER_LABELS = {
+  'traefik.http.routers.scantor-disclaimer.rule': 'Host(`disclaimer.${SCANTOR_DOMAIN}`)',
+  'traefik.http.routers.scantor-disclaimer.service': 'scantor-disclaimer',
+  'traefik.http.services.scantor-disclaimer.loadbalancer.server.port': '3002',
+}
+/** The direct port of the disclaimer listener in the ports overlay. */
+const DISCLAIMER_PORT = '${SCANTOR_BIND_ADDRESS}:${SCANTOR_DISCLAIMER_PORT}:3002'
+
 const asList = (value) => (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value])
 
 /** The words of a command or healthcheck test, in list or string form. */
@@ -91,6 +106,17 @@ function flagValue(args, flag) {
 
 /** The networks of a service, in list or mapping form. */
 const networkNames = (networks) => (Array.isArray(networks) ? networks.map(String) : Object.keys(networks ?? {}))
+
+/** The labels of a service as a mapping, in list (`key=value`) or mapping form. */
+function labelMap(labels) {
+  if (!Array.isArray(labels)) return Object.fromEntries(Object.entries(labels ?? {}).map(([key, value]) => [key, String(value ?? '')]))
+  return Object.fromEntries(
+    labels.map(String).map((label) => {
+      const index = label.indexOf('=')
+      return index < 0 ? [label, ''] : [label.slice(0, index), label.slice(index + 1)]
+    }),
+  )
+}
 
 /** The environment of a service as KEY=value entries, in list or mapping form. */
 const environmentEntries = (environment) =>
@@ -123,6 +149,9 @@ function overlayProblems(overlay, prod) {
     }
   }
   if (asList(overlay?.services?.cloudflared?.ports).length > 0) problems.push(`${PORTS_OVERLAY}: cloudflared must publish no ports`)
+  if (!asList(overlay?.services?.orchestrator?.ports).map(String).includes(DISCLAIMER_PORT)) {
+    problems.push(`${PORTS_OVERLAY}: the orchestrator must publish the disclaimer listener as "${DISCLAIMER_PORT}"`)
+  }
   problems.push(...adminPortProblems(PORTS_OVERLAY, overlay?.services ?? {}))
   return problems
 }
@@ -180,6 +209,32 @@ function tunnelNetworkProblems(name, compose, members, base = true) {
   return problems
 }
 
+/**
+ * The orchestrator's outbound traffic (the opt-out refresh's DNS and RIPEstat requests, notifications) leaves through
+ * `scantor`: scantor-sandbox's bridge carries the built-in node's opt-out table, so a default route there would put the
+ * orchestrator itself behind it. Docker takes the default route from the attachment with the highest gw_priority (0
+ * when unset). The disclaimer listener is routed by its own Traefik router to port 3002, never to the dashboard's 3000.
+ */
+function orchestratorProblems(name, services) {
+  const orchestrator = services.orchestrator
+  if (!orchestrator) return []
+  const problems = []
+  const attachments = Array.isArray(orchestrator.networks) ? {} : (orchestrator.networks ?? {})
+  const priority = (network) => Number(attachments[network]?.gw_priority ?? 0)
+  const route = priority(ORCHESTRATOR_ROUTE_NETWORK)
+  const others = networkNames(orchestrator.networks).filter((network) => network !== ORCHESTRATOR_ROUTE_NETWORK)
+  if (!networkNames(orchestrator.networks).includes(ORCHESTRATOR_ROUTE_NETWORK) || !(route >= 1) || others.some((network) => priority(network) >= route)) {
+    problems.push(
+      `${name}: the orchestrator's ${ORCHESTRATOR_ROUTE_NETWORK} network needs a gw_priority of at least 1, above its other networks (its default route never uses scantor-sandbox)`,
+    )
+  }
+  const labels = labelMap(orchestrator.labels)
+  for (const [key, value] of Object.entries(DISCLAIMER_ROUTER_LABELS)) {
+    if (labels[key] !== value) problems.push(`${name}: the orchestrator needs the label ${key}=${value}`)
+  }
+  return problems
+}
+
 /** Problems of one parsed production-style compose file (dev or prod). */
 function serviceRules(name, compose) {
   const problems = []
@@ -197,7 +252,12 @@ function serviceRules(name, compose) {
       if (!command.includes(flag)) problems.push(`${name}: traefik lacks ${flag}`)
     }
   }
-  problems.push(...adminPortProblems(name, services), ...cloudflaredProblems(name, services), ...tunnelNetworkProblems(name, compose, ['cloudflared']))
+  problems.push(
+    ...adminPortProblems(name, services),
+    ...cloudflaredProblems(name, services),
+    ...tunnelNetworkProblems(name, compose, ['cloudflared']),
+    ...orchestratorProblems(name, services),
+  )
   for (const [service, definition] of Object.entries(services)) {
     if (!BASE_PORT_SERVICES.includes(service) && asList(definition?.ports).length > 0) {
       problems.push(`${name}: ${service} publishes ports; direct ports belong in ${PORTS_OVERLAY}`)

@@ -15,6 +15,7 @@
 !tests/docker/fixtures/main.go
 !tests/docker/fixtures/ntfy.go
 !tests/docker/fixtures/dns.go
+!tests/docker/fixtures/ripestat.go
 !tests/docker/fixtures/build-repos.sh
 !tests/docker/fixtures/repo-task/
 

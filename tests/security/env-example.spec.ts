@@ -108,6 +108,7 @@ const SECURE_DEFAULTS: { name: string; bad: string; expected: string }[] = [
   { name: 'SCANTOR_EXPOSE_MONGO', bad: 'true', expected: 'false' },
   { name: 'SCANTOR_NODE_EGRESS_DENY', bad: 'fd00:ec2::254/128,100.100.100.200/32', expected: 'a list covering 169.254.0.0/16 and fd00:ec2::254/128' },
   { name: 'SCANTOR_NODE_EGRESS_DENY', bad: '169.254.0.0/16,100.100.100.200/32', expected: 'a list covering 169.254.0.0/16 and fd00:ec2::254/128' },
+  { name: 'SCANTOR_OPT_OUT_ENFORCEMENT', bad: 'bestEffort', expected: 'strict (OPT-8)' },
 ]
 
 test.describe('lint-env', () => {

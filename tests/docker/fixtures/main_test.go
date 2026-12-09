@@ -6,8 +6,26 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+func TestMuxRoutesTheRipeStatFake(t *testing.T) {
+	notFound := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux := newMux(notFound, newNtfyStore())
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://fixtures.scantor.localhost:8089"+ripeStatPath+"?resource=AS64496&sourceapp=scantor", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"203.0.113.0/25"`) {
+		t.Fatalf("GET %s answered %d: %s", ripeStatPath, rec.Code, rec.Body.String())
+	}
+	// Another path below /ripestat is no data call of the fake: it falls through to the git handler (404).
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://fixtures.scantor.localhost:8089/ripestat/data/routing-status/data.json?resource=AS64496", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("another RIPEstat data call answered %d, want 404", rec.Code)
+	}
+}
 
 func TestLogRequestsRecordsTheRequest(t *testing.T) {
 	var out bytes.Buffer

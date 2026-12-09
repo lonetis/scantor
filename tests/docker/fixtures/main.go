@@ -11,7 +11,9 @@
 //   - /control/repos: per-test copies of a repository and moves of a copy's main branch, so pull tests
 //     (fast-forward, divergence) never share state;
 //   - /ntfy/ and /control/ntfy/{topic}: the ntfy fake (ntfy.go) behind SCANTOR_NTFY_URL, which records the
-//     push notifications the orchestrator publishes.
+//     push notifications the orchestrator publishes;
+//   - /ripestat/data/announced-prefixes/data.json: the RIPEstat fake (ripestat.go) behind
+//     SCANTOR_OPT_OUT_ASN_URL, which announces prefixes of documentation AS numbers to the opt-out refresh.
 //
 // Next to the HTTP port it serves DNS on port 53 (UDP and TCP, dns.go): the authoritative root zone of a
 // fake internet with names below scantor.test, the root server of node resolvers in iterative mode.
@@ -73,21 +75,9 @@ func main() {
 		os.Exit(1)
 	}()
 
-	mux := http.NewServeMux()
-	mux.Handle("/tranco/", data)
-	mux.Handle("/crux/", data)
-	mux.Handle("/crux-cache/", data)
-	mux.Handle("GET /healthz", data)
-	mux.HandleFunc("POST /control/repos", copyRepo)
-	mux.HandleFunc("POST /control/repos/{name}/main", moveMain)
-	ntfy := newNtfyStore()
-	mux.HandleFunc("POST /ntfy/{$}", ntfy.publish)
-	mux.HandleFunc("GET /control/ntfy/{topic}", ntfy.messages)
-	mux.Handle("/", gitHandler())
-
 	server := &http.Server{
 		Addr:              listenAddress,
-		Handler:           logRequests(log, mux),
+		Handler:           logRequests(log, newMux(data, newNtfyStore())),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Info("fixtures server listening", "address", listenAddress, "dns", dnsListenAddress, "gitRoot", gitRoot)
@@ -95,6 +85,23 @@ func main() {
 		log.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// newMux routes the server's paths: the data-source fakes, the control and ntfy endpoints, the RIPEstat fake and,
+// for every other path, the git repositories.
+func newMux(data http.Handler, ntfy *ntfyStore) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/tranco/", data)
+	mux.Handle("/crux/", data)
+	mux.Handle("/crux-cache/", data)
+	mux.Handle("GET /healthz", data)
+	mux.HandleFunc("POST /control/repos", copyRepo)
+	mux.HandleFunc("POST /control/repos/{name}/main", moveMain)
+	mux.HandleFunc("POST /ntfy/{$}", ntfy.publish)
+	mux.HandleFunc("GET /control/ntfy/{topic}", ntfy.messages)
+	mux.HandleFunc("GET "+ripeStatPath, announcedPrefixes)
+	mux.Handle("/", gitHandler())
+	return mux
 }
 
 // logRequests writes one JSON line per request to the container log. Specs read it with `docker logs`

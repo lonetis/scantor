@@ -134,6 +134,8 @@ export function idsOfA(seed: Seed, overrides: Partial<Ids> = {}): Ids {
     gitHost: `git.${env.domain}`,
     version: seed.version,
     instanceId: `authz-matrix:${a.id.slice(0, 8)}`,
+    optOutId: seed.optOutId,
+    optOutRequestId: seed.optOutRequestId,
     ...overrides,
   }
 }

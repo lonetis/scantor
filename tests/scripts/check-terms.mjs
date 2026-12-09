@@ -24,6 +24,11 @@ export const FORBIDDEN_TERMS = [
   [/\bscan tokens?\b/i, 'worker token'],
   [/\bartifacts?\b/i, 'file, output or bundle'],
   [/\bexternal (?:urls?|origins?)\b/i, 'tunnel URL'],
+  // Narrow on purpose: scanning prose such as "fetch the landing page of every origin" stays allowed.
+  [/\bdisclaimer templates?\b/i, 'disclaimer content'],
+  [/\bblacklists?\b/i, 'opt-out list or blocklist'],
+  [/\babuse pages?\b/i, 'disclaimer page'],
+  [/\bopt-out (?:landing|info) pages?\b/i, 'disclaimer page'],
 ]
 
 /** Removes code from Markdown: fenced blocks (keeping line numbers) and inline code spans. */

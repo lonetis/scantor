@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Node, NodeDaemonConfig, NodeResolverReport, NodeWithToken } from '#shared/types/nodes'
+import type { OptOutBlocklist } from '#shared/types/opt-outs'
 import { ok, type ApiClient, type ApiResponse } from './api-client'
 import { CONTAINERS, docker, stackEnv, type DockerOptions, type ExecResult } from './docker'
 import { env } from './env'
@@ -182,6 +183,55 @@ export async function servingResolver(engine: Engine, nodeId: string, spec?: str
     timeoutMs,
     () =>
       `node ${nodeId} has not exactly one running resolver${spec ? ` with spec ${spec}` : ''}: ${JSON.stringify(last.map((c) => [c.Name, c.State.Status, c.Config.Labels['scantor.spec-hash']]))}`,
+  )
+}
+
+/** The opted-out domains a resolver container refuses: the values of its repeated `--opt-out-domains` flags. */
+export function resolverOptOutDomains(resolver: ResolverInspect): string[] {
+  const cmd = resolver.Config.Cmd ?? []
+  return cmd.flatMap((arg, i) => (arg === '--opt-out-domains' && i + 1 < cmd.length ? cmd[i + 1]!.split(',').filter(Boolean) : []))
+}
+
+/** A node whose report, resolver container and opt-out list agree (settledResolver). */
+export interface SettledResolver {
+  node: Node
+  report: NodeResolverReport
+  /** the one running resolver container: the one of the reported spec */
+  resolver: ResolverInspect
+  /** the compiled domains of the opt-out list, which the resolver refuses */
+  domains: string[]
+}
+
+/**
+ * Waits until a node's resolver agrees with its report and the opt-out list: the node reports the newest blocklist
+ * revision, its ready resolver refuses as many domains as the list has, and exactly one resolver container exists, the
+ * one of the reported spec. A new node replaces its first resolver once it knows the list, and every change of the
+ * domain list replaces it again: specs that rely on the identity hold withQuietDomainList (helpers/opt-outs.ts).
+ */
+export async function settledResolver(adminApi: ApiClient, nodeId: string, engine: Engine, timeoutMs = 180_000): Promise<SettledResolver> {
+  let last = ''
+  return pollFor(
+    async () => {
+      const blocklist = ok(await adminApi.call<OptOutBlocklist>('getOptOutBlocklist', { query: { prefixes: true } }), 'getOptOutBlocklist')
+      const entry = blocklist.nodes.find((candidate) => candidate.id === nodeId)
+      const node = await getNode(adminApi, nodeId)
+      const report = node.info?.resolver
+      const containers = await resolverContainers(engine, nodeId)
+      const domains = blocklist.prefixes?.domains ?? []
+      last = JSON.stringify({
+        blocklist: { revision: blocklist.revision, empty: blocklist.empty, domains: domains.length },
+        entry: entry && { current: entry.current, optOut: entry.optOut?.state, revision: entry.optOut?.revision, dnsDomains: entry.dnsDomains },
+        resolver: report && { state: report.state, spec: report.spec, optOutDomains: report.stats?.optOutDomains },
+        containers: containers.map((c) => [c.Name, c.State.Status, c.Config.Labels['scantor.spec-hash']]),
+      })
+      const listed = entry !== undefined && (entry.current || (blocklist.empty && entry.optOut?.state === 'disabled'))
+      if (!listed || report?.state !== 'ready' || (report.stats?.optOutDomains ?? 0) !== domains.length) return undefined
+      const [only] = containers
+      if (containers.length !== 1 || !only!.State.Running || only!.Config.Labels['scantor.spec-hash'] !== report.spec) return undefined
+      return { node, report, resolver: only!, domains }
+    },
+    timeoutMs,
+    () => `node ${nodeId}: its resolver did not settle within ${timeoutMs / 1000} s: ${last}`,
   )
 }
 

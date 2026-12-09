@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { request as playwrightRequest } from '@playwright/test'
 import type { Analysis } from '#shared/types/analyses'
 import type { Node, NodeWithToken } from '#shared/types/nodes'
+import type { OptOutBlocklist } from '#shared/types/opt-outs'
 import type { Revision } from '#shared/types/revisions'
 import type { TestRun } from '#shared/types/test-runs'
 import type { Worker } from '#shared/types/workers'
@@ -54,6 +55,23 @@ interface ProbeResult {
 }
 
 const caCert = () => (stackEnv().SCANTOR_CA_CERT ?? '').replace(/^"|"$/g, '').replaceAll('\\n', '\n').trim()
+
+/**
+ * `nft list table inet scantor_optout` in a node host's network namespace: a host-network container of the scantor image
+ * with NET_ADMIN only, on the runner's engine (the built-in node) or inside the remote node's engine. Null when the
+ * table does not exist.
+ */
+async function optOutTable(where: 'builtin' | 'remote', image: string): Promise<string | null> {
+  const run = ['run', '--rm', '--label', 'scantor.test=true', '--network', 'host', '--cap-drop', 'ALL', '--cap-add', 'NET_ADMIN']
+  const nft = ['--entrypoint', 'nft', image, 'list', 'table', 'inet', 'scantor_optout']
+  const result =
+    where === 'builtin'
+      ? await docker([...run, '--name', unique('scantor-test-nft'), ...nft], { allowFailure: true })
+      : await docker(['exec', CONTAINERS.remoteNode, 'docker', ...run, ...nft], { allowFailure: true })
+  if (result.exitCode === 0) return result.stdout
+  if (/No such file or directory|does not exist/i.test(result.stderr)) return null
+  throw new Error(`nft list table on ${where} exited with ${result.exitCode}: ${result.stderr.trim() || result.stdout.trim()}`)
+}
 
 /** Name → value of a container's Env list. */
 const envMap = (env: string[] | null) =>
@@ -351,8 +369,8 @@ test.describe('reachability', () => {
 
 test.describe('egress deny list', () => {
   test(
-    'where egressDenyApplied is true the deny rules are installed and 169.254.169.254 is unreachable from workers',
-    { tag: ['@NODE-034', '@SEC-009'] },
+    'where egressDenyApplied is true the deny rules are installed and 169.254.169.254 is unreachable from workers, and the opt-out table follows the blocklist',
+    { tag: ['@NODE-034', '@SEC-009', '@NODE-047'] },
     async ({ adminApi, api, shared }) => {
       test.setTimeout(180_000)
       const nodes = ok(await adminApi.listNodes(), 'listNodes').items
@@ -372,6 +390,25 @@ test.describe('egress deny list', () => {
         [builtin, {}, 'builtin'],
         [remote, REMOTE, 'remote'],
       ] as [Node, Record<string, unknown>, 'builtin' | 'remote'][]
+      // The opt-out table of the same helper (docs/nodes.md §9.3): installed exactly while the blocklist holds address
+      // prefixes. The parallel projects add no address coverage (only domains), so the table is usually absent here.
+      const blocklist = ok(await adminApi.call<OptOutBlocklist>('getOptOutBlocklist'), 'getOptOutBlocklist')
+      for (const [node, , where] of checked) {
+        const entry = blocklist.nodes.find((candidate) => candidate.id === node.id)
+        expect(entry?.optOut, `${node.name} reports its opt-out table`).toBeTruthy()
+        expect(['applied', 'disabled'], `${node.name}: ${JSON.stringify(entry?.optOut)}`).toContain(entry!.optOut!.state)
+        const table = await optOutTable(where, image)
+        if (blocklist.counts.v4 + blocklist.counts.v6 === 0) {
+          expect(table, `${node.name}: no table without address prefixes`).toBeNull()
+          expect([entry!.optOut!.v4, entry!.optOut!.v6], node.name).toEqual([0, 0])
+        } else {
+          expect(table, `${node.name}: the table of the blocklist's address prefixes`).not.toBeNull()
+          expect(table!, node.name).toContain('iifname != @ifs accept')
+          expect(table!, node.name).toContain('ct direction reply accept')
+          expect(table!, node.name).toMatch(/ip daddr @v4 ip daddr != @exempt4 counter packets \d+ bytes \d+ reject with icmpx (type )?admin-prohibited/)
+        }
+      }
+
       await Promise.all(
         checked.map(async ([node, settings, where]) => {
           if (!node.info?.egressDenyApplied) {
@@ -742,8 +779,8 @@ test.describe('node daemon boundaries', () => {
   })
 
   test(
-    'a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot egress helper on the host network with NET_ADMIN and NET_RAW only',
-    { tag: ['@SEC-016', '@NODE-034', '@SEC-007'] },
+    'a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot netpol helper on the host network with NET_ADMIN and NET_RAW only, its input on stdin',
+    { tag: ['@SEC-016', '@NODE-034', '@SEC-007', '@SEC-029', '@NODE-047'] },
     async ({ adminApi }) => {
       test.setTimeout(180_000)
       // A node of its own in a pool no scan selects, its daemon inside a private Docker engine (a DinD like the remote
@@ -801,13 +838,19 @@ test.describe('node daemon boundaries', () => {
             await daemon('scantor-node', ['-e', `SCANTOR_CA_CERT=${caCert()}`])
             await expect.poll(async () => (await getNode()).state, { timeout: 60_000 }).toBe('online')
             await expect.poll(async () => (await getNode()).info?.egressDenyApplied, { timeout: 60_000 }).toBe(true)
+            // The same pass applies or removes the opt-out table and the daemon reports it; the stack's list holds no
+            // address prefixes while the parallel projects run, so the table is removed or holds what the list has.
+            await expect.poll(async () => (await getNode()).info?.optOut?.state ?? 'not reported', { timeout: 60_000 }).toMatch(/^(applied|disabled)$/)
           },
           { engine },
         )
-        expect(helpers.length, 'the egress helper was created').toBeGreaterThan(0)
+        expect(helpers.length, 'the netpol helper was created').toBeGreaterThan(0)
         const helper = helpers[0]!
         expect(helper.Name).toBe(`/scantor-netpol-${created.node.id}`)
-        expect(helper.Config.Cmd?.slice(0, 2)).toEqual(['node', 'egress-apply'])
+        // No flags: its input (the deny list and the opt-out table) arrives as one JSON document on stdin.
+        expect(helper.Config.Cmd).toEqual(['node', 'netpol-apply'])
+        const stdin = helper.Config as ContainerInspect['Config'] & { OpenStdin?: boolean; StdinOnce?: boolean; AttachStdin?: boolean }
+        expect([stdin.OpenStdin, stdin.StdinOnce, stdin.AttachStdin]).toEqual([true, true, true])
         expectManagedLabels(helper.Config.Labels, 'egressHelper', { 'scantor.node': created.node.id })
         expect(helper.HostConfig.NetworkMode).toBe('host')
         expect(helper.HostConfig.CapDrop).toEqual(['ALL'])

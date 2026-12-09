@@ -28,7 +28,13 @@ interface RuleCase {
   breakRule(copy: RepoCopy): Promise<void>
   /** the problem lint-compose must report */
   problem: string | RegExp
+  /** the feature the rule belongs to (default OPS-002) */
+  tag?: string
 }
+
+/** The problem of an orchestrator whose default route may leave through another network than `scantor`. */
+const ROUTE_PROBLEM = (file: string) =>
+  `${file}: the orchestrator's scantor network needs a gw_priority of at least 1, above its other networks (its default route never uses scantor-sandbox)`
 
 const RULES: RuleCase[] = [
   {
@@ -69,8 +75,54 @@ const RULES: RuleCase[] = [
   },
   {
     title: 'the orchestrator leaves scantor-tunnel',
-    breakRule: (copy) => copy.replace(PROD, '      - scantor-scripts\n      - scantor-tunnel\n', '      - scantor-scripts\n'),
+    breakRule: (copy) => editService(copy, PROD, 'orchestrator', (path, doc) => doc.deleteIn([...path, 'networks', 'scantor-tunnel'])),
     problem: `${PROD}: the orchestrator must join scantor-tunnel`,
+  },
+  {
+    title: 'the orchestrator’s scantor network has no gw_priority',
+    breakRule: (copy) => editService(copy, PROD, 'orchestrator', (path, doc) => doc.deleteIn([...path, 'networks', 'scantor', 'gw_priority'])),
+    problem: ROUTE_PROBLEM(PROD),
+    tag: '@OPS-010',
+  },
+  {
+    title: 'scantor-sandbox gets the gw_priority of scantor in the dev file',
+    breakRule: (copy) =>
+      editService(copy, DEV, 'orchestrator', (path, doc) => doc.setIn([...path, 'networks', 'scantor-sandbox'], doc.createNode({ gw_priority: 1 }))),
+    problem: ROUTE_PROBLEM(DEV),
+    tag: '@OPS-010',
+  },
+  {
+    title: 'the orchestrator’s networks are a list again',
+    breakRule: (copy) =>
+      editService(copy, PROD, 'orchestrator', (path, doc) =>
+        doc.setIn([...path, 'networks'], doc.createNode(['scantor', 'scantor-sandbox', 'scantor-scripts', 'scantor-tunnel'])),
+      ),
+    problem: ROUTE_PROBLEM(PROD),
+    tag: '@OPS-010',
+  },
+  {
+    title: 'the disclaimer router targets the dashboard port',
+    breakRule: (copy) =>
+      copy.replace(
+        PROD,
+        'traefik.http.services.scantor-disclaimer.loadbalancer.server.port=3002',
+        'traefik.http.services.scantor-disclaimer.loadbalancer.server.port=3000',
+      ),
+    problem: `${PROD}: the orchestrator needs the label traefik.http.services.scantor-disclaimer.loadbalancer.server.port=3002`,
+    tag: '@OPS-010',
+  },
+  {
+    title: 'the ports overlay does not publish the disclaimer listener',
+    breakRule: (copy) =>
+      copy.replace(PORTS, '"${SCANTOR_BIND_ADDRESS}:${SCANTOR_DISCLAIMER_PORT}:3002"', '"${SCANTOR_BIND_ADDRESS}:${SCANTOR_DISCLAIMER_PORT}:3000"'),
+    problem: `${PORTS}: the orchestrator must publish the disclaimer listener as "\${SCANTOR_BIND_ADDRESS}:\${SCANTOR_DISCLAIMER_PORT}:3002"`,
+    tag: '@OPS-010',
+  },
+  {
+    title: 'the dev file has no disclaimer router',
+    breakRule: (copy) => copy.replace(DEV, /\n\s+- traefik\.http\.routers\.scantor-disclaimer\.rule=[^\n]+/, ''),
+    problem: `${DEV}: the orchestrator needs the label traefik.http.routers.scantor-disclaimer.rule=Host(\`disclaimer.\${SCANTOR_DOMAIN}\`)`,
+    tag: '@OPS-010',
   },
   {
     title: 'cloudflared starts without the cloudflare-tunnel profile',
@@ -244,7 +296,7 @@ test.describe('lint-compose', () => {
   // No session is needed: without this the worker's tenant would be created (and signed in) for nothing.
   test.use({ storageState: { cookies: [], origins: [] } })
 
-  test('the compose files of the checkout pass every rule', { tag: ['@OPS-001', '@OPS-002'] }, async ({ env }) => {
+  test('the compose files of the checkout pass every rule', { tag: ['@OPS-001', '@OPS-002', '@OPS-010'] }, async ({ env }) => {
     const { lintCompose, INFRASTRUCTURE_SERVICES } = await loadComposeLint()
     expect(INFRASTRUCTURE_SERVICES).toEqual([...INFRASTRUCTURE])
     expect(lintCompose(env.paths.repo)).toEqual([])
@@ -279,7 +331,7 @@ test.describe('lint-compose', () => {
   }
 
   for (const rule of RULES) {
-    test(`fails when ${rule.title}`, { tag: ['@OPS-002'] }, async () => {
+    test(`fails when ${rule.title}`, { tag: [rule.tag ?? '@OPS-002'] }, async () => {
       const { lintCompose } = await loadComposeLint()
       const copy = await RepoCopy.create(COMPOSE_FILES)
       try {

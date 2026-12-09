@@ -49,6 +49,7 @@ const SECURE_DEFAULTS = {
     (v) => v.split(',').includes('169.254.0.0/16') && v.split(',').includes('fd00:ec2::254/128'),
     'a list covering 169.254.0.0/16 and fd00:ec2::254/128',
   ],
+  SCANTOR_OPT_OUT_ENFORCEMENT: [(v) => v === 'strict', 'strict (OPT-8)'],
 }
 
 /** Variables whose comment must say that they apply at the first initialisation only. */

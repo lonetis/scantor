@@ -8,8 +8,8 @@ import {
   probeAnswer,
   REMOTE_ENGINE,
   RESOLVER_HEALTHCHECK,
-  resolverOf,
-  servingResolver,
+  resolverOptOutDomains,
+  settledResolver,
   ThrowawayNode,
   waitForHealthyOn,
   withDnsClient,
@@ -17,12 +17,16 @@ import {
   type Engine,
   type ResolverInspect,
 } from '../helpers/node-resolver'
+import { quietDomainListFixture } from '../helpers/opt-outs'
 import { captureContainers, pollFor } from '../helpers/security'
-import { expect, test } from '../fixtures'
+import { expect, test as base } from '../fixtures'
 
 // The node resolver as a container scantor creates (docs/nodes.md §6.11, docs/security.md T23): its spec on a node of
 // its own whose daemon runs in a private Docker engine (helpers/node-resolver.ts ThrowawayNode), and its client ACL on
-// the shared nodes, which the tests only read.
+// the shared nodes, which the tests only read. Every change of the opt-out domain list replaces every resolver, so the
+// tests hold the list quiet (docs/testing.md §9 rule 19).
+
+const test = base.extend<{ quietDomainList: void }>({ quietDomainList: [quietDomainListFixture, { auto: true }] })
 
 const MiB = 1024 * 1024
 /** The log driver of one-shot containers (internal/container OneShotLogConfig): readable whatever the engine's default. */
@@ -69,12 +73,12 @@ test.describe('the node resolver container', () => {
           },
           { engine: node.engine },
         )
-        const report = resolverOf(await node.getNode())
+        // A new node replaces its first resolver once it knows the opt-out list: the one that settled.
+        const { report, resolver, domains } = await settledResolver(adminApi, node.id, node.engine)
         const { gateway, subnet } = await node.workerNetwork()
         expect(report).toMatchObject({ mode: 'recursive', state: 'ready', address: gateway, kept: false, error: null, upstreamOk: true })
 
         // One resolver per node, named after its spec hash.
-        const resolver = await servingResolver(node.engine, node.id, report.spec)
         const spec = resolver.Config.Labels['scantor.spec-hash']!
         expect(spec).toMatch(/^sha256:[0-9a-f]{64}$/)
         expect(resolver.Name).toBe(`/scantor-dns-${node.id}-${spec.slice('sha256:'.length, 'sha256:'.length + 12)}`)
@@ -86,7 +90,10 @@ test.describe('the node resolver container', () => {
         expect(resolver.Config.Entrypoint).toEqual(['/usr/local/bin/scantor'])
         const cmd = resolver.Config.Cmd ?? []
         expect(cmd.slice(0, 6)).toEqual(['node', 'resolver', 'serve', '--spec-hash', spec, '--config'])
-        expect(cmd).toHaveLength(7)
+        // The opted-out domains of the list follow as repeated --opt-out-domains chunks, never inside --config.
+        const chunks = cmd.slice(7)
+        expect(chunks.filter((_, i) => i % 2 === 0)).toEqual(Array<string>(chunks.length / 2).fill('--opt-out-domains'))
+        expect(resolverOptOutDomains(resolver).sort()).toEqual([...domains].sort())
         const config = JSON.parse(cmd[6]!) as Record<string, unknown>
         expect(config).toMatchObject({
           nodeId: node.id,
@@ -206,7 +213,7 @@ test.describe('the node resolver’s clients', () => {
     ]
     await Promise.all(
       cases.map(async ([node, engine, network, other]) => {
-        const report = resolverOf(node)
+        const { report } = await settledResolver(adminApi, node.id, engine)
         const { gateway } = await networkAddresses(engine, network)
         expect(report.address, node.name).toBe(gateway)
 

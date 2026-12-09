@@ -1,13 +1,15 @@
-import { mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { APIResponse } from '@playwright/test'
 import { env } from './env'
+import { withFileLock, type FileLockOptions } from './file-lock'
 
 // A budget for the OAuth provider's own per-IP rate limits, which SCANTOR_AUTH_RATE_LIMIT_SCALE does not raise:
 // better-auth's oauth-provider allows 30 `/oauth2/authorize` and 20 `/oauth2/token` requests per minute and client
 // IP, and the whole suite reaches Traefik from one IP (docs/auth.md §2.7). helpers/limiter.ts budgets only sign-ins,
 // registrations and passkey authentications, so the mcp writer's specs reserve their authorize and token requests
-// here (a sliding window per path under .auth/limiter/, shared by all workers of all runs through a lock file),
+// here (a sliding window per path under .auth/limiter/, shared by all workers of all runs through a lock file,
+// helpers/file-lock.ts),
 // below the server limits to leave room for other specs. A 429 that still happens is waited out and retried.
 
 export const OAUTH_BUDGETS = {
@@ -18,35 +20,14 @@ export const OAUTH_BUDGETS = {
 export type OAuthPath = keyof typeof OAUTH_BUDGETS
 
 const WINDOW_MS = 60_000
-/** A lock older than this belongs to a crashed worker. */
-const STALE_LOCK_MS = 10_000
+/** A log update takes milliseconds: a lock not refreshed for 10 s belongs to a crashed worker. */
+const LOCK: FileLockOptions = { name: 'OAuth limiter', waitMs: 30_000, staleMs: 10_000, pollMs: [20, 50] }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function files(path: OAuthPath): { log: string; lock: string } {
   const name = `mcp-${path.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}`
   return { log: join(env.paths.limiter, `${name}.json`), lock: join(env.paths.limiter, `${name}.lock`) }
-}
-
-async function withLock<T>(lock: string, fn: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + 30_000
-  for (;;) {
-    try {
-      await (await open(lock, 'wx')).close()
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const info = await stat(lock).catch(() => null)
-      if (info && Date.now() - info.mtimeMs > STALE_LOCK_MS) await rm(lock, { force: true })
-      if (Date.now() > deadline) throw new Error(`OAuth limiter lock ${lock} is held for more than 30 s`, { cause: error })
-      await sleep(20 + Math.random() * 30)
-    }
-  }
-  try {
-    return await fn()
-  } finally {
-    await rm(lock, { force: true })
-  }
 }
 
 async function readLog(log: string): Promise<number[]> {
@@ -65,7 +46,7 @@ export async function reserveOAuth(path: OAuthPath): Promise<void> {
   const { log, lock } = files(path)
   await mkdir(env.paths.limiter, { recursive: true })
   for (;;) {
-    const waitMs = await withLock(lock, async () => {
+    const waitMs = await withFileLock(lock, LOCK, async () => {
       const now = Date.now()
       const recent = (await readLog(log)).filter((t) => t > now - WINDOW_MS)
       if (recent.length < OAUTH_BUDGETS[path]) {

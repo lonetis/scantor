@@ -73,11 +73,13 @@ import {
   resolverContainers,
   resolverOf,
   servingResolver,
+  settledResolver,
   waitForOverridesApplied,
   waitForResolverReady,
   withDnsClient,
   WORKER_NETWORK,
 } from '../helpers/node-resolver'
+import { quietDomainListFixture } from '../helpers/opt-outs'
 import { cancelAndDeleteScan, scanCounts, SMALL_SETTINGS, startScan, waitForScanState as waitForScanStateLongPoll } from '../helpers/scans'
 import {
   allScriptRunLogs,
@@ -174,6 +176,10 @@ const test = base.extend<{ api: ApiClient; scans: ScansFixture }, { keyApi: ApiC
     for (const scanId of started.reverse()) await cancelAndDeleteScan(api, scanId)
   },
 })
+
+// Specs that rely on a node resolver's identity hold the opt-out domain list quiet: a change replaces every resolver
+// (helpers/opt-outs.ts withQuietDomainList).
+const quietTest = test.extend<{ quietDomainList: void }>({ quietDomainList: [quietDomainListFixture, { auto: true }] })
 
 const REMOTE_SELECTOR = { pool: 'remote', labels: { zone: 'remote' } }
 
@@ -607,15 +613,13 @@ test.describe('the remote node remote-1', () => {
     },
   )
 
-  test(
+  quietTest(
     "remote-1's node resolver keeps serving while its daemon restarts, is adopted by the new daemon and is started again after docker kill",
     { tag: ['@NODE-040'] },
     async ({ adminApi, docker }) => {
       test.setTimeout(420_000)
       const remote = readRemoteNode()
-      const before = await waitForResolverReady(adminApi, remote.id)
-      const report = resolverOf(before)
-      const resolver = await servingResolver(REMOTE_ENGINE, remote.id, report.spec)
+      const { node: before, report, resolver } = await settledResolver(adminApi, remote.id, REMOTE_ENGINE)
       const { gateway } = await networkAddresses(REMOTE_ENGINE, WORKER_NETWORK)
       const answered = () =>
         withDnsClient(REMOTE_ENGINE, WORKER_NETWORK, { dns: gateway }, async (client) => {

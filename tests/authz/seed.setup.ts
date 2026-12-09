@@ -11,12 +11,15 @@ import type { Upload } from '#shared/types/uploads'
 import type { Worker } from '#shared/types/workers'
 import { ApiClient, ApiError, ok } from '../helpers/api-client'
 import {
+  createMatrixOptOuts,
+  deleteMatrixOptOuts,
   fingerprint,
   groupPrefix,
   representationsOfA,
   representationsOfGroup,
   runFile,
   saveSeed,
+  type MatrixOptOuts,
   type Seed,
   type SeededGroup,
   type SeededUser,
@@ -43,10 +46,11 @@ import { expect, test as setup, unique } from '../fixtures'
 // The `authz-setup` project (docs/testing.md §8.5, docs/security.md §7): seeds tenants A and B, member M, former member X
 // and group G through the API (one sign-in each through the limiter; the admin reuses the global setup session),
 // creates every resource kind of A and of G's space that an operation can address, uses remote-1 as node N1 read-only,
-// derives the tokens of A's (stopped) workers and of A's (completed) script run, and writes all ids and credentials to
-// this run's seed file (helpers/authz-seed.ts seedFile) together with the fingerprints of A's and G's GET
-// representations. The `authz-teardown` project deletes G's resources and G, then A, B, M and X and the admin's matrix
-// key.
+// derives the tokens of A's (stopped) workers and of A's (completed) script run, creates the admin-only opt-out and
+// opt-out request the admin operations address (a DNS-only domain opt-out and a request through the shared disclaimer
+// page's form), and writes all ids and credentials to this run's seed file (helpers/authz-seed.ts seedFile) together
+// with the fingerprints of A's and G's GET representations. The `authz-teardown` project deletes G's resources and G,
+// then A, B, M and X, the opt-out and the request and the admin's matrix key.
 
 /**
  * Creates a user, signs in (one limiter slot), saves the storage state and creates a `default` API key. The user's id
@@ -189,6 +193,7 @@ setup('seed tenants A and B and group G for the authorization matrix', async ({ 
   const created: string[] = []
   const groups: string[] = []
   const clients: ApiClient[] = []
+  let optOuts: MatrixOptOuts | undefined
   let seeded = false
   try {
     const [seededA, seededB, seededM, seededX] = await Promise.all([
@@ -284,6 +289,7 @@ setup('seed tenants A and B and group G for the authorization matrix', async ({ 
     await removeGroupMember(adminApi, group.id, seededX.user.id)
 
     const remote = JSON.parse(readFileSync(env.paths.remoteNode, 'utf8')) as { id: string; name: string; pool: string; token: string }
+    optOuts = await createMatrixOptOuts(adminApi, groupPrefix(testInfo))
 
     const a: TenantA = {
       ...seededA.user,
@@ -370,6 +376,8 @@ setup('seed tenants A and B and group G for the authorization matrix', async ({ 
       x: seededX.user,
       g,
       n1: { id: remote.id, name: remote.name, pool: remote.pool, token: remote.token },
+      optOutId: optOuts.optOutId,
+      optOutRequestId: optOuts.optOutRequestId,
       fingerprint: fingerprint(representations),
       representations,
       groupFingerprint: fingerprint(groupRepresentations),
@@ -383,6 +391,7 @@ setup('seed tenants A and B and group G for the authorization matrix', async ({ 
       // G's resources outlive their creators: the group goes first, then the users' purges remove the rest.
       for (const id of groups) await deleteGroupAndResources(adminApi, id)
       for (const id of created) await deleteUser(adminApi, id)
+      if (optOuts) await deleteMatrixOptOuts(adminApi, optOuts)
       await adminApi.call('deleteApiKey', { path: { keyId: adminKey.apiKey.id } })
     }
   }

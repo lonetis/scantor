@@ -18,6 +18,7 @@ import { FIXTURE_DATA_SOURCES, scantor } from '../helpers/cli'
 import { CONTAINERS, docker } from '../helpers/docker'
 import { createAdminWithKey, extendExamplesCli } from '../helpers/e2e-examples-cli-fixtures'
 import { copyGitRepo, GIT_REPOS, moveGitMain } from '../helpers/fixtures-server'
+import { DISCLAIMER_URL, submitOptOutForm, withDisclaimer } from '../helpers/singletons'
 import { exampleTaskDir } from '../helpers/tasks'
 import { deleteUser } from '../helpers/users'
 import { buildTarGz } from '../helpers/tar'
@@ -40,6 +41,7 @@ import {
   tempDir,
   writeFiles,
 } from '../helpers/e2e-examples-cli-tasks'
+import { domainListChangeFixture } from '../helpers/opt-outs'
 import { expect, test as base, unique, type ScansFixture } from '../fixtures'
 
 // The scantor CLI end to end (docs/guide/cli.md, docs/tasks.md §9, §11–§12, docs/runtime.md §15): the task pipeline
@@ -49,6 +51,9 @@ import { expect, test as base, unique, type ScansFixture } from '../fixtures'
 
 // Sessions that survive concurrent runs on one stack, and examples published once per worker.
 const test = extendExamplesCli(base)
+// The opt-out commands change the domain list, which replaces every node resolver (helpers/opt-outs.ts
+// withDomainListChange).
+const domainListTest = test.extend<{ domainListChange: void }>({ domainListChange: [domainListChangeFixture, { auto: true }] })
 
 const ECHO = exampleTaskDir('echo')
 
@@ -1296,6 +1301,28 @@ async function devRun(dir: string, args: string[], options: { env?: Record<strin
 /** A copy of tasks/echo whose main.py is the probe task (helpers/e2e-examples-cli-tasks.ts). */
 const probeTask = (name: string) => exampleVariant(ECHO, name, { 'main.py': PROBE_MAIN_PY })
 
+/** The main.py of a task that returns the disclaimer URL the runtime hands to task code, and the variable itself. */
+const DISCLAIMER_MAIN_PY = `"""disclaimer: returns the disclaimer URL the runtime hands to task code."""
+
+import os
+
+from pydantic import BaseModel
+
+import scantor
+
+
+class Result(BaseModel):
+    disclaimer_url: str | None
+    environment: str | None
+
+
+def run(ctx: scantor.Context, analysis_config: scantor.Empty, task_config: scantor.Empty) -> Result:
+    return Result(disclaimer_url=ctx.disclaimer_url, environment=os.environ.get("SCANTOR_DISCLAIMER_URL"))
+
+
+task = scantor.Task(result=Result, run=run)
+`
+
 test.describe('local development loop', () => {
   test('scantor init writes a scaffold, derives the name and refuses non-empty folders', { tag: ['@DEV-001'] }, async () => {
     const root = await tempDir('init')
@@ -1432,6 +1459,34 @@ test.describe('local development loop', () => {
       const single = await devRun(dir, ['--analysis-config', '{"value": 42}', '--task-config', '{"mode": "ok"}'])
       expect(single.run.exitCode, describeRun(single.run)).toBe(0)
       expect(single.results).toEqual([expect.objectContaining({ seq: 0, status: 'succeeded', result: { value: 42, attempt: 1 } })])
+    } finally {
+      await removeDevImages(name)
+      await removeTree(dir)
+    }
+  })
+
+  test('dev run hands the CLI’s SCANTOR_DISCLAIMER_URL to task code, none without it, and refuses an invalid one', { tag: ['@DEV-016'] }, async () => {
+    const name = unique('disclaimer-dev')
+    const dir = await exampleVariant(ECHO, name, { 'main.py': DISCLAIMER_MAIN_PY })
+    try {
+      const url = 'https://disclaimer.example.test'
+      const given = await devRun(dir, [], { env: { SCANTOR_DISCLAIMER_URL: url } })
+      expect(given.run.exitCode, describeRun(given.run)).toBe(0)
+      expect(given.results).toEqual([expect.objectContaining({ seq: 0, status: 'succeeded', result: { disclaimer_url: url, environment: url } })])
+
+      const none = await devRun(dir, [])
+      expect(none.run.exitCode, describeRun(none.run)).toBe(0)
+      expect(none.results).toEqual([expect.objectContaining({ seq: 0, status: 'succeeded', result: { disclaimer_url: null, environment: null } })])
+
+      // A local run hands the URL to task code for its requests, so a value that is set but no http or https URL
+      // refuses the run before the build (exit 2) instead of running the task without it; the value is not repeated.
+      const invalid = await scantor(['dev', 'run', dir], { cwd: dir, env: { SCANTOR_DISCLAIMER_URL: 'ftp://disclaimer.example.test' } })
+      expect(invalid.exitCode, describeRun(invalid)).toBe(2)
+      expect(invalid.stderr).toContain('warning: SCANTOR_DISCLAIMER_URL: invalid URL: the scheme must be one of http, https; using the default')
+      expect(invalid.stderr).toContain(
+        'Error: SCANTOR_DISCLAIMER_URL must be an http or https URL with a host and without query or fragment: a local run hands it to task code for its requests (fix or unset it)',
+      )
+      expect(invalid.stderr).not.toContain('ftp://')
     } finally {
       await removeDevImages(name)
       await removeTree(dir)
@@ -2055,6 +2110,113 @@ test.describe('task, revision and node commands', () => {
       await deleteUser(adminApi, admin.id)
     }
   })
+
+  domainListTest(
+    'disclaimer and opt-outs commands edit the page and manage opt-outs and opt-out requests within the server’s bounds',
+    { tag: ['@CLI-023', '@OPTOUT-001', '@OPTOUT-002', '@DISC-001'] },
+    async ({ adminApi, openapi }) => {
+      const admin = await createAdminWithKey(adminApi, openapi, 'cli-opt-outs')
+      const cli = (args: string[]) => scantor(args, { token: admin.apiKey })
+      // DNS-only and below .example: no address coverage, so placement never waits for these.
+      const domain = `${unique('cli-opt-out')}.example`
+      const requestDomain = `${unique('cli-request')}.example`
+      let optOutId: string | undefined
+      let optOutRequestId: string | undefined
+      try {
+        // The page global setup published, as JSON and as text.
+        const page = await cli(['disclaimer', 'get', '-o', 'json'])
+        expect(page.exitCode, describeRun(page)).toBe(0)
+        expect(page.json).toMatchObject({ url: DISCLAIMER_URL, enabled: true, format: 'markdown', published: true, formActive: true })
+        const human = await cli(['disclaimer', 'get'])
+        expect(human.exitCode, describeRun(human)).toBe(0)
+        for (const text of [DISCLAIMER_URL, 'published', 'active']) expect(human.stdout).toContain(text)
+        const content = await cli(['disclaimer', 'get', '--content'])
+        expect(content.exitCode, describeRun(content)).toBe(0)
+        expect(content.stdout).toContain('{{optOutForm}}')
+
+        // `set` without a change is a usage error, on an older revision a conflict, with the same title a new revision.
+        const nothing = await cli(['disclaimer', 'set'])
+        expect(nothing.exitCode, describeRun(nothing)).toBe(2)
+        expect(nothing.stderr).toContain('nothing to change')
+        await withDisclaimer(async () => {
+          const current = (await cli(['disclaimer', 'get', '-o', 'json'])).json as { revision: number; title: string }
+          const stale = await cli(['disclaimer', 'set', '--title', current.title, '--revision', String(current.revision - 1)])
+          expect(stale.exitCode, describeRun(stale)).toBe(2)
+          const saved = await cli(['disclaimer', 'set', '--title', current.title, '--revision', String(current.revision), '-o', 'json'])
+          expect(saved.exitCode, describeRun(saved)).toBe(0)
+          expect(saved.json).toMatchObject({ revision: current.revision + 1, published: true, formActive: true })
+        })
+        const preview = await cli(['disclaimer', 'preview', '--format', 'markdown', '--title', 'CLI preview', '--content', '# Preview\n\n{{optOutForm}}\n'])
+        expect(preview.exitCode, describeRun(preview)).toBe(0)
+        expect(preview.stdout).toContain('<title>CLI preview</title>')
+        expect(preview.stdout).toContain('id="opt-out"')
+
+        // The server's bounds and the confirmation of an AS number; then a DNS-only domain, written as a visitor might.
+        const refused = await cli(['opt-outs', 'create', '10.0.0.0/8'])
+        expect(refused.exitCode, describeRun(refused)).toBe(2)
+        const asn = await cli(['opt-outs', 'create', 'AS64511'])
+        expect(asn.exitCode, describeRun(asn)).toBe(2)
+        expect(asn.stderr).toContain('--yes')
+        const created = await cli(['opt-outs', 'create', `${domain.toUpperCase()}.`, '--dns-only', '--note', 'from the CLI', '-o', 'json'])
+        expect(created.exitCode, describeRun(created)).toBe(0)
+        const item = (created.json as { items: { id: string; kind: string; value: string; blockAddresses: boolean }[] }).items[0]!
+        optOutId = item.id
+        expect(item).toMatchObject({ kind: 'domain', value: domain, blockAddresses: false })
+
+        const listed = await cli(['opt-outs', 'list', '--kind', 'domain', '--search', domain, '-o', 'json'])
+        expect(listed.exitCode, describeRun(listed)).toBe(0)
+        expect((listed.json as { items: { id: string }[] }).items.map((o) => o.id)).toEqual([optOutId])
+        const table = await cli(['opt-outs', 'list', '--search', domain])
+        expect(table.stdout).toContain(domain)
+        expect(table.stdout).toContain('DNS only')
+        expect((await cli(['opt-outs', 'get', optOutId, '-o', 'json'])).json).toMatchObject({ id: optOutId, note: 'from the CLI', optOutRequestState: null })
+        expect((await cli(['opt-outs', 'update', optOutId, '--clear-note', '-o', 'json'])).json).toMatchObject({ id: optOutId, note: null })
+        const unchanged = await cli(['opt-outs', 'update', optOutId])
+        expect(unchanged.exitCode, describeRun(unchanged)).toBe(2)
+        expect(unchanged.stderr).toContain('nothing to change')
+        const checked = await cli(['opt-outs', 'check', `www.${domain}`])
+        expect(checked.exitCode, describeRun(checked)).toBe(0)
+        expect(checked.stdout).toMatch(/covered \(blocklist revision \d+\)/)
+        const blocklist = await cli(['opt-outs', 'blocklist'])
+        expect(blocklist.exitCode, describeRun(blocklist)).toBe(0)
+        for (const text of ['revision', 'enforcement', 'builtin', 'remote-1']) expect(blocklist.stdout).toContain(text)
+
+        // An opt-out request of the form: listed, shown, rejected (once), deleted; the bulk delete of a foreign block.
+        optOutRequestId = await submitOptOutForm({ targets: requestDomain, message: 'from the CLI test' })
+        const requests = await cli(['opt-outs', 'requests', 'list', '--state', 'pending', '--search', requestDomain, '-o', 'json'])
+        expect((requests.json as { items: { id: string }[] }).items.map((r) => r.id)).toEqual([optOutRequestId])
+        const shown = await cli(['opt-outs', 'requests', 'get', optOutRequestId])
+        expect(shown.exitCode, describeRun(shown)).toBe(0)
+        expect(shown.stdout).toContain(requestDomain)
+        const rejected = await cli(['opt-outs', 'requests', 'reject', optOutRequestId, '--note', 'not ours', '-o', 'json'])
+        expect(rejected.exitCode, describeRun(rejected)).toBe(0)
+        expect(rejected.json).toMatchObject({ id: optOutRequestId, state: 'rejected', note: 'not ours', optOutIds: [] })
+        const decided = await cli(['opt-outs', 'requests', 'approve', optOutRequestId])
+        expect(decided.exitCode, describeRun(decided)).toBe(2)
+        const neither = await cli(['opt-outs', 'requests', 'delete'])
+        expect(neither.exitCode, describeRun(neither)).toBe(2)
+        const deletedRequest = await cli(['opt-outs', 'requests', 'delete', optOutRequestId])
+        expect(deletedRequest.exitCode, describeRun(deletedRequest)).toBe(0)
+        expect(deletedRequest.stdout).toContain(`deleted opt-out request ${optOutRequestId}`)
+        optOutRequestId = undefined
+        const bulk = await cli(['opt-outs', 'requests', 'delete', '--client-block', '198.51.100.0/24', '-o', 'json'])
+        expect(bulk.exitCode, describeRun(bulk)).toBe(0)
+        expect(bulk.json).toEqual({ deleted: 0 })
+
+        // One JSON document for any number of ids.
+        const deleted = await cli(['opt-outs', 'delete', optOutId, '-o', 'json'])
+        expect(deleted.exitCode, describeRun(deleted)).toBe(0)
+        expect(deleted.json).toEqual({ items: [{ id: optOutId, deleted: true }] })
+        const gone = await cli(['opt-outs', 'get', optOutId])
+        expect(gone.exitCode, describeRun(gone)).toBe(2)
+        optOutId = undefined
+      } finally {
+        if (optOutId) await adminApi.call('deleteOptOut', { path: { optOutId } })
+        if (optOutRequestId) await adminApi.call('deleteOptOutRequest', { path: { optOutRequestId } })
+        await deleteUser(adminApi, admin.id)
+      }
+    },
+  )
 })
 
 // ── scripts ─────────────────────────────────────────────────────────────────────────────────────────

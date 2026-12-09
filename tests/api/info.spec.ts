@@ -6,6 +6,7 @@ import { ApiClient, ok } from '../helpers/api-client'
 import { createKey, parseByteSize, stackValue, startEditorKey, stopEditor, TestUsers, withAuthTenants } from '../helpers/api-auth'
 import { scantor } from '../helpers/cli'
 import { stackEnv } from '../helpers/docker'
+import { DISCLAIMER_URL } from '../helpers/singletons'
 import { newApiContext } from '../helpers/users'
 import { expect, test as base } from '../fixtures'
 
@@ -31,15 +32,30 @@ const TOOL_PATHS: Record<(typeof TOOL_TARGETS)[number], string> = {
 }
 
 test.describe('instance info', () => {
-  test('GET /api/info needs credentials and describes the instance', { tag: ['@PLAT-003'] }, async ({ anonApi, api, apiKeyApi, user, env }) => {
+  test('GET /api/info needs credentials and describes the instance', { tag: ['@PLAT-003', '@DISC-007'] }, async ({ anonApi, api, apiKeyApi, user, env }) => {
     const anonymous = await anonApi.getInstanceInfo()
     expect(anonymous.status).toBe(401)
     expect((anonymous.body as unknown as { error: { code: string } }).error.code).toBe('unauthorized')
 
     const info = ok(await api.getInstanceInfo(), 'getInstanceInfo')
     expect(Object.keys(info).sort()).toEqual(
-      ['cliImage', 'editorUrl', 'features', 'limits', 'mcpUrl', 'origin', 'publicUrl', 'registryPublicHost', 'tunnelUrl', 'user', 'version'].sort(),
+      [
+        'cliImage',
+        'disclaimer',
+        'editorUrl',
+        'features',
+        'limits',
+        'mcpUrl',
+        'origin',
+        'publicUrl',
+        'registryPublicHost',
+        'tunnelUrl',
+        'user',
+        'version',
+      ].sort(),
     )
+    // The page global setup published, with its opt-out form (helpers/singletons.ts), to every user.
+    expect(info.disclaimer).toEqual({ url: DISCLAIMER_URL, formActive: true })
     const health = ok(await anonApi.getHealth(), 'getHealth')
     expect(info.version).toBe(health.version)
     expect(info.origin).toBe('public')
@@ -65,7 +81,7 @@ test.describe('instance info', () => {
     expect(ok(await apiKeyApi.getInstanceInfo(), 'getInstanceInfo')).toEqual(info)
   })
 
-  test('scantor whoami and scantor instance print the account and the instance', { tag: ['@PLAT-003'] }, async ({ api, user, env }) => {
+  test('scantor whoami and scantor instance print the account and the instance', { tag: ['@PLAT-003', '@DISC-007'] }, async ({ api, user, env }) => {
     const info = ok(await api.getInstanceInfo(), 'getInstanceInfo')
     const instance = await scantor(['instance', '-o', 'json'], { token: user.apiKey })
     expect(instance.exitCode, instance.stderr).toBe(0)
@@ -78,7 +94,8 @@ test.describe('instance info', () => {
 
     const human = await scantor(['instance'], { token: user.apiKey })
     expect(human.exitCode, human.stderr).toBe(0)
-    for (const value of [info.version, info.publicUrl, info.editorUrl, info.cliImage, `${user.id} (user)`]) expect(human.stdout).toContain(value)
+    for (const value of [info.version, info.publicUrl, info.editorUrl, info.cliImage, `${user.id} (user)`, `${DISCLAIMER_URL} (opt-out form active)`])
+      expect(human.stdout).toContain(value)
   })
 
   test('the CLI image and the node join command use the image tag rule', { tag: ['@PLAT-004'] }, async ({ adminApi, anonApi }) => {

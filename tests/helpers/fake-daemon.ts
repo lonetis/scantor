@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { BlockList, isIPv6 } from 'node:net'
 import { join } from 'node:path'
-import type { DaemonConfigSource, DaemonConfigTree, DaemonConfigValues, DaemonDnsConfig, NodeResolverReport } from '#shared/types/nodes'
+import type { DaemonConfigSource, DaemonConfigTree, DaemonConfigValues, DaemonDnsConfig, NodeOptOutReport, NodeResolverReport } from '#shared/types/nodes'
 import { env } from './env'
 
-// What a fake node daemon reports besides its capacity (docs/nodes.md §6.11, §6.12; docs/api.md §7.1, §7.3): the
-// state of its node resolver (`info.resolver`) and its daemon configuration (`daemonConfig`), and how it applies the
+// What a fake node daemon reports besides its capacity (docs/nodes.md §6.11, §6.12, §9.4; docs/api.md §7.1, §7.3): the
+// state of its node resolver (`info.resolver`), its opt-out table (`info.optOut`) and its daemon configuration
+// (`daemonConfig`), and how it applies the
 // daemon overrides of an assignments response, as the real daemon does: the environment with the override values
 // applied, no comparison of revisions, keys this daemon does not know or may not change and servers inside its
 // SCANTOR_NODE_EGRESS_DENY rejected with a message. Its report keeps the daemon's caps (DAEMON_REPORT_CAPS), so it is
@@ -279,6 +280,8 @@ export const FAKE_RESOLVER_STATS: Readonly<NonNullable<NodeResolverReport['stats
   inflight: 12,
   qps: 850.5,
   conntrackUsed: 0.05,
+  optOutDomains: 0,
+  blocked: 0,
 }
 
 /** A node resolver report (`info.resolver`) of a ready resolver at 10.99.0.1, with the given fields replaced. */
@@ -294,6 +297,35 @@ export function fakeResolverReport(overrides: Partial<NodeResolverReport> = {}):
     ipv6: false,
     upstreamOk: true,
     stats: { ...FAKE_RESOLVER_STATS },
+    ...overrides,
+  }
+}
+
+/**
+ * The revision a fake daemon reports as enforced by default: above any revision a compile reaches, so the fake node
+ * stays eligible in strict mode whatever opt-outs other specs add (docs/testing.md §9).
+ */
+export const FAKE_OPT_OUT_REVISION = 2_147_483_647
+
+/** The SHA-256 of the empty blocklist `{"v4":[],"v6":[],"domains":[]}` (docs/api.md §7.5). */
+export const EMPTY_BLOCKLIST_SHA256 = 'f157046c146e7b8dc389556c5fcff45f260ecffc419e98b180366d1967ccb1bf'
+
+/**
+ * An opt-out table report (`info.optOut`) of a daemon that applies the list on its worker network `scantor-workers`,
+ * with the given fields replaced: `{state: 'failed', error: 'nftFailed', revision: null}` makes a node that does not
+ * enforce (OPTOUT-006).
+ */
+export function fakeOptOutReport(overrides: Partial<NodeOptOutReport> = {}): NodeOptOutReport {
+  return {
+    state: 'applied',
+    revision: FAKE_OPT_OUT_REVISION,
+    sha256: EMPTY_BLOCKLIST_SHA256,
+    v4: 0,
+    v6: 0,
+    domains: 0,
+    error: null,
+    networks: ['scantor-workers'],
+    since: new Date().toISOString(),
     ...overrides,
   }
 }

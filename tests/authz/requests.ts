@@ -1,5 +1,6 @@
 import type { PathParams, QueryParams } from '../helpers/api-client'
 import { GIT_REPOS } from '../helpers/fixtures-server'
+import { SHARED_DISCLAIMER_PAGE } from '../helpers/singletons'
 
 // The parameter map and the request factories of the authorization matrix (docs/testing.md §8.5, docs/security.md §7):
 // a value for every path parameter name and, per operationId, a minimal valid request that addresses or references
@@ -51,6 +52,10 @@ export interface Ids {
   version: string
   /** node identity for the node API */
   instanceId: string
+  /** an opt-out (admin-only, no space): the seed's DNS-only domain, or a throwaway one */
+  optOutId: string
+  /** an opt-out request (admin-only, no space): the seed's pending request, or a throwaway one */
+  optOutRequestId: string
 }
 
 export interface RequestSpec {
@@ -128,6 +133,8 @@ export const PARAMS: Record<string, (ids: Ids) => string> = {
   template: (ids) => ids.template,
   language: (ids) => ids.language,
   guide: (ids) => ids.guide,
+  optOutId: (ids) => ids.optOutId,
+  optOutRequestId: (ids) => ids.optOutRequestId,
 }
 
 const SMALL = { workers: 1, processes: 1, resources: { cpus: 0.25, memoryMiB: 256 } }
@@ -146,6 +153,11 @@ const EMPTY_GZIP = Buffer.from('1f8b0800000000000003030000000000000000', 'hex')
 /** Below the 1 s minimum of a script run's timeoutMs: 400 validationFailed before any script, run or scan is loaded. */
 const BAD_RUN_SETTINGS = { timeoutMs: 1 }
 const GZIP = { 'Content-Type': 'application/gzip' }
+/**
+ * A client block that no request of the suite comes from (the runner submits through Traefik from a private address):
+ * the bulk delete of its pending requests deletes nothing.
+ */
+const FOREIGN_CLIENT_BLOCK = { state: 'pending', clientBlock: '198.51.100.0/24' }
 /** The body of a move into `group` (a group id or name; null: the caller's personal space). */
 const into = (group: string | null): RequestSpec => ({ body: { group } })
 /**
@@ -388,6 +400,34 @@ export const REQUESTS: Record<string, OperationRequests> = {
   updateNodeDaemonOverrides: { valid: () => ({ body: { maxWorkers: 4 } }), safe: () => ({ body: {} }) },
   deleteNodeDaemonOverrides: { valid: none },
 
+  // ── disclaimer page and opt-outs (admin) ──────────────────────────────────────────────────────────
+  // Master-wide documents: the admin's requests change nothing (`safe`) or act on throwaways (AUTHZ-008).
+  getDisclaimer: { valid: none },
+  // The page global setup published, sent again unchanged: it stays published with the form (helpers/singletons.ts).
+  updateDisclaimer: { valid: () => ({ body: { ...SHARED_DISCLAIMER_PAGE } }), safe: () => ({ body: {} }) },
+  previewDisclaimer: { valid: () => ({ body: { format: 'markdown', title: 'authz matrix', content: '# authz matrix\n\n{{optOutForm}}\n' } }) },
+  listOptOutRequests: { valid: () => ({ query: { state: 'pending' } }) },
+  getOptOutRequest: { valid: none },
+  // Approving the seed's request would create an opt-out; `safe` names a target the request does not have (400).
+  approveOptOutRequest: { valid: () => ({ body: { note: 'authz matrix' } }), safe: () => ({ body: { targets: [{ value: '192.0.2.1' }] } }) },
+  rejectOptOutRequest: { valid: () => ({ body: { note: 'authz matrix' } }), safe: () => ({ body: { note: 'x'.repeat(1001) } }) },
+  // The admin's target is a throwaway request; the bulk delete selects a block none of the suite's requests is in.
+  deleteOptOutRequest: { valid: none },
+  deleteOptOutRequests: { valid: () => ({ query: FOREIGN_CLIENT_BLOCK }) },
+  listOptOuts: { valid: () => ({ query: { kind: 'domain' } }) },
+  // DNS-only below .example: even a wrongly accepted create adds no address coverage.
+  createOptOut: {
+    valid: () => ({ body: { target: 'authz-matrix.example', blockAddresses: false, note: 'authz matrix' } }),
+    safe: () => ({ body: { target: 'not a target' } }),
+  },
+  getOptOut: { valid: none },
+  updateOptOut: { valid: () => ({ body: { note: 'authz matrix' } }), safe: () => ({ body: {} }) },
+  deleteOptOut: { valid: none },
+  getOptOutBlocklist: { valid: () => ({ query: { prefixes: true } }) },
+  // A full refresh re-resolves every domain and AS number of the list; `safe` fails validation.
+  refreshOptOuts: { valid: () => ({ body: { full: false } }), safe: () => ({ body: { full: 'yes' } }) },
+  checkOptOut: { valid: () => ({ body: { target: '192.0.2.1' } }) },
+
   // ── node API ──────────────────────────────────────────────────────────────────────────────────────
   nodeHello: {
     valid: (ids) => ({
@@ -400,6 +440,7 @@ export const REQUESTS: Record<string, OperationRequests> = {
     }),
   },
   getNodeAssignments: { valid: (ids) => ({ headers: { ...machine(ids), 'X-Scantor-Instance-Id': ids.instanceId }, query: { wait: 0 } }) },
+  getNodeOptOut: { valid: (ids) => ({ headers: { ...machine(ids), 'X-Scantor-Instance-Id': ids.instanceId } }) },
   postNodeStatus: {
     valid: (ids) => ({
       headers: { ...machine(ids), 'X-Scantor-Instance-Id': ids.instanceId },

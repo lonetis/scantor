@@ -69,9 +69,11 @@ services:
   # orchestrator resolves it as the tunnel's peer. It serves SCANTOR_TUNNEL_URL of
   # stack.env (https://tunnel.scantor.localhost:8443, the test CA's wildcard certificate) and forwards every request
   # with its Host to orchestrator:3000, like the tunnel's published application route; any Host, so negative tests can
-  # send another one from the tunnel's peer. forwardedHeaders.insecure keeps a client's X-Forwarded-For and appends
-  # the peer, as Cloudflare's edge does. The real cloudflared service stays off (profile cloudflare-tunnel), and the
-  # stack's Traefik ignores this container (no traefik.enable label). Port 8443 is the port of SCANTOR_TUNNEL_URL.
+  # send another one from the tunnel's peer. The host of SCANTOR_DISCLAIMER_URL (disclaimer.scantor.localhost) goes to
+  # the disclaimer listener on orchestrator:3002 instead, like the tunnel's second published application route.
+  # forwardedHeaders.insecure keeps a client's X-Forwarded-For and appends the peer, as Cloudflare's edge does. The
+  # real cloudflared service stays off (profile cloudflare-tunnel), and the stack's Traefik ignores this container (no
+  # traefik.enable label). Port 8443 is the port of SCANTOR_TUNNEL_URL.
   tunnel:
     image: traefik:v3.7
     command:
@@ -115,12 +117,24 @@ configs:
             rule: PathPrefix(`/`)
             service: orchestrator
             tls: {}
+          # The second published route: above the catch-all, whose rule is shorter than 100 characters
+          disclaimer:
+            entryPoints: [tunnel]
+            rule: Host(`disclaimer.scantor.localhost`)
+            priority: 100
+            service: disclaimer
+            tls: {}
         services:
           orchestrator:
             loadBalancer:
               passHostHeader: true
               servers:
                 - url: http://orchestrator:3000
+          disclaimer:
+            loadBalancer:
+              passHostHeader: true
+              servers:
+                - url: http://orchestrator:3002
       tls:
         stores:
           default:
