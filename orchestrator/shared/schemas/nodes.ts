@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { dnsServerProblem, dnsServerProblemMessage } from '../utils/dns-servers'
-import { DIND_MODES, NODE_STATES, WORKER_STATES } from '../utils/enums'
+import { DIND_MODES, NODE_OPT_OUT_STATES, NODE_STATES, WORKER_STATES } from '../utils/enums'
 import { NODE_LABEL_KEY_PATTERN, NODE_LABEL_VALUE_MAX_LENGTH, NODE_LABELS_MAX, SLUG_PATTERN } from '../utils/slug'
 import { cursorQuery, MAX_PAGE_LIMIT, qInt, qList } from './common'
 
@@ -235,14 +235,14 @@ const count = (max: number) => z.number().int().min(0).max(max)
 const byteCount = () => z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 
 // ── daemon-reported sub-reports (docs/nodes.md §7.1) ────────────────────────
-// `daemonConfig` and `info.resolver` of hello and status are parsed apart from the heartbeat
+// `daemonConfig`, `info.resolver` and `info.optOut` of hello and status are parsed apart from the heartbeat
 // (server/services/nodes/reports.ts): the strict bodies take them as unknown, and a sub-report above
 // NODE_SUB_REPORT_MAX_BYTES or failing these lenient schemas is stored as null, never a 400. Lenient: unknown keys
-// are stripped, null lists of a Go daemon become empty ones, and every key is optional except daemonConfig.values and
-// the resolver's mode and state (a new daemon-reported key is always optional, so a daemon of the previous minor
-// release keeps its report). The list limits (64 CA certificates, 256 egress deny entries, 64 warnings of at most 1024
-// characters) are at least the caps of the daemon's report (internal/node settings.go), so the report of every
-// configuration a daemon accepts fits.
+// are stripped, null lists of a Go daemon become empty ones, and every key is optional except daemonConfig.values,
+// the resolver's mode and state and the opt-out table's state (a new daemon-reported key is always optional, so a
+// daemon of the previous minor release keeps its report). The list limits (64 CA certificates, 256 egress deny
+// entries, 64 warnings of at most 1024 characters) are at least the caps of the daemon's report (internal/node
+// settings.go), so the report of every configuration a daemon accepts fits.
 
 /**
  * The largest daemon-reported sub-report (its JSON) the orchestrator stores: room for a daemon configuration with
@@ -389,11 +389,52 @@ export const nodeResolverReport = z.object({
       inflight: resolverCounter(),
       qps: resolverRate(),
       conntrackUsed: resolverRate(),
+      optOutDomains: resolverCounter(),
+      blocked: resolverCounter(),
     })
     .nullish()
     .transform((stats) => stats ?? null),
 })
 export type NodeResolverReportInput = z.output<typeof nodeResolverReport>
+
+/** A worker network name as Docker accepts it. */
+const NETWORK_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/
+
+/**
+ * `info.optOut` of hello and status: the state of the node's opt-out table (docs/nodes.md §9.4). `revision` is the
+ * revision the kernel table enforces (null while unknown), `error` a fixed code (the UI labels NODE_OPT_OUT_ERRORS),
+ * `networks` the worker networks whose bridges the applied table matches (`scantor-egress` gates test runs).
+ */
+export const nodeOptOutReport = z.object({
+  state: z.enum(NODE_OPT_OUT_STATES),
+  revision: z
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .nullish()
+    .transform((revision) => revision ?? null),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullish()
+    .transform((sha256) => sha256 ?? null),
+  v4: count(10_000_000).default(0),
+  v6: count(10_000_000).default(0),
+  domains: count(10_000_000).default(0),
+  error: z
+    .string()
+    .regex(/^[a-zA-Z]{1,32}$/)
+    .nullish()
+    .transform((code) => code ?? null),
+  networks: z
+    .array(z.string().regex(NETWORK_NAME))
+    .max(8)
+    .nullish()
+    .transform((networks) => networks ?? []),
+  since: z.iso.datetime({ offset: true }).optional(),
+})
+export type NodeOptOutReportInput = z.output<typeof nodeOptOutReport>
 
 export const nodeHelloBody = z.strictObject({
   instanceId: instanceIdSchema,
@@ -413,6 +454,8 @@ export const nodeHelloBody = z.strictObject({
     networkIsolated: z.boolean().optional(),
     /** nodeResolverReport, parsed apart (above) */
     resolver: z.unknown().optional(),
+    /** nodeOptOutReport, parsed apart (above) */
+    optOut: z.unknown().optional(),
   }),
   containers: z
     .array(
@@ -480,6 +523,8 @@ export const nodeStatusBody = z.strictObject({
     networkIsolated: z.boolean().optional(),
     /** nodeResolverReport, parsed apart (above) */
     resolver: z.unknown().optional(),
+    /** nodeOptOutReport, parsed apart (above) */
+    optOut: z.unknown().optional(),
   }),
   workers: z.array(nodeWorkerReport).max(10_000).nullable().default([]),
   /** daemonConfigReport, parsed apart (above) */

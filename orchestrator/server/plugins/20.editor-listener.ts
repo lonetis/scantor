@@ -1,8 +1,9 @@
 import type { Server } from 'node:http'
 import { defineNitroPlugin } from 'nitropack/runtime'
 import { useEditorRuntime } from '../services/editor'
-import { closeEditorServer, createEditorServer, EDITOR_LISTENER_PORT, listenEditorServer } from '../services/editor/listener'
+import { createEditorServer, EDITOR_LISTENER_PORT } from '../services/editor/listener'
 import { registerComponentTask } from '../utils/boot'
+import { closeServer, listenWithRetry } from '../utils/http-listener'
 import { proxyTrust } from '../utils/trusted-proxy'
 
 // The editor origin (docs/editor.md §8.1, security.md ED-1): a dedicated HTTP listener on container port 3001 that
@@ -29,7 +30,7 @@ export default defineNitroPlugin(() => {
         limiter: runtime.limiter,
         log,
       })
-      await listenEditorServer(listener, EDITOR_LISTENER_PORT, { retryAddressInUseMs: import.meta.dev ? 10_000 : 0, log })
+      await listenWithRetry(listener, EDITOR_LISTENER_PORT, { name: 'editor listener', retryAddressInUseMs: import.meta.dev ? 10_000 : 0, log })
       server = listener
       timers = [
         setInterval(() => {
@@ -46,7 +47,7 @@ export default defineNitroPlugin(() => {
       for (const timer of timers) clearInterval(timer)
       timers = []
       useEditorRuntime().proxy.closeAll()
-      if (server) await closeEditorServer(server)
+      if (server) await closeServer(server)
       server = null
     },
   })

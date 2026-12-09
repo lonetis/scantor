@@ -10,7 +10,7 @@ import { subjectOf } from '../scans/events'
 import { type EventInput, NODE_EVENT_SPACE, recordEvent, recordEvents } from './events'
 import { leaseRemainingMs } from './lease'
 import { tailBytesOf } from './logs'
-import { type NodeSubReports, parseNodeSubReports, resolverFailedStateUpdate, resolverTransitionEvent } from './reports'
+import { type NodeSubReports, optOutTransitionEvent, parseNodeSubReports, resolverFailedStateUpdate, resolverTransitionEvent } from './reports'
 import { workerExpiresAt } from './workers'
 
 // POST /api/node/status (docs/api.md §7.3, docs/nodes.md §7): the node's heartbeat and a complete snapshot of its
@@ -19,8 +19,8 @@ import { workerExpiresAt } from './workers'
 // limits, raises `crashLoop` and `imagePullFailed`, and completes drains: a `draining` worker reported `removed`, or
 // absent from two consecutive reports, is `stopped`. Entries for workers that are not assigned to the reporting
 // node are ignored and logged. Scheduler crashes are counted by the reconciler's scheduler supervision from the
-// `container.lastExit` stored here. The daemon configuration and the resolver state are stored for the reporting
-// instance (parsed apart, server/services/nodes/reports.ts); resolver state changes become node events.
+// `container.lastExit` stored here. The daemon configuration, the resolver state and the opt-out table are stored for
+// the reporting instance (parsed apart, server/services/nodes/reports.ts); their state changes become node events.
 
 /** Consecutive reports without a draining worker after which it counts as stopped. */
 export const DRAIN_ABSENT_REPORTS = 2
@@ -211,7 +211,7 @@ export interface StatusSettings {
 
 /** The node as it was right before a status report was stored (the atomic before-image of the update). */
 export type NodeBeforeReport = Pick<NodeDoc, '_id' | 'name' | 'state' | 'assignmentsRev' | 'resolverFailedState'> & {
-  info?: Pick<NonNullable<NodeDoc['info']>, 'resolver'> | null
+  info?: Pick<NonNullable<NodeDoc['info']>, 'resolver' | 'optOut'> | null
 }
 
 /**
@@ -222,12 +222,13 @@ export type NodeBeforeReport = Pick<NodeDoc, '_id' | 'name' | 'state' | 'assignm
  */
 async function recordNodeReport(node: NodeDoc, body: NodeStatusBody, reports: NodeSubReports, settings: StatusSettings, now: Date): Promise<NodeBeforeReport> {
   const { nodes } = useCollections()
-  const { resolver: _reportedResolver, ...reportedInfo } = body.info
+  const { resolver: _reportedResolver, optOut: _reportedOptOut, ...reportedInfo } = body.info
   const info: NonNullable<NodeDoc['info']> = {
     ...(node.info ?? { hostname: '', os: '', arch: '', kernel: '', dockerVersion: '' }),
     ...reportedInfo,
     clockOffsetMs: body.clockOffsetMs,
     ...(reports.resolver !== undefined ? { resolver: reports.resolver } : {}),
+    ...(reports.optOut !== undefined ? { optOut: reports.optOut } : {}),
   }
   const previous = await nodes.findOneAndUpdate(
     { _id: node._id, 'instance.id': body.instanceId, state: { $ne: 'revoked' }, tokenHash: { $type: 'string' } },
@@ -244,7 +245,7 @@ async function recordNodeReport(node: NodeDoc, body: NodeStatusBody, reports: No
       },
     },
     // The update leaves assignmentsRev alone, so the value before it is the current one.
-    { returnDocument: 'before', projection: { name: 1, state: 1, assignmentsRev: 1, resolverFailedState: 1, 'info.resolver': 1 } },
+    { returnDocument: 'before', projection: { name: 1, state: 1, assignmentsRev: 1, resolverFailedState: 1, 'info.resolver': 1, 'info.optOut': 1 } },
   )
   if (previous) return previous
   // The lease or the token changed between the lease check and this update.
@@ -277,6 +278,8 @@ export async function handleStatus(node: NodeDoc, body: NodeStatusBody, settings
   }
   const resolverEvent = resolverTransitionEvent(previous, previous.info?.resolver, reports.resolver, now)
   if (resolverEvent) await recordEvent(resolverEvent, log)
+  const optOutEvent = optOutTransitionEvent(previous, previous.info?.optOut, reports.optOut, now)
+  if (optOutEvent) await recordEvent(optOutEvent, log)
 
   const active = await workers.find({ nodeId: node._id, state: { $in: [...ACTIVE_WORKER_STATES] } }).toArray()
   const plan = planStatus({ workers: active, reports: body.workers ?? [], absences: drainAbsences, now })

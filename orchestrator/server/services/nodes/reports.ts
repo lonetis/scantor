@@ -1,18 +1,26 @@
 import type { z } from 'zod'
-import { type DaemonConfigReport, daemonConfigReport, NODE_SUB_REPORT_MAX_BYTES, type NodeResolverReportInput, nodeResolverReport } from '#shared/schemas/nodes'
+import {
+  type DaemonConfigReport,
+  daemonConfigReport,
+  NODE_SUB_REPORT_MAX_BYTES,
+  type NodeOptOutReportInput,
+  nodeOptOutReport,
+  type NodeResolverReportInput,
+  nodeResolverReport,
+} from '#shared/schemas/nodes'
 import type { ResolverState } from '#shared/types/nodes'
-import type { DaemonConfigDoc, NodeDoc, NodeResolverDoc } from '../../types/documents'
+import type { DaemonConfigDoc, NodeDoc, NodeOptOutDoc, NodeResolverDoc } from '../../types/documents'
 import type { Logger } from '../../utils/logger'
 import { zodIssues } from '../../utils/zod'
 import { type EventInput, NODE_EVENT_SPACE } from './events'
 
-// Daemon-reported sub-reports of hello and status (docs/nodes.md §6.11, §6.12, §7.1): the daemon configuration and
-// the node resolver state. They are parsed apart from the heartbeat, so a report that fails its schema can never
+// Daemon-reported sub-reports of hello and status (docs/nodes.md §6.11, §6.12, §7.1, §9.4): the daemon configuration,
+// the node resolver state and the opt-out table. They are parsed apart from the heartbeat, so a report that fails its schema can never
 // fail the status (the node would go offline and lose its workers): an oversized or invalid sub-report is stored as
 // null and logged (at most every 10 minutes per node and kind). An absent one in a status leaves the stored report
 // alone; a hello replaces the stored reports (with null without one).
 
-export type SubReportKind = 'daemonConfig' | 'resolver'
+export type SubReportKind = 'daemonConfig' | 'resolver' | 'optOut'
 
 const INVALID_LOG_INTERVAL_MS = 10 * 60_000
 /** When an invalid sub-report was last logged, per `<nodeId>:<kind>`. */
@@ -59,6 +67,11 @@ export function toResolverDoc(report: NodeResolverReportInput, now: Date): NodeR
   return { ...rest, since: since ? new Date(since) : now }
 }
 
+export function toOptOutDoc(report: NodeOptOutReportInput, now: Date): NodeOptOutDoc {
+  const { since, ...rest } = report
+  return { ...rest, since: since ? new Date(since) : now }
+}
+
 export function toDaemonConfigDoc(report: DaemonConfigReport, instanceId: string, now: Date): DaemonConfigDoc {
   return {
     instanceId,
@@ -75,19 +88,22 @@ export function toDaemonConfigDoc(report: DaemonConfigReport, instanceId: string
 export interface NodeSubReports {
   daemonConfig: DaemonConfigDoc | null | undefined
   resolver: NodeResolverDoc | null | undefined
+  optOut: NodeOptOutDoc | null | undefined
 }
 
 export function parseNodeSubReports(
-  body: { instanceId: string; daemonConfig?: unknown; info: { resolver?: unknown } },
+  body: { instanceId: string; daemonConfig?: unknown; info: { resolver?: unknown; optOut?: unknown } },
   nodeId: string,
   log: Logger,
   now: Date,
 ): NodeSubReports {
   const config = parseSubReport(daemonConfigReport, body.daemonConfig, 'daemonConfig', nodeId, log, now.getTime())
   const resolver = parseSubReport(nodeResolverReport, body.info.resolver, 'resolver', nodeId, log, now.getTime())
+  const optOut = parseSubReport(nodeOptOutReport, body.info.optOut, 'optOut', nodeId, log, now.getTime())
   return {
     daemonConfig: config ? toDaemonConfigDoc(config, body.instanceId, now) : config,
     resolver: resolver ? toResolverDoc(resolver, now) : resolver,
+    optOut: optOut ? toOptOutDoc(optOut, now) : optOut,
   }
 }
 
@@ -150,4 +166,45 @@ export function resolverTransitionEvent(
     data: { state: next.state, previousState: failedState, mode: next.mode },
     at,
   }
+}
+
+// ── opt-out table events ────────────────────────────────────────────────────
+
+/**
+ * The event of an opt-out table state change, keyed on `state` only: `node.optOutFailed` when it enters failed,
+ * `node.optOutApplied` when it is applied again right after failed. An error next to applied (a newer list could not be
+ * fetched; the table still enforces its revision) records nothing, and neither does a recovery across a daemon restart
+ * (a new daemon's hello carries no report yet and replaces the stored one, so its first report compares with none). A daemon reports failed only while it holds a list
+ * with prefixes or cannot remove a table it applied, so nodes of a deployment without opt-outs never warn.
+ */
+export function optOutTransitionEvent(
+  node: Pick<NodeDoc, '_id' | 'name'>,
+  previous: NodeOptOutDoc | null | undefined,
+  next: NodeOptOutDoc | null | undefined,
+  at: Date,
+): EventInput | null {
+  if (!next) return null
+  if (next.state === 'failed' && previous?.state !== 'failed') {
+    return {
+      type: 'node.optOutFailed',
+      level: 'warning',
+      ...NODE_EVENT_SPACE,
+      nodeId: node._id,
+      message: `the opt-out list is not applied on node ${node.name} (${next.error ?? 'unknown error'})`,
+      data: { state: next.state, error: next.error, revision: next.revision },
+      at,
+    }
+  }
+  if (next.state === 'applied' && previous?.state === 'failed') {
+    return {
+      type: 'node.optOutApplied',
+      level: 'info',
+      ...NODE_EVENT_SPACE,
+      nodeId: node._id,
+      message: `node ${node.name} applies the opt-out list again (revision ${next.revision ?? 'unknown'})`,
+      data: { revision: next.revision, v4: next.v4, v6: next.v6, domains: next.domains },
+      at,
+    }
+  }
+  return null
 }

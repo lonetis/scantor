@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlacementDeps } from '../../../server/services/placement'
 import type { GroupDoc, NodeDoc, ScanDoc, WorkerDoc } from '../../../server/types/documents'
 import { FakeCollection } from '../../helpers/fake-collection'
-import { scanDoc, workerDoc } from '../scans/fixtures'
+import { nodeDoc, scanDoc, workerDoc } from '../scans/fixtures'
 
 // Placement against the store (docs/nodes.md §12): scan moves do not run under the reconciler lock, so a worker copies
 // the space of a scan read a moment earlier. It follows its scan after the insert (a move that cascaded between the
@@ -19,6 +19,7 @@ const store = {
   groups: new FakeCollection<GroupDoc>('groups'),
   exports: new FakeCollection('exports'),
   jobs: new FakeCollection('jobs'),
+  blocklistMeta: new FakeCollection('meta'),
 }
 
 vi.mock('../../../server/utils/mongo', () => ({
@@ -37,7 +38,7 @@ const { loadSnapshot, runPlacement } = await import('../../../server/services/pl
 const personal = { spaceId: ALICE, groupId: null }
 const team = { spaceId: TEAM_A, groupId: TEAM_A }
 const deps = {
-  config: { nodeMinFreeDiskBytes: 0, placementMaxConcurrentPulls: 4, workerCapAdd: [] },
+  config: { nodeMinFreeDiskBytes: 0, placementMaxConcurrentPulls: 4, workerCapAdd: [], optOutEnforcement: 'strict' },
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 } as unknown as PlacementDeps
 
@@ -91,5 +92,42 @@ describe('placement and scan moves', () => {
       ['w-2', TEAM_A, TEAM_A],
     ])
     expect(spacesOf(scan._id)).toEqual([team, team])
+  })
+})
+
+describe('the opt-out gate of the snapshot', () => {
+  const blocklist = (requiredRevision: number | null) => ({
+    _id: 'optOutBlocklist',
+    revision: 7,
+    requiredRevision,
+    sha256: 'b'.repeat(64),
+    counts: { optOuts: 1, v4: 1, v6: 0, domains: 0, ipv4Addresses: 256, excluded: 0 },
+  })
+
+  it('requires the revision of the blocklist in strict mode and maps the tables the nodes report', async () => {
+    await store.blocklistMeta.insertOne(blocklist(6))
+    const reported = nodeDoc({ name: 'remote-1', builtIn: false })
+    reported.info = {
+      ...reported.info!,
+      optOut: { state: 'applied', revision: 6, sha256: null, v4: 1, v6: 0, domains: 0, error: null, networks: [], since: new Date() },
+    }
+    const silent = nodeDoc({ name: 'old-daemon', builtIn: false })
+    await store.nodes.insertMany([reported, silent])
+
+    const { snapshot } = await loadSnapshot(deps)
+    expect(snapshot.optOutRequiredRevision).toBe(6)
+    expect(snapshot.nodes.map((node) => [node.id, node.optOut])).toEqual([
+      [reported._id, { state: 'applied', revision: 6 }],
+      [silent._id, null],
+    ])
+  })
+
+  it('requires nothing in bestEffort mode or while only domains are opted out', async () => {
+    await store.blocklistMeta.insertOne(blocklist(6))
+    const bestEffort = { ...deps, config: { ...deps.config, optOutEnforcement: 'bestEffort' } } as PlacementDeps
+    expect((await loadSnapshot(bestEffort)).snapshot.optOutRequiredRevision).toBeNull()
+    await store.blocklistMeta.deleteMany({})
+    await store.blocklistMeta.insertOne(blocklist(null))
+    expect((await loadSnapshot(deps)).snapshot.optOutRequiredRevision).toBeNull()
   })
 })

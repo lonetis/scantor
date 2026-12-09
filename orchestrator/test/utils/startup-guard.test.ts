@@ -23,6 +23,7 @@ function input(overrides: Partial<StartupGuardInput> = {}): StartupGuardInput {
     publicUrl: 'http://localhost:3000',
     editorUrl: 'http://localhost:3001',
     tunnelUrl: null,
+    disclaimerUrl: null,
     bindAddress: '127.0.0.1',
     adminBindAddress: '127.0.0.1',
     composeProfiles: [],
@@ -57,12 +58,14 @@ describe('evaluateStartupGuard', () => {
     ['traefik profile', { composeProfiles: ['traefik'] }],
     ['tunnel URL', { tunnelUrl: 'https://tunnel.example.org' }],
     ['cloudflare-tunnel profile', { composeProfiles: ['cloudflare-tunnel'] }],
+    ['disclaimer URL host', { disclaimerUrl: 'https://disclaimer.example.com' }],
     ['bind address', { bindAddress: '0.0.0.0' }],
     ['admin bind address', { adminBindAddress: '10.0.0.5' }],
   ]
 
   it('is local with loopback URLs and bind addresses', () => {
     expect(evaluateStartupGuard(input()).publicMode).toBe(false)
+    expect(evaluateStartupGuard(input({ disclaimerUrl: 'http://disclaimer.localhost:3002' })).publicMode).toBe(false)
     expect(evaluateStartupGuard(input({ publicUrl: 'http://scantor.localhost:8080', editorUrl: 'http://editor.scantor.localhost' })).publicMode).toBe(
       false,
     )

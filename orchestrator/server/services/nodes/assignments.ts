@@ -8,13 +8,15 @@ import type { Config } from '../../utils/config'
 import { type Logger, useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { mintWorkerToken } from '../../utils/worker-tokens'
+import { type OptOutDescriptor, optOutDescriptor } from '../opt-outs/blocklist'
 import { assignedDaemonOverrides } from './overrides'
 import { endpointUrls } from './profile'
 
 // The desired worker set of a node (docs/api.md §7.2, docs/nodes.md §5.3): `GET /api/node/assignments?rev&wait`
 // returns at once when `nodes.assignmentsRev > rev`, otherwise after `wait` seconds; the response is always the
-// complete set, computed from `workers` (states assigned … backoff), the open on-demand log requests and the daemon
-// overrides of the polling instance (docs/nodes.md §6.12).
+// complete set, computed from `workers` (states assigned … backoff), the open on-demand log requests, the daemon
+// overrides of the polling instance (docs/nodes.md §6.12) and the descriptor of the opt-out blocklist (§9.4), which the
+// daemon fetches with GET /api/node/opt-out when its revision changed.
 //
 // Waking: notifyAssignmentsChanged bumps `assignmentsRev` and wakes waiting long-polls of this process at once; a
 // change stream on `nodes` wakes them when another process (for example a separate reconciler component) bumped
@@ -57,6 +59,11 @@ export interface NodeAssignmentsResponse {
   logRequests: LogRequest[]
   /** the complete daemon overrides of the instance; `{rev: 0, values: {}}` when it has none */
   daemonOverrides: { rev: number; values: DaemonOverrideValues }
+  /**
+   * the blocklist descriptor (docs/api.md §7.2); null while the blocklist is empty or was never compiled. Always present:
+   * a daemon tells "no list" (null: remove the table) from an older orchestrator (key missing: keep it).
+   */
+  optOut: OptOutDescriptor | null
 }
 
 /** Container limits of an assignment (docs/api.md §7.2). */
@@ -87,7 +94,10 @@ export function pullableBaseImage(baseImage: RevisionDoc['baseImage']): string |
 
 export interface AssignmentContext {
   node: Pick<NodeDoc, '_id' | 'endpointProfile'>
-  config: Pick<Config, 'internalUrl' | 'publicUrl' | 'amqpInternalUrl' | 'amqpPublicUrl' | 'registryPort' | 'registryPublicHost' | 'workerCapAdd'>
+  config: Pick<
+    Config,
+    'internalUrl' | 'publicUrl' | 'amqpInternalUrl' | 'amqpPublicUrl' | 'registryPort' | 'registryPublicHost' | 'workerCapAdd' | 'optOutEnforcement'
+  >
   /** base image by scan id (null when unknown or not pullable) */
   baseImageOf: (scanId: string) => string | null
   /** mints the worker token of a placed worker */
@@ -174,6 +184,8 @@ export async function buildNodeAssignments(node: NodeDoc, config: AssignmentCont
     workers: sorted.map((worker) => toAssignment(worker, ctx)),
     logRequests: openLogRequests(active, now),
     daemonOverrides: assignedDaemonOverrides(node),
+    // Read fresh on every poll: a new revision must reach the daemons without a cache in between.
+    optOut: await optOutDescriptor(config),
   }
 }
 
@@ -298,6 +310,18 @@ function useWaiters(): AssignmentWaiters {
 export async function notifyAssignmentsChanged(nodeId: string): Promise<void> {
   await useCollections().nodes.updateOne({ _id: nodeId }, { $inc: { assignmentsRev: 1 }, $set: { updatedAt: new Date() } })
   useWaiters().wake(nodeId)
+}
+
+/**
+ * Bumps the assignments revision of every node that is not revoked and wakes their long-polls (a new blocklist
+ * revision: the descriptor of every assignments response changed).
+ */
+export async function notifyAllAssignmentsChanged(): Promise<void> {
+  const { nodes } = useCollections()
+  const ids = (await nodes.find({ state: { $ne: 'revoked' } }, { projection: { _id: 1 } }).toArray()).map((node) => node._id)
+  if (ids.length === 0) return
+  await nodes.updateMany({ _id: { $in: ids } }, { $inc: { assignmentsRev: 1 }, $set: { updatedAt: new Date() } })
+  for (const id of ids) useWaiters().wake(id)
 }
 
 export interface WaitForAssignmentsOptions {

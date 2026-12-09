@@ -35,6 +35,7 @@
     "better-auth": "1.7.12",
     "dockerode": "^5.0.1",
     "h3": "^1.15.11",
+    "marked": "^17.0.6",
     "mcp-from-openapi": "^2.9.1",
     "mongodb": "^7.7.0",
     "nanoid": "^6.0.2",
@@ -42,6 +43,7 @@
     "re2js": "^2.8.6",
     "tailwindcss": "^4.3.3",
     "tar-stream": "^3.2.2",
+    "tldts": "^7.6.6",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },

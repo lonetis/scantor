@@ -57,6 +57,8 @@ export const JOB_KINDS = [
   'scriptDelete',
   'bundle',
   'groupDelete',
+  'optOutRefresh',
+  'optOutPreview',
 ] as const
 export type JobKind = (typeof JOB_KINDS)[number]
 
@@ -64,7 +66,20 @@ export const JOB_STATES = ['queued', 'running', 'succeeded', 'failed', 'cancelle
 export type JobState = (typeof JOB_STATES)[number]
 export const TERMINAL_JOB_STATES = ['succeeded', 'failed', 'cancelled'] as const satisfies readonly JobState[]
 
-export const JOB_SUBJECT_KINDS = ['revision', 'testRun', 'scan', 'export', 'task', 'user', 'notification', 'scriptRun', 'script', 'bundle', 'group'] as const
+export const JOB_SUBJECT_KINDS = [
+  'revision',
+  'testRun',
+  'scan',
+  'export',
+  'task',
+  'user',
+  'notification',
+  'scriptRun',
+  'script',
+  'bundle',
+  'group',
+  'optOut',
+] as const
 export type JobSubjectKind = (typeof JOB_SUBJECT_KINDS)[number]
 
 export const EXPORT_STATES = ['queued', 'running', 'ready', 'failed'] as const
@@ -114,6 +129,7 @@ export const PENDING_REASONS = [
   'dindUnavailable',
   'diskLow',
   'pullLimit',
+  'optOutNotApplied',
 ] as const
 export type PendingReason = (typeof PENDING_REASONS)[number]
 
@@ -186,6 +202,77 @@ export type OrchestratorComponent = (typeof ORCHESTRATOR_COMPONENTS)[number]
 
 export const SCHEDULE_KINDS = ['template', 'custom'] as const
 export type ScheduleKind = (typeof SCHEDULE_KINDS)[number]
+
+// ── disclaimer page and opt-outs (docs/data-model.md §4.16, §4.23, §4.24) ──
+
+export const OPT_OUT_TARGET_KINDS = ['ip', 'cidr', 'domain', 'asn'] as const
+export type OptOutTargetKind = (typeof OPT_OUT_TARGET_KINDS)[number]
+
+export const OPT_OUT_REQUEST_STATES = ['pending', 'approved', 'rejected'] as const
+export type OptOutRequestState = (typeof OPT_OUT_REQUEST_STATES)[number]
+
+export const OPT_OUT_RESOLUTION_STATES = ['pending', 'resolved', 'failed'] as const
+export type OptOutResolutionState = (typeof OPT_OUT_RESOLUTION_STATES)[number]
+
+/** Why the resolution of a domain or AS number failed (fixed vocabulary, never upstream text). */
+export const OPT_OUT_RESOLUTION_ERRORS = [
+  'dnsFailed',
+  'dnsTimeout',
+  'asnUnreachable',
+  'asnTimeout',
+  'asnHttpError',
+  'asnRateLimited',
+  'asnInvalidResponse',
+  // RIPEstat announced more than 50 000 prefixes for the AS number
+  'asnTooManyPrefixes',
+  // previews only: the preview job's per-run budget ran out; the next run continues
+  'budgetExhausted',
+] as const
+export type OptOutResolutionError = (typeof OPT_OUT_RESOLUTION_ERRORS)[number]
+
+/**
+ * Why the compile left a domain or AS number out of the blocklist (`resolution.excluded`, kept apart from the failure
+ * codes of `resolution.error`): beyond the prefix cap, or beyond the aggregate IPv4 or short-IPv6 caps.
+ */
+export const OPT_OUT_EXCLUSION_CODES = ['tooManyPrefixes', 'tooManyAddresses'] as const
+export type OptOutExclusionCode = (typeof OPT_OUT_EXCLUSION_CODES)[number]
+
+/** Why a compile kept the previous blocklist. */
+export const OPT_OUT_BLOCKLIST_ERRORS = ['tooManyPrefixes', 'tooManyDomains', 'domainsTooLarge'] as const
+export type OptOutBlocklistError = (typeof OPT_OUT_BLOCKLIST_ERRORS)[number]
+
+/** SCANTOR_OPT_OUT_ENFORCEMENT. */
+export const OPT_OUT_ENFORCEMENT_MODES = ['strict', 'bestEffort'] as const
+export type OptOutEnforcementMode = (typeof OPT_OUT_ENFORCEMENT_MODES)[number]
+
+/** `info.optOut.state` of a node report. */
+export const NODE_OPT_OUT_STATES = ['applied', 'failed', 'disabled'] as const
+export type NodeOptOutState = (typeof NODE_OPT_OUT_STATES)[number]
+
+/**
+ * The error codes a daemon reports in `info.optOut.error` (labels in the UI; the schema accepts any /^[a-zA-Z]{1,32}$/).
+ * With state `applied`, `fetchFailed` and `tooLarge` mean "stale": the table still enforces `revision`, a newer list
+ * could not be fetched or validated.
+ */
+export const NODE_OPT_OUT_ERRORS = [
+  'noNft',
+  'nftFailed',
+  'bridgeNotFound',
+  'noBridge',
+  'invalidInput',
+  'helperFailed',
+  'skipped',
+  'fetchFailed',
+  'tooLarge',
+] as const
+export type NodeOptOutError = (typeof NODE_OPT_OUT_ERRORS)[number]
+
+export const DISCLAIMER_FORMATS = ['markdown', 'html'] as const
+export type DisclaimerFormat = (typeof DISCLAIMER_FORMATS)[number]
+
+/** Outcomes of the metric scantor_opt_out_submissions_total. */
+export const OPT_OUT_SUBMISSION_OUTCOMES = ['accepted', 'invalid', 'rateLimited', 'unavailable', 'refused', 'honeypot', 'inactive'] as const
+export type OptOutSubmissionOutcome = (typeof OPT_OUT_SUBMISSION_OUTCOMES)[number]
 
 export function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
   return typeof value === 'string' && (values as readonly string[]).includes(value)

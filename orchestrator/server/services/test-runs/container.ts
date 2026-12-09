@@ -82,6 +82,8 @@ export interface LocalSpecInput {
   maxAnalysesPerProcess: number
   totalTimeoutMs: number
   uploads: Record<string, { sha256: string }>
+  /** the URL of the published disclaimer page, which the runtime hands to task code as SCANTOR_DISCLAIMER_URL; null without one */
+  disclaimerUrl: string | null
 }
 
 /** The local-mode spec of a test run (docs/tasks.md §11.3, docs/runtime.md §15.1). */
@@ -104,6 +106,7 @@ export function localSpec(
     maxAnalysesPerProcess: input.maxAnalysesPerProcess,
     totalTimeoutMs: input.totalTimeoutMs,
     debug: false,
+    disclaimerUrl: input.disclaimerUrl,
     dataSources: { tranco: config.trancoUrl, crux: config.cruxUrl, cruxCache: config.cruxCacheUrl },
     uploads: Object.fromEntries(Object.entries(input.uploads).map(([id, upload]) => [id, { path: `/scantor/in/uploads/${id}`, sha256: upload.sha256 }])),
     resolved: {},

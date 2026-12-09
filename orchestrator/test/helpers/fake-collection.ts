@@ -1,9 +1,10 @@
 import type { Collection, Document } from 'mongodb'
 
 // A small in-memory stand-in for a MongoDB collection, covering the query and update subset the foundation code
-// uses (equality and comparison operators, $and/$or, $in/$nin, $exists, $type, array-contains equality;
-// $set/$setOnInsert/$inc/$unset/$addToSet/$pull and pipeline $set with $add/$ifNull; partial unique indexes). Unit tests
-// use it instead of a database.
+// uses (equality and comparison operators, $and/$or, $in/$nin, $exists, $type, $regex/$options, $elemMatch,
+// array-contains equality; $set/$setOnInsert/$inc/$unset/$addToSet/$pull with `$[name]` array filters and pipeline $set
+// with $add/$ifNull; partial unique indexes). Unit tests use it instead of a database. Dotted paths of filters do not
+// traverse arrays (use $elemMatch); those of inclusion projections do, element by element, like MongoDB.
 
 type Doc = Record<string, unknown>
 
@@ -96,6 +97,12 @@ function matchesValue(value: unknown, condition: unknown): boolean {
             return (value !== undefined) === operand
           case '$type':
             return operand === 'string' ? typeof value === 'string' : false
+          case '$regex':
+            return typeof value === 'string' && new RegExp(operand as string, String((condition as Doc).$options ?? '')).test(value)
+          case '$options':
+            return true
+          case '$elemMatch':
+            return Array.isArray(value) && value.some((item) => item !== null && typeof item === 'object' && matches(item as Doc, operand as Doc))
           default:
             throw new Error(`fake collection: unsupported operator ${operator}`)
         }
@@ -130,7 +137,23 @@ function evaluate(doc: Doc, expression: unknown): unknown {
   return expression
 }
 
-function applyUpdate(doc: Doc, update: Doc | Doc[], inserting: boolean): Doc {
+/** The concrete paths of an update path with `$[name]` placeholders: one per array element its array filter matches. */
+function expandArrayFilters(doc: Doc, path: string, arrayFilters: Doc[]): string[] {
+  const match = /^(.*?)\.\$\[([a-zA-Z]\w*)\]\.(.*)$/.exec(path)
+  if (!match) return [path]
+  const [, arrayPath, name, rest] = match as unknown as [string, string, string, string]
+  const array = getPath(doc, arrayPath)
+  if (!Array.isArray(array)) return []
+  const filter: Doc = {}
+  for (const entry of arrayFilters) {
+    for (const [key, condition] of Object.entries(entry)) if (key.startsWith(`${name}.`)) filter[key.slice(name.length + 1)] = condition
+  }
+  return array.flatMap((item, index) =>
+    item !== null && typeof item === 'object' && matches(item as Doc, filter) ? expandArrayFilters(doc, `${arrayPath}.${index}.${rest}`, arrayFilters) : [],
+  )
+}
+
+function applyUpdate(doc: Doc, update: Doc | Doc[], inserting: boolean, arrayFilters: Doc[] = []): Doc {
   const next = structuredClone(doc)
   if (Array.isArray(update)) {
     for (const stage of update) {
@@ -139,21 +162,23 @@ function applyUpdate(doc: Doc, update: Doc | Doc[], inserting: boolean): Doc {
     return next
   }
   for (const [operator, fields] of Object.entries(update)) {
-    for (const [path, value] of Object.entries(fields as Doc)) {
-      if (operator === '$set') setPath(next, path, structuredClone(value))
-      else if (operator === '$setOnInsert') {
-        if (inserting) setPath(next, path, structuredClone(value))
-      } else if (operator === '$inc') setPath(next, path, Number(getPath(next, path) ?? 0) + Number(value))
-      else if (operator === '$unset') unsetPath(next, path)
-      else if (operator === '$addToSet') {
-        const current = (getPath(next, path) as unknown[] | undefined) ?? []
-        if (!current.some((item) => equals(item, value))) setPath(next, path, [...current, structuredClone(value)])
-        else setPath(next, path, current)
-      } else if (operator === '$pull') {
-        const current = getPath(next, path)
-        const kept = Array.isArray(current) ? current.filter((item) => !matchesValue(item, value)) : current
-        if (kept !== undefined) setPath(next, path, kept)
-      } else throw new Error(`fake collection: unsupported update operator ${operator}`)
+    for (const [declared, value] of Object.entries(fields as Doc)) {
+      for (const path of expandArrayFilters(next, declared, arrayFilters)) {
+        if (operator === '$set') setPath(next, path, structuredClone(value))
+        else if (operator === '$setOnInsert') {
+          if (inserting) setPath(next, path, structuredClone(value))
+        } else if (operator === '$inc') setPath(next, path, Number(getPath(next, path) ?? 0) + Number(value))
+        else if (operator === '$unset') unsetPath(next, path)
+        else if (operator === '$addToSet') {
+          const current = (getPath(next, path) as unknown[] | undefined) ?? []
+          if (!current.some((item) => equals(item, value))) setPath(next, path, [...current, structuredClone(value)])
+          else setPath(next, path, current)
+        } else if (operator === '$pull') {
+          const current = getPath(next, path)
+          const kept = Array.isArray(current) ? current.filter((item) => !matchesValue(item, value)) : current
+          if (kept !== undefined) setPath(next, path, kept)
+        } else throw new Error(`fake collection: unsupported update operator ${operator}`)
+      }
     }
   }
   return next
@@ -173,6 +198,35 @@ function sortDocs(docs: Doc[], sort?: Record<string, 1 | -1>): Doc[] {
 /** A projection: 1 includes a path; `{$size: '$<path>'}` computes the length of an array field. */
 type Projection = Record<string, 0 | 1 | { $size: string }>
 
+function isDoc(value: unknown): value is Doc {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
+}
+
+/**
+ * Copies the path `segments` of `source` into `target` like an inclusion projection: an array of documents keeps its
+ * documents with only the included fields (other elements are dropped), a missing path adds nothing.
+ */
+function includePath(source: Doc, target: Doc, segments: string[]): void {
+  const [head, ...rest] = segments as [string, ...string[]]
+  const value = source[head]
+  if (value === undefined) return
+  if (rest.length === 0) {
+    target[head] = structuredClone(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    const elements = value.filter(isDoc)
+    const projected = Array.isArray(target[head]) ? (target[head] as Doc[]) : elements.map(() => ({}))
+    target[head] = projected
+    elements.forEach((element, index) => includePath(element, projected[index]!, rest))
+    return
+  }
+  if (!isDoc(value)) return
+  const child = isDoc(target[head]) ? (target[head] as Doc) : {}
+  includePath(value, child, rest)
+  if (Object.keys(child).length > 0) target[head] = child
+}
+
 function project(doc: Doc, projection?: Projection): Doc {
   if (!projection) return structuredClone(doc)
   const included = Object.entries(projection).filter(([, flag]) => flag !== 0)
@@ -184,8 +238,7 @@ function project(doc: Doc, projection?: Projection): Doc {
       setPath(result, path, Array.isArray(array) ? array.length : 0)
       continue
     }
-    const value = getPath(doc, path)
-    if (value !== undefined) setPath(result, path, structuredClone(value))
+    includePath(doc, result, path.split('.'))
   }
   return result
 }
@@ -321,7 +374,7 @@ export class FakeCollection<T extends Document = Document> {
     return (options.returnDocument === 'after' ? structuredClone(target) : before) as T
   }
 
-  async updateOne(filter: Doc, update: Doc | Doc[], options: { upsert?: boolean } = {}) {
+  async updateOne(filter: Doc, update: Doc | Doc[], options: { upsert?: boolean; arrayFilters?: Doc[] } = {}) {
     const target = this.select(filter)[0]
     if (!target) {
       if (options.upsert) {
@@ -330,7 +383,7 @@ export class FakeCollection<T extends Document = Document> {
       }
       return { matchedCount: 0, modifiedCount: 0, upsertedCount: 0 }
     }
-    const next = applyUpdate(target, update, false)
+    const next = applyUpdate(target, update, false, options.arrayFilters)
     this.checkUnique(next, target)
     replaceContents(target, next)
     return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 }

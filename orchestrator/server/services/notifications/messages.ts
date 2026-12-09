@@ -130,6 +130,10 @@ export function buildNotificationMessage(trigger: NotificationTrigger, event: No
       }
       break
     }
+    // The event carries counts only: nothing an anonymous submitter wrote reaches a notification.
+    case 'optOutRequested':
+      message = { title: 'Opt-out request', message: event.message, tags: ['incoming_envelope', TAG], click: `${base}/admin/opt-outs?tab=requests` }
+      break
   }
   const title = context.groupName ? `${context.groupName}: ${message.title}` : message.title
   return { ...message, title: truncate(title, MAX_TITLE_LENGTH), priority }

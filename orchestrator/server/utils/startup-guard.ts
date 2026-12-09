@@ -21,6 +21,8 @@ export interface StartupGuardInput {
   editorUrl: string
   /** SCANTOR_TUNNEL_URL; null = no tunnel */
   tunnelUrl: string | null
+  /** SCANTOR_DISCLAIMER_URL; null = no disclaimer page */
+  disclaimerUrl: string | null
   bindAddress: string
   adminBindAddress: string
   composeProfiles: string[]
@@ -89,6 +91,7 @@ export function evaluateStartupGuard(input: StartupGuardInput): StartupGuardResu
     input.composeProfiles.includes('traefik') ||
     input.tunnelUrl !== null ||
     input.composeProfiles.includes('cloudflare-tunnel') ||
+    (input.disclaimerUrl !== null && !isLoopbackHost(new URL(input.disclaimerUrl).hostname)) ||
     !isLoopbackAddress(input.bindAddress) ||
     !isLoopbackAddress(input.adminBindAddress)
 

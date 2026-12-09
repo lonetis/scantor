@@ -1,4 +1,4 @@
-import type { DindMode, NodeState, PendingReason, ScanState, SchedulingState, WorkerRole, WorkerState } from '#shared/utils/enums'
+import type { DindMode, NodeOptOutState, NodeState, PendingReason, ScanState, SchedulingState, WorkerRole, WorkerState } from '#shared/utils/enums'
 
 // The snapshot placement works on and the plans it produces (docs/nodes.md §12). Everything here is plain data, so
 // the planners are pure, deterministic functions that unit tests can table-drive.
@@ -66,6 +66,8 @@ export interface PlacementNode {
     dindMode: DindMode
     maxWorkers: number
   } | null
+  /** the opt-out table its daemon reports (`info.optOut`); null without a report (docs/nodes.md §9.4) */
+  optOut: { state: NodeOptOutState; revision: number | null } | null
 }
 
 export interface PlacementSnapshot {
@@ -84,6 +86,8 @@ export interface PlacementSnapshot {
   busy: Record<string, number>
   minFreeDiskBytes: number
   maxConcurrentPulls: number
+  /** the blocklist revision nodes must enforce (strict mode); null when nothing gates */
+  optOutRequiredRevision: number | null
 }
 
 /** Phase 1 (docs/nodes.md §12.1): workers to create, stop and drain so counts match the desired set. */

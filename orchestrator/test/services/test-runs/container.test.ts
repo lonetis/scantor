@@ -68,6 +68,7 @@ describe('localSpec', () => {
         maxAnalysesPerProcess: 1000,
         totalTimeoutMs: 590_000,
         uploads: { u1: { sha256: 'ab' } },
+        disclaimerUrl: 'https://disclaimer.example.com',
       },
       {
         trancoUrl: 'https://tranco-list.eu',
@@ -85,6 +86,7 @@ describe('localSpec', () => {
       processes: 1,
       debug: false,
       totalTimeoutMs: 590_000,
+      disclaimerUrl: 'https://disclaimer.example.com',
       dataSources: { tranco: 'https://tranco-list.eu', crux: 'https://crux.example', cruxCache: 'https://crux-cache.example' },
       uploads: { u1: { path: '/scantor/in/uploads/u1', sha256: 'ab' } },
       resolved: {},

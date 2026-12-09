@@ -9,7 +9,7 @@ import { type EventInput, NODE_EVENT_SPACE, recordEvent, recordEvents } from './
 import { checkLeaseHolder, evaluateHelloLease, type NodeInstance } from './lease'
 import { overrideKeys } from './overrides'
 import { endpointHosts, endpointUrls } from './profile'
-import { parseNodeSubReports, resolverFailedStateUpdate, resolverTransitionEvent } from './reports'
+import { optOutTransitionEvent, parseNodeSubReports, resolverFailedStateUpdate, resolverTransitionEvent } from './reports'
 
 // POST /api/node/hello (docs/api.md §7.1, docs/nodes.md §5.2): instance lease, host info, `online`, and the node's
 // identity and orchestrator-side configuration. Later node requests must come from the lease holder
@@ -109,13 +109,15 @@ export async function handleHello(principal: NodePrincipal, body: NodeHelloBody,
       lastSeenAt: now,
     }
     const reports = parseNodeSubReports(body, node._id, log, now)
-    const { resolver: _reportedResolver, ...reportedInfo } = body.info
-    // Hello replaces the info: a daemon without a resolver report (an older one) leaves none behind.
+    const { resolver: _reportedResolver, optOut: _reportedOptOut, ...reportedInfo } = body.info
+    // Hello replaces the info: a daemon without a resolver or opt-out report (an older one, or one that does not know
+    // the blocklist yet) leaves none behind.
     const info: NonNullable<NodeDoc['info']> = {
       ...reportedInfo,
       version: body.version,
       ...(node.info?.clockOffsetMs !== undefined ? { clockOffsetMs: node.info.clockOffsetMs } : {}),
       ...(reports.resolver !== undefined ? { resolver: reports.resolver } : {}),
+      ...(reports.optOut !== undefined ? { optOut: reports.optOut } : {}),
     }
     // Conditional on the lease holder that was evaluated, so two concurrent hellos cannot both win. Overrides last
     // until their daemon instance stops: another instance starts without them. The document before the update tells
@@ -164,6 +166,8 @@ export async function handleHello(principal: NodePrincipal, body: NodeHelloBody,
     // From the document before the update: the resolver state and the failing state it may recover from.
     const resolverEvent = resolverTransitionEvent(previous, previous.info?.resolver, reports.resolver, now)
     if (resolverEvent) events.push(resolverEvent)
+    const optOutEvent = optOutTransitionEvent(previous, previous.info?.optOut, reports.optOut, now)
+    if (optOutEvent) events.push(optOutEvent)
     await recordEvents(events, log)
     log.info('node hello', {
       nodeId: node._id,

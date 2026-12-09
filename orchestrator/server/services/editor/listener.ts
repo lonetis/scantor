@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { computeClientIp, normalizeHost } from '../../utils/client-ip'
+import { answerClientError } from '../../utils/http-listener'
 import type { Logger } from '../../utils/logger'
 import type { ProxyTrust } from '../../utils/trusted-proxy'
 import { editorCookieHeader } from './cookie'
@@ -181,58 +182,15 @@ export function createEditorRequestHandlers(options: EditorListenerOptions): Edi
   }
 }
 
-/** The editor origin's HTTP server: no request timeout (uploads into the editor), 60 s for the headers. */
+/**
+ * The editor origin's HTTP server: no request timeout (uploads into the editor), 60 s for the headers. Started and
+ * stopped with utils/http-listener.ts (docs/editor.md §8.1).
+ */
 export function createEditorServer(options: EditorListenerOptions): Server {
   const handlers = createEditorRequestHandlers(options)
   const server = createServer({ requestTimeout: 0, headersTimeout: HEADERS_TIMEOUT_MS })
   server.on('request', handlers.onRequest)
   server.on('upgrade', handlers.onUpgrade)
-  server.on('clientError', (error, socket) => {
-    options.log.debug('editor listener client error', { err: error })
-    if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
-    else socket.destroy()
-  })
+  server.on('clientError', answerClientError('editor listener', options.log))
   return server
-}
-
-/**
- * Listens on `port`. In development Nitro reloads while the previous listener may still hold the port, so
- * EADDRINUSE is retried for `retryAddressInUseMs` (docs/editor.md §8.1).
- */
-export async function listenEditorServer(server: Server, port: number, options: { retryAddressInUseMs: number; log: Logger }): Promise<void> {
-  const deadline = Date.now() + options.retryAddressInUseMs
-  for (;;) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const onError = (error: Error) => {
-          server.off('listening', onListening)
-          reject(error)
-        }
-        const onListening = () => {
-          server.off('error', onError)
-          resolve()
-        }
-        server.once('error', onError)
-        server.once('listening', onListening)
-        server.listen(port)
-      })
-      return
-    } catch (error) {
-      const inUse = (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
-      if (!inUse || Date.now() >= deadline) throw error
-      options.log.warn('editor listener port in use; retrying', { port })
-      await new Promise((resolve) => setTimeout(resolve, 500))
-    }
-  }
-}
-
-/** Closes the listener and every connection it still holds. */
-export async function closeEditorServer(server: Server): Promise<void> {
-  server.closeAllConnections()
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => {
-      if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') reject(error)
-      else resolve()
-    })
-  })
 }

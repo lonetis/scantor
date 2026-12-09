@@ -99,6 +99,10 @@ describe('metric catalogue', () => {
       scantor_helper_duration_seconds: ['op', 'outcome'],
       scantor_http_requests_total: ['method', 'route', 'status'],
       scantor_http_request_duration_seconds: ['method', 'route'],
+      scantor_opt_out_requests: ['state'],
+      scantor_opt_outs: ['kind'],
+      scantor_opt_out_submissions_total: ['outcome'],
+      scantor_node_opt_out_applied: ['node'],
     }
     for (const metric of metricsRegistry.describe()) expect([...metric.labelNames], metric.name).toEqual(expected[metric.name] ?? [])
   })

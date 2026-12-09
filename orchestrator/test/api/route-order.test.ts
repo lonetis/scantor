@@ -31,6 +31,9 @@ const ROUTES: Record<string, string> = {
   'server/api/script-runtime/scans/[scanId]/aggregate.post.ts': 'loadRunScan',
   'server/api/script-runtime/scans/[scanId]/analyses.post.ts': 'loadRunScan',
   'server/api/script-runtime/outputs/[outputId]/parts.post.ts': 'loadRunOutput',
+  'server/api/opt-out-requests/[optOutRequestId]/approve.post.ts': 'loadOptOutRequest',
+  'server/api/opt-out-requests/[optOutRequestId]/reject.post.ts': 'loadOptOutRequest',
+  'server/api/opt-outs/[optOutId]/index.patch.ts': 'loadOptOut',
 }
 
 /** The names of the calls in the route's default export, in source order (`a.b()` counts as `b`). */

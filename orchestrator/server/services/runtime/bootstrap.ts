@@ -1,4 +1,5 @@
 import languagesTable from '../../../../schemas/languages.json'
+import type { PublishedDisclaimer } from '#shared/types/disclaimer'
 import type { EndpointProfile } from '#shared/utils/enums'
 import type { NodeDoc, RevisionDoc, ScanDoc, WorkerDoc } from '../../types/documents'
 import type { Config } from '../../utils/config'
@@ -12,6 +13,7 @@ import { configSecretAad, restoreSecrets, SecretDecryptionError } from '../../ut
 import { isoDate } from '../../utils/serialize'
 import { EXCHANGES, scanAmqpUser, scanQueueName } from '../../utils/amqp'
 import { RABBITMQ_VHOST } from '../../utils/rabbitmq-management'
+import { publishedDisclaimer } from '../disclaimer/settings'
 import { recordEvent } from '../nodes/events'
 import { endpointUrls } from '../nodes/profile'
 import { subjectOf } from '../scans/events'
@@ -21,8 +23,9 @@ import { mergeRuntime } from './worker-runtime'
 // GET /api/runtime/bootstrap (docs/api.md §8.1, docs/runtime.md §4): everything a worker needs, computed for the
 // endpoint profile of its node (docs/architecture.md §8): effective configs with decrypted writeOnly secrets
 // (runners get only the task config), the per-scan AMQP credentials, limits, intervals and, for the scheduler, the
-// restart count, checkpoint, stored resolutions, presigned upload GETs and data-source URLs. The first bootstrap
-// moves the worker to `running` and a pending scheduling to `running`.
+// restart count, checkpoint, stored resolutions, presigned upload GETs and data-source URLs, and for both roles the
+// published disclaimer page, whose URL the runtime hands to task code as SCANTOR_DISCLAIMER_URL (docs/runtime.md §3.4).
+// The first bootstrap moves the worker to `running` and a pending scheduling to `running`.
 
 export const AMQP_HEARTBEAT_SECONDS = 30
 export const CONSUMER_TIMEOUT_MARGIN_MS = 300_000
@@ -83,6 +86,8 @@ export interface BootstrapParts {
   scanConfig: Record<string, unknown>
   amqpPassword: string
   uploads: Record<string, UploadSource>
+  /** the published disclaimer page (services/disclaimer/settings.ts), or null */
+  disclaimer: PublishedDisclaimer | null
 }
 
 /** The bootstrap document (pure; docs/api.md §8.1). */
@@ -162,6 +167,7 @@ export function buildBootstrap(parts: BootstrapParts) {
           dataSources: { tranco: config.trancoUrl, crux: config.cruxUrl, cruxCache: config.cruxCacheUrl },
         }
       : null,
+    disclaimer: parts.disclaimer ? { url: parts.disclaimer.url } : null,
   }
 }
 
@@ -232,6 +238,7 @@ export async function handleBootstrap(principal: WorkerPrincipal, runtimeVersion
     throw error
   }
   const uploads = worker.role === 'scheduler' ? await uploadSources(scan, node.endpointProfile) : {}
+  const disclaimer = await publishedDisclaimer()
 
   const bootstrap = buildBootstrap({
     now,
@@ -245,6 +252,7 @@ export async function handleBootstrap(principal: WorkerPrincipal, runtimeVersion
     scanConfig,
     amqpPassword: useKeys().amqpPassword(scan._id),
     uploads,
+    disclaimer,
   })
   await recordBootstrap(worker, scan, runtimeVersion, revision?.description?.protocolVersion ?? null, now, log)
   return bootstrap

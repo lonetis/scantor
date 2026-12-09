@@ -6,6 +6,8 @@ import {
   nodeAssignmentsQuery,
   nodeFormSchema,
   nodeHelloBody,
+  nodeOptOutReport,
+  nodeResolverReport,
   nodeStatusBody,
   updateNodeBody,
   updateNodeDaemonOverridesBody,
@@ -48,6 +50,18 @@ const STATUS = {
   ],
 }
 
+const OPT_OUT = {
+  state: 'applied',
+  revision: 7,
+  sha256: '952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d',
+  v4: 2,
+  v6: 1,
+  domains: 1,
+  error: null,
+  networks: ['scantor-workers'],
+  since: '2026-10-21T10:00:06.000Z',
+}
+
 describe('node API bodies', () => {
   it('accepts the docs/api.md §7.1 hello and §7.3 status examples', () => {
     expect(nodeHelloBody.parse(HELLO).containers).toHaveLength(1)
@@ -75,6 +89,10 @@ describe('node API bodies', () => {
       expect(nodeHelloBody.safeParse({ ...HELLO, info: { ...HELLO.info, resolver } }).success).toBe(true)
       expect(nodeStatusBody.safeParse({ ...STATUS, info: { ...STATUS.info, resolver } }).success).toBe(true)
     }
+    for (const optOut of [OPT_OUT, { state: 'exploded' }, null, 7]) {
+      expect(nodeHelloBody.safeParse({ ...HELLO, info: { ...HELLO.info, optOut } }).success).toBe(true)
+      expect(nodeStatusBody.safeParse({ ...STATUS, info: { ...STATUS.info, optOut } }).success).toBe(true)
+    }
     // The rest of the bodies stays strict.
     expect(nodeStatusBody.safeParse({ ...STATUS, info: { ...STATUS.info, resolvers: {} } }).success).toBe(false)
     expect(nodeStatusBody.safeParse({ ...STATUS, daemonConfigs: {} }).success).toBe(false)
@@ -91,6 +109,43 @@ describe('node API bodies', () => {
     const body = { requestId: '61c0e9a2-3b4d-4e5f-8a6b-7c8d9e0f1a2b', text: 'line\n', bytes: 65536, truncated: true, collectedAt: '2026-10-21T10:06:00.000Z' }
     expect(workerLogsBody.parse(body)).toEqual(body)
     expect(workerLogsBody.safeParse({ ...body, requestId: 'nope' }).success).toBe(false)
+  })
+})
+
+describe('daemon-reported opt-out table (info.optOut)', () => {
+  it('parses the docs/api.md example', () => {
+    expect(nodeOptOutReport.parse(OPT_OUT)).toEqual(OPT_OUT)
+  })
+
+  it('is lenient: null lists, missing counters and unknown keys of a daemon are fine', () => {
+    expect(nodeOptOutReport.parse({ state: 'disabled', networks: null, extra: true })).toEqual({
+      state: 'disabled',
+      revision: null,
+      sha256: null,
+      v4: 0,
+      v6: 0,
+      domains: 0,
+      error: null,
+      networks: [],
+    })
+    expect(nodeOptOutReport.parse({ state: 'applied', revision: 7, error: 'fetchFailed' })).toMatchObject({ revision: 7, error: 'fetchFailed' })
+  })
+
+  it('refuses an unknown state and anything that is not a code, a hash or a network name', () => {
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, state: 'pending' }).success).toBe(false)
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, error: 'nft: syntax error' }).success).toBe(false)
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, error: 'x'.repeat(33) }).success).toBe(false)
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, sha256: 'ABC' }).success).toBe(false)
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, revision: -1 }).success).toBe(false)
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, networks: ['-bad'] }).success).toBe(false)
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, networks: Array.from({ length: 9 }, (_, i) => `net-${i}`) }).success).toBe(false)
+    expect(nodeOptOutReport.safeParse({ ...OPT_OUT, v4: 10_000_001 }).success).toBe(false)
+  })
+
+  it('adds the opt-out counters to the resolver statistics', () => {
+    const report = { mode: 'recursive', state: 'ready', stats: { queries: 10, optOutDomains: 1, blocked: 17 } }
+    expect(nodeResolverReport.parse(report).stats).toMatchObject({ queries: 10, optOutDomains: 1, blocked: 17 })
+    expect(nodeResolverReport.parse({ ...report, stats: { queries: 10 } }).stats).toMatchObject({ optOutDomains: 0, blocked: 0 })
   })
 })
 

@@ -35,6 +35,8 @@ const MATCHERS: Record<NotificationTrigger, (event: TriggerEvent) => boolean> = 
   revisionBuilt: (event) => event.type === 'revision.ready' || event.type === 'revision.failed',
   // Node events have no owner (userId null): they go to the admins who subscribed.
   nodeAvailability: (event) => event.userId === null && (event.type === 'node.offline' || event.type === 'node.online'),
+  // Recorded at most once per 15 minutes with counts only (services/opt-outs/requests.ts).
+  optOutRequested: (event) => event.userId === null && event.type === 'optOut.requested',
   scriptRunCompleted: (event) => event.type === 'scriptRun.completed',
   scriptRunFailed: (event) => event.type === 'scriptRun.failed',
 }

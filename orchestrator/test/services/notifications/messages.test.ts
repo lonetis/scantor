@@ -82,6 +82,21 @@ describe('buildNotificationMessage', () => {
     expect(offline).toMatchObject({ title: 'Node offline', priority: 4, tags: ['red_circle', 'scantor'], click: `${publicUrl}/admin/nodes/n1` })
   })
 
+  it('announces opt-out requests with counts only and links the review', () => {
+    const requested = buildNotificationMessage(
+      'optOutRequested',
+      { id: 'e6', type: 'optOut.requested', level: 'info', message: '3 opt-out requests wait for review', data: { pending: 3 } },
+      { publicUrl, scan: null },
+    )
+    expect(requested).toEqual({
+      title: 'Opt-out request',
+      message: '3 opt-out requests wait for review',
+      priority: 3,
+      tags: ['incoming_envelope', 'scantor'],
+      click: `${publicUrl}/admin/opt-outs?tab=requests`,
+    })
+  })
+
   it('links script runs to their page', () => {
     const scriptId = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
     const scriptRunId = '3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b'

@@ -50,6 +50,8 @@ defineRouteMeta({
                   'scriptDelete',
                   'bundle',
                   'groupDelete',
+                  'optOutRefresh',
+                  'optOutPreview',
                 ],
               },
               state: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'] },
@@ -252,6 +254,30 @@ defineRouteMeta({
               content: { type: 'string' },
               truncated: { type: 'boolean', description: 'true when bytes follow the returned range' },
               nextOffset: { type: ['integer', 'null'], description: 'offset + length when truncated, else null' },
+            },
+          },
+          NodeOptOutReport: {
+            type: 'object',
+            description: 'The opt-out table of a node (info.optOut, docs/nodes.md §9.4): whether its daemon enforces the blocklist on the worker networks.',
+            required: ['state', 'revision', 'sha256', 'v4', 'v6', 'domains', 'error', 'networks', 'since'],
+            properties: {
+              state: {
+                type: 'string',
+                enum: ['applied', 'failed', 'disabled'],
+                description: 'applied: the table enforces revision; failed: it could not be applied; disabled: no table (nothing to enforce)',
+              },
+              revision: { type: ['integer', 'null'], description: 'the blocklist revision the table enforces; null while unknown' },
+              sha256: { type: ['string', 'null'], description: 'the sha256 of that blocklist' },
+              v4: { type: 'integer', minimum: 0, description: 'IPv4 prefixes in the table' },
+              v6: { type: 'integer', minimum: 0, description: 'IPv6 prefixes in the table' },
+              domains: { type: 'integer', minimum: 0, description: 'opted-out domains handed to the node resolver' },
+              error: {
+                type: ['string', 'null'],
+                description:
+                  'a code: noNft, nftFailed, bridgeNotFound, noBridge, invalidInput, helperFailed, skipped, fetchFailed or tooLarge; with state applied, fetchFailed and tooLarge mean a newer list could not be fetched (the table still enforces revision)',
+              },
+              networks: { type: 'array', items: { type: 'string' }, description: 'the worker networks whose bridges the applied table matches' },
+              since: { type: 'string', format: 'date-time', description: 'when the table entered its state' },
             },
           },
           Health: {

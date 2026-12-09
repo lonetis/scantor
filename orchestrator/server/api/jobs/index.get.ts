@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'listJobs',
     summary: 'List background jobs',
     description:
-      'Lists the background jobs of your spaces (revision builds, test runs, scan deletions, retry-failed runs, exports, task deletions, bundles), newest first, with kind, subject, state (queued, running, succeeded, failed, cancelled), progress, attempts and the error of a failed job. A job lives in its subject’s space: the jobs of a group’s tasks, scripts and scans are visible to every member of the group, whoever started them. Filter by kind and state, and by at most one space: group (a group you are a member of, else 404), userId (a personal space; others than your own need an admin, else 403) or mine=true (your personal space and your groups). Admins see every job (including user and group deletions and other system jobs). Page with cursor and limit.',
+      'Lists the background jobs of your spaces (revision builds, test runs, scan deletions, retry-failed runs, exports, task deletions, bundles), newest first, with kind, subject, state (queued, running, succeeded, failed, cancelled), progress, attempts and the error of a failed job. A job lives in its subject’s space: the jobs of a group’s tasks, scripts and scans are visible to every member of the group, whoever started them. Filter by kind and state, and by at most one space: group (a group you are a member of, else 404), userId (a personal space; others than your own need an admin, else 403) or mine=true (your personal space and your groups). Admins see every job (including user and group deletions, opt-out refreshes and previews and other system jobs). Page with cursor and limit.',
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [
@@ -27,6 +27,8 @@ defineRouteMeta({
             'scriptDelete',
             'bundle',
             'groupDelete',
+            'optOutRefresh',
+            'optOutPreview',
           ],
         },
       },
@@ -116,6 +118,8 @@ defineRouteMeta({
                   'scriptDelete',
                   'bundle',
                   'groupDelete',
+                  'optOutRefresh',
+                  'optOutPreview',
                 ],
               },
               subject: {
@@ -124,7 +128,7 @@ defineRouteMeta({
                 properties: {
                   kind: {
                     type: 'string',
-                    enum: ['revision', 'testRun', 'scan', 'export', 'task', 'user', 'notification', 'scriptRun', 'script', 'bundle', 'group'],
+                    enum: ['revision', 'testRun', 'scan', 'export', 'task', 'user', 'notification', 'scriptRun', 'script', 'bundle', 'group', 'optOut'],
                   },
                   id: { type: 'string' },
                 },

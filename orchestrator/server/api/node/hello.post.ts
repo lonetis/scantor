@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'nodeHello',
     summary: 'Register a node daemon instance',
     description:
-      'Called by the node daemon (scantor node) at start with its node token. Registers the daemon instance (instanceId = Docker engine id + ":" + boot nonce) under the node lease, stores the reported host info, node resolver state and daemon configuration, ends the daemon overrides of a previous instance, sets the node online and returns its identity, endpoint profile, the orchestrator-side intervals and the endpoint hosts. A live lease of a different Docker engine answers 409 nodeInstanceConflict with details.retryAfterMs; a restarted daemon on the same engine takes the lease over. Versions outside the supported window get 426 incompatibleVersion.',
+      'Called by the node daemon (scantor node) at start with its node token. Registers the daemon instance (instanceId = Docker engine id + ":" + boot nonce) under the node lease, stores the reported host info, node resolver state, opt-out table and daemon configuration, ends the daemon overrides of a previous instance, sets the node online and returns its identity, endpoint profile, the orchestrator-side intervals and the endpoint hosts. A live lease of a different Docker engine answers 409 nodeInstanceConflict with details.retryAfterMs; a restarted daemon on the same engine takes the lease over. Versions outside the supported window get 426 incompatibleVersion.',
     'x-scantor-scope': 'node',
     'x-mcp': false,
     requestBody: {
@@ -51,7 +51,28 @@ defineRouteMeta({
                       spec: { type: 'string' },
                       ipv6: { type: 'boolean' },
                       upstreamOk: { type: 'boolean' },
-                      stats: { type: ['object', 'null'] },
+                      stats: {
+                        type: ['object', 'null'],
+                        description:
+                          'counters: queries, cacheHits, lookups, failures, inflight, qps, conntrackUsed, optOutDomains (opted-out names it refuses), blocked (queries it refused)',
+                      },
+                    },
+                  },
+                  optOut: {
+                    type: ['object', 'null'],
+                    description:
+                      'the opt-out table (Node.info.optOut, docs/nodes.md §9.4); omitted until the daemon knows the blocklist; parsed apart from the body: an invalid or oversized report is stored as null, never refused',
+                    required: ['state'],
+                    properties: {
+                      state: { type: 'string', enum: ['applied', 'failed', 'disabled'] },
+                      revision: { type: ['integer', 'null'] },
+                      sha256: { type: ['string', 'null'] },
+                      v4: { type: 'integer', minimum: 0 },
+                      v6: { type: 'integer', minimum: 0 },
+                      domains: { type: 'integer', minimum: 0 },
+                      error: { type: ['string', 'null'], description: 'a code of a fixed vocabulary, never log text' },
+                      networks: { type: 'array', maxItems: 8, items: { type: 'string' } },
+                      since: { type: 'string', format: 'date-time' },
                     },
                   },
                 },

@@ -1,4 +1,4 @@
-import type { DindMode, EndpointProfile, NodeState } from '../utils/enums'
+import type { DindMode, EndpointProfile, NodeOptOutState, NodeState } from '../utils/enums'
 import type { IsoDate } from './common'
 
 // Node representations (docs/api.md §2, §4.17; docs/data-model.md §4.8). `Node` collides with the DOM global of
@@ -21,6 +21,8 @@ export interface NodeInfo {
   clockOffsetMs?: number
   /** Absent until a daemon that runs a node resolver reported it (docs/nodes.md §6.11). */
   resolver?: NodeResolverReport | null
+  /** Absent until a daemon that enforces opt-outs reported; null when invalid (docs/nodes.md §9.4). */
+  optOut?: NodeOptOutReport | null
 }
 
 export type ResolverState = 'starting' | 'ready' | 'degraded' | 'unreachable' | 'failed' | 'disabled'
@@ -34,6 +36,10 @@ export interface NodeResolverStats {
   inflight: number
   qps: number
   conntrackUsed: number
+  /** opted-out names the serving resolver refuses */
+  optOutDomains: number
+  /** queries it answered blocked (an opted-out name) */
+  blocked: number
 }
 
 /** The node resolver part of a node's report (`info.resolver`). `error` is a fixed code, never log text. */
@@ -49,6 +55,23 @@ export interface NodeResolverReport {
   ipv6: boolean
   upstreamOk: boolean
   stats: NodeResolverStats | null
+}
+
+/**
+ * The opt-out table of a node's report (`info.optOut`, docs/nodes.md §9.4). `revision` is the revision the kernel table
+ * enforces; `error` is a fixed code (NODE_OPT_OUT_ERRORS), which next to `applied` means a stale list; `networks` are
+ * the worker networks whose bridges the applied table matches.
+ */
+export interface NodeOptOutReport {
+  state: NodeOptOutState
+  revision: number | null
+  sha256: string | null
+  v4: number
+  v6: number
+  domains: number
+  error: string | null
+  networks: string[]
+  since: IsoDate
 }
 
 export type DaemonConfigSource = 'env' | 'default' | 'override'

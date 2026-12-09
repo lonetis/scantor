@@ -1,18 +1,36 @@
 import type { ScantorError } from '#shared/types/common'
 import type { Event } from '#shared/types/events'
-import type { DaemonConfigValues, Node, NodeDaemonConfig, NodeInfo } from '#shared/types/nodes'
+import type { DaemonConfigValues, Node, NodeDaemonConfig, NodeInfo, NodeOptOutReport } from '#shared/types/nodes'
 import type { Worker } from '#shared/types/workers'
-import type { EventDoc, NodeDoc, ScantorErrorDoc, WorkerDoc } from '../../types/documents'
+import type { EventDoc, NodeDoc, NodeOptOutDoc, ScantorErrorDoc, WorkerDoc } from '../../types/documents'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
 import { instanceDaemonConfig, instanceOverrides } from './overrides'
 
 // API representations of the node area (docs/api.md §2): `Node` (− tokenHash, instance.id; + activeWorkers, and the
 // daemon configuration on request), `Worker` (− spec.specHash; + node {id, name}, scan {id, name}) and `Event`.
 
+/** `info.optOut` of a node (docs/nodes.md §9.4). */
+export function toApiNodeOptOut(doc: NodeOptOutDoc): NodeOptOutReport {
+  return {
+    state: doc.state,
+    revision: doc.revision,
+    sha256: doc.sha256,
+    v4: doc.v4,
+    v6: doc.v6,
+    domains: doc.domains,
+    error: doc.error,
+    networks: doc.networks,
+    since: isoDate(doc.since),
+  }
+}
+
+/** The sub-reports keep their absence (an older daemon) apart from null (an invalid report). */
 function toApiNodeInfo(info: NonNullable<NodeDoc['info']>): NodeInfo {
-  const { resolver, ...rest } = info
-  if (resolver === undefined) return { ...rest }
-  return { ...rest, resolver: resolver ? { ...resolver, since: isoDate(resolver.since) } : null }
+  const { resolver, optOut, ...rest } = info
+  const api: NodeInfo = { ...rest }
+  if (resolver !== undefined) api.resolver = resolver ? { ...resolver, since: isoDate(resolver.since) } : null
+  if (optOut !== undefined) api.optOut = optOut ? toApiNodeOptOut(optOut) : null
+  return api
 }
 
 /**

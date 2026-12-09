@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { daemonConfigReport, NODE_SUB_REPORT_MAX_BYTES, nodeResolverReport } from '../../../shared/schemas/nodes'
-import { parseNodeSubReports, parseSubReport, resolverFailedStateUpdate, resolverTransitionEvent, toResolverDoc } from '../../../server/services/nodes/reports'
-import type { NodeResolverDoc } from '../../../server/types/documents'
+import {
+  optOutTransitionEvent,
+  parseNodeSubReports,
+  parseSubReport,
+  resolverFailedStateUpdate,
+  resolverTransitionEvent,
+  toResolverDoc,
+} from '../../../server/services/nodes/reports'
+import type { NodeOptOutDoc, NodeResolverDoc } from '../../../server/types/documents'
 import { at, DAEMON_CONFIG_REPORT as DAEMON_CONFIG, NODE_ID, RESOLVER_REPORT as RESOLVER, recordingLogger, T0 } from './helpers'
 
 // Daemon-reported sub-reports (docs/nodes.md §6.11, §6.12, §7.1): parsed apart from the heartbeat, leniently (unknown
@@ -124,7 +131,12 @@ describe('parseSubReport', () => {
 
 describe('resolver reports', () => {
   it('parse the docs/api.md example and fill the defaults of a minimal one', () => {
-    expect(toResolverDoc(nodeResolverReport.parse(RESOLVER), at(60))).toEqual({ ...RESOLVER, since: new Date(RESOLVER.since) })
+    // A daemon before opt-outs reports no optOutDomains and blocked counters: they default to 0.
+    expect(toResolverDoc(nodeResolverReport.parse(RESOLVER), at(60))).toEqual({
+      ...RESOLVER,
+      since: new Date(RESOLVER.since),
+      stats: { ...RESOLVER.stats, optOutDomains: 0, blocked: 0 },
+    })
     expect(toResolverDoc(nodeResolverReport.parse({ mode: 'disabled', state: 'disabled' }), at(60))).toEqual({
       mode: 'disabled',
       state: 'disabled',
@@ -143,6 +155,12 @@ describe('resolver reports', () => {
       inflight: 0,
       qps: 0,
       conntrackUsed: 0,
+      optOutDomains: 0,
+      blocked: 0,
+    })
+    expect(nodeResolverReport.parse({ ...RESOLVER, stats: { ...RESOLVER.stats, optOutDomains: 12, blocked: 3 } }).stats).toMatchObject({
+      optOutDomains: 12,
+      blocked: 3,
     })
   })
 
@@ -265,5 +283,117 @@ describe('resolverFailedStateUpdate', () => {
     expect(resolverFailedStateUpdate(resolverDoc('unreachable'))).toEqual({ resolverFailedState: 'unreachable' })
     expect(resolverFailedStateUpdate(resolverDoc('ready'))).toEqual({ resolverFailedState: null })
     for (const report of [resolverDoc('starting'), resolverDoc('disabled'), null, undefined]) expect(resolverFailedStateUpdate(report)).toEqual({})
+  })
+})
+
+// ── opt-out table (docs/nodes.md §9.4) ──────────────────────────────────────
+
+const OPT_OUT_REPORT = {
+  state: 'applied',
+  revision: 7,
+  sha256: '952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d',
+  v4: 2,
+  v6: 1,
+  domains: 1,
+  error: null,
+  networks: ['scantor-workers'],
+  since: '2026-10-21T10:00:06.000Z',
+}
+
+function optOutDoc(state: NodeOptOutDoc['state'], overrides: Partial<NodeOptOutDoc> = {}): NodeOptOutDoc {
+  return { state, revision: 7, sha256: null, v4: 2, v6: 1, domains: 1, error: null, networks: ['scantor-workers'], since: T0, ...overrides }
+}
+
+describe('opt-out reports', () => {
+  it('parse the docs/api.md example, keep a stale error next to applied and default the report time', () => {
+    const reports = parseNodeSubReports({ instanceId: 'engine-a:7d1e', info: { optOut: OPT_OUT_REPORT } }, NODE_ID, recordingLogger(), at(60))
+    expect(reports.optOut).toEqual({ ...OPT_OUT_REPORT, since: new Date(OPT_OUT_REPORT.since) })
+    const stale = parseNodeSubReports(
+      { instanceId: 'engine-a:7d1e', info: { optOut: { state: 'applied', revision: 6, error: 'fetchFailed' } } },
+      NODE_ID,
+      recordingLogger(),
+      at(60),
+    )
+    expect(stale.optOut).toEqual({ state: 'applied', revision: 6, sha256: null, v4: 0, v6: 0, domains: 0, error: 'fetchFailed', networks: [], since: at(60) })
+  })
+
+  it('accept the null lists of a Go daemon and strip unknown keys', () => {
+    const reports = parseNodeSubReports(
+      { instanceId: 'engine-a:7d1e', info: { optOut: { ...OPT_OUT_REPORT, networks: null, future: true } } },
+      NODE_ID,
+      recordingLogger(),
+      at(60),
+    )
+    expect(reports.optOut).toMatchObject({ networks: [] })
+    expect(reports.optOut).not.toHaveProperty('future')
+  })
+
+  it('store an invalid report as null with a warning, never an error', () => {
+    const invalid = [
+      { revision: 7 },
+      { ...OPT_OUT_REPORT, state: 'pending' },
+      { ...OPT_OUT_REPORT, error: 'nft: no such table' },
+      { ...OPT_OUT_REPORT, networks: Array(9).fill('n') },
+    ]
+    for (const [index, report] of invalid.entries()) {
+      const log = recordingLogger()
+      // A node id per case: the warning is throttled per node and kind.
+      expect(parseNodeSubReports({ instanceId: 'engine-a:7d1e', info: { optOut: report } }, `opt-out-node-${index}`, log, at(60)).optOut).toBeNull()
+      expect(log.records.map((record) => record.msg)).toEqual(['node sent an invalid sub-report; stored as null'])
+    }
+  })
+
+  it('keep an absent report absent and a null one null', () => {
+    expect(parseNodeSubReports({ instanceId: 'engine-a:7d1e', info: {} }, NODE_ID, recordingLogger(), at(60)).optOut).toBeUndefined()
+    expect(parseNodeSubReports({ instanceId: 'engine-a:7d1e', info: { optOut: null } }, NODE_ID, recordingLogger(), at(60)).optOut).toBeNull()
+  })
+})
+
+describe('optOutTransitionEvent', () => {
+  const node = { _id: NODE_ID, name: 'scan-eu-1' }
+
+  it.each([
+    [null, 'failed', 'node.optOutFailed'],
+    ['applied', 'failed', 'node.optOutFailed'],
+    ['disabled', 'failed', 'node.optOutFailed'],
+    ['failed', 'applied', 'node.optOutApplied'],
+    ['failed', 'failed', null],
+    ['applied', 'applied', null],
+    ['disabled', 'applied', null],
+    [null, 'applied', null],
+    ['failed', 'disabled', null],
+    ['applied', 'disabled', null],
+  ] as const)('%s → %s records %s', (previous, next, type) => {
+    const event = optOutTransitionEvent(node, previous ? optOutDoc(previous) : null, optOutDoc(next), at(60))
+    expect(event?.type ?? null).toBe(type)
+  })
+
+  it('records nothing without a new report or for an error next to applied (a stale list)', () => {
+    expect(optOutTransitionEvent(node, optOutDoc('failed'), undefined, at(60))).toBeNull()
+    expect(optOutTransitionEvent(node, optOutDoc('failed'), null, at(60))).toBeNull()
+    expect(optOutTransitionEvent(node, optOutDoc('applied'), optOutDoc('applied', { error: 'fetchFailed', revision: 6 }), at(60))).toBeNull()
+  })
+
+  it('names the error and the revision; node events have no space', () => {
+    expect(optOutTransitionEvent(node, optOutDoc('applied'), optOutDoc('failed', { error: 'noNft', revision: null }), at(60))).toEqual({
+      type: 'node.optOutFailed',
+      level: 'warning',
+      spaceId: null,
+      groupId: null,
+      nodeId: NODE_ID,
+      message: 'the opt-out list is not applied on node scan-eu-1 (noNft)',
+      data: { state: 'failed', error: 'noNft', revision: null },
+      at: at(60),
+    })
+    expect(optOutTransitionEvent(node, optOutDoc('failed'), optOutDoc('applied', { revision: 8 }), at(60))).toEqual({
+      type: 'node.optOutApplied',
+      level: 'info',
+      spaceId: null,
+      groupId: null,
+      nodeId: NODE_ID,
+      message: 'node scan-eu-1 applies the opt-out list again (revision 8)',
+      data: { revision: 8, v4: 2, v6: 1, domains: 1 },
+      at: at(60),
+    })
   })
 })

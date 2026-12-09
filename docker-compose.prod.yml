@@ -41,11 +41,16 @@ services:
       - traefik.http.routers.scantor-editor.rule=Host(`editor.${SCANTOR_DOMAIN}`)
       - traefik.http.routers.scantor-editor.service=scantor-editor
       - traefik.http.services.scantor-editor.loadbalancer.server.port=3001
+      - traefik.http.routers.scantor-disclaimer.rule=Host(`disclaimer.${SCANTOR_DOMAIN}`)
+      - traefik.http.routers.scantor-disclaimer.service=scantor-disclaimer
+      - traefik.http.services.scantor-disclaimer.loadbalancer.server.port=3002
     networks:
-      - scantor
-      - scantor-sandbox
-      - scantor-scripts
-      - scantor-tunnel
+      # gw_priority: the default route uses `scantor`, never scantor-sandbox, whose bridge carries the opt-out table
+      scantor:
+        gw_priority: 1
+      scantor-sandbox:
+      scantor-scripts:
+      scantor-tunnel:
     volumes:
       - ${SCANTOR_DOCKER_SOCKET}:/var/run/docker.sock
       - scantor-editor-sockets:/run/scantor/editor-sockets

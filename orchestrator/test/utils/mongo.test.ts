@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Db, MongoClient } from 'mongodb'
 import {
   collectionsOf,
+  DROP_WHEN_UNDEFINED,
   ensureIndexes,
   ensureReadOnlyUsers,
   indexDefinitions,
@@ -16,8 +17,10 @@ import { FakeCollection } from '../helpers/fake-collection'
 
 // Indexes of docs/data-model.md §4, the idempotent ensure logic and the schema migrations (§2.3).
 
+const INDEX_CONFIG = { eventsTtlDays: 30, optOutRequestRetentionDays: 90 }
+
 describe('indexDefinitions', () => {
-  const definitions = indexDefinitions({ eventsTtlDays: 30 })
+  const definitions = indexDefinitions(INDEX_CONFIG)
   const keys = (collection: string) => definitions.filter((d) => d.collection === collection).map((d) => ({ key: d.key, options: d.options ?? {} }))
 
   it('declares the unique and TTL indexes of the data model', () => {
@@ -87,6 +90,31 @@ describe('indexDefinitions', () => {
     ])
   })
 
+  it('indexes opt-outs by unique target and for the list', () => {
+    expect(keys('optOuts')).toEqual([
+      { key: { kind: 1, value: 1 }, options: { unique: true } },
+      { key: { createdAt: -1, _id: -1 }, options: {} },
+      { key: { kind: 1, createdAt: -1, _id: -1 }, options: {} },
+    ])
+  })
+
+  it('indexes opt-out requests for the lists, the submission limits and the retention of decided requests', () => {
+    expect(keys('optOutRequests')).toEqual([
+      { key: { state: 1, createdAt: -1, _id: -1 }, options: {} },
+      { key: { createdAt: -1, _id: -1 }, options: {} },
+      { key: { clientNet: 1, createdAt: 1 }, options: {} },
+      { key: { clientBlock: 1, createdAt: 1 }, options: {} },
+      {
+        key: { decidedAt: 1 },
+        options: { expireAfterSeconds: 90 * 86_400, partialFilterExpression: { state: { $in: ['approved', 'rejected'] } } },
+      },
+    ])
+    // a retention of 0 keeps decided requests: no TTL index, and ensureIndexes drops an existing one
+    const forever = indexDefinitions({ ...INDEX_CONFIG, optOutRequestRetentionDays: 0 })
+    expect(forever.filter((d) => d.collection === 'optOutRequests').map((d) => d.key)).not.toContainEqual({ decidedAt: 1 })
+    expect(DROP_WHEN_UNDEFINED).toEqual([{ collection: 'optOutRequests', key: { decidedAt: 1 } }])
+  })
+
   it('has no standalone userId index on analyses (data-model decision 2)', () => {
     expect(keys('analyses').map((d) => d.key)).toEqual([
       { scanId: 1, seq: 1 },
@@ -117,16 +145,24 @@ describe('indexDefinitions', () => {
       'scriptRuns',
       'scriptRunLogs',
       'groups',
+      'optOuts',
+      'optOutRequests',
     ]) {
       expect(indexed.has(name as never), name).toBe(true)
     }
+    // the typed views of meta have no indexes of their own
+    expect(indexed.has('disclaimerMeta')).toBe(false)
+    expect(indexed.has('blocklistMeta')).toBe(false)
   })
 })
 
 describe('ensureIndexes', () => {
-  function fakeDb(existing: Record<string, { key: Record<string, number>; expireAfterSeconds?: number }[]>) {
+  type ExistingIndex = { name?: string; key: Record<string, number>; expireAfterSeconds?: number }
+
+  function fakeDb(existing: Record<string, ExistingIndex[]>) {
     const created: Record<string, unknown[]> = {}
     const commands: unknown[] = []
+    const dropped: string[] = []
     const db = {
       collection: (name: string) => ({
         collectionName: name,
@@ -139,13 +175,26 @@ describe('ensureIndexes', () => {
         createIndexes: vi.fn(async (specs: unknown[]) => {
           created[name] = specs
         }),
+        dropIndex: vi.fn(async (index: string) => {
+          dropped.push(`${name}.${index}`)
+        }),
       }),
       command: vi.fn(async (command: unknown) => {
         commands.push(command)
       }),
     }
-    return { db: db as unknown as Db, created, commands }
+    return { db: db as unknown as Db, created, commands, dropped }
   }
+
+  /** The indexes of optOutRequests ensureIndexes creates, with the retention TTL as given. */
+  const requestIndexes = (retention: ExistingIndex[]): ExistingIndex[] => [
+    { name: '_id_', key: { _id: 1 } },
+    { name: 'state_1_createdAt_-1__id_-1', key: { state: 1, createdAt: -1, _id: -1 } },
+    { name: 'createdAt_-1__id_-1', key: { createdAt: -1, _id: -1 } },
+    { name: 'clientNet_1_createdAt_1', key: { clientNet: 1, createdAt: 1 } },
+    { name: 'clientBlock_1_createdAt_1', key: { clientBlock: 1, createdAt: 1 } },
+    ...retention,
+  ]
 
   it('creates missing indexes and updates changed TTLs with collMod', async () => {
     const { db, created, commands } = fakeDb({
@@ -157,7 +206,7 @@ describe('ensureIndexes', () => {
         { key: { nodeId: 1, at: -1 } },
       ],
     })
-    await ensureIndexes(db, { eventsTtlDays: 30 }, useLogger('test'))
+    await ensureIndexes(db, INDEX_CONFIG, useLogger('test'))
     expect(commands).toEqual([{ collMod: 'events', index: { keyPattern: { at: 1 }, expireAfterSeconds: 30 * 86_400 } }])
     expect(created.events).toBeUndefined()
     expect(created.tasks).toEqual([
@@ -167,6 +216,41 @@ describe('ensureIndexes', () => {
       { key: { 'moving.at': 1 }, partialFilterExpression: { 'moving.at': { $exists: true } } },
       { key: { 'source.git.credentialId': 1 }, partialFilterExpression: { 'source.git.credentialId': { $type: 'string' } } },
     ])
+  })
+
+  it('creates the retention TTL of decided opt-out requests', async () => {
+    const { db, created, commands, dropped } = fakeDb({ optOutRequests: requestIndexes([]) })
+    await ensureIndexes(db, INDEX_CONFIG, useLogger('test'))
+    expect(created.optOutRequests).toEqual([
+      { key: { decidedAt: 1 }, expireAfterSeconds: 90 * 86_400, partialFilterExpression: { state: { $in: ['approved', 'rejected'] } } },
+    ])
+    expect(commands).toEqual([])
+    expect(dropped).toEqual([])
+  })
+
+  it('applies a changed retention to the existing TTL with collMod', async () => {
+    const { db, created, commands, dropped } = fakeDb({
+      optOutRequests: requestIndexes([{ name: 'decidedAt_1', key: { decidedAt: 1 }, expireAfterSeconds: 90 * 86_400 }]),
+    })
+    await ensureIndexes(db, { ...INDEX_CONFIG, optOutRequestRetentionDays: 7 }, useLogger('test'))
+    expect(commands).toEqual([{ collMod: 'optOutRequests', index: { keyPattern: { decidedAt: 1 }, expireAfterSeconds: 7 * 86_400 } }])
+    expect(created.optOutRequests).toBeUndefined()
+    expect(dropped).toEqual([])
+  })
+
+  it('drops the TTL while the retention is 0, and tolerates a missing collection', async () => {
+    const { db, created, commands, dropped } = fakeDb({
+      optOutRequests: requestIndexes([{ name: 'decidedAt_1', key: { decidedAt: 1 }, expireAfterSeconds: 90 * 86_400 }]),
+    })
+    await ensureIndexes(db, { ...INDEX_CONFIG, optOutRequestRetentionDays: 0 }, useLogger('test'))
+    expect(dropped).toEqual(['optOutRequests.decidedAt_1'])
+    expect(commands).toEqual([])
+    expect(created.optOutRequests).toBeUndefined()
+
+    const fresh = fakeDb({})
+    await ensureIndexes(fresh.db, { ...INDEX_CONFIG, optOutRequestRetentionDays: 0 }, useLogger('test'))
+    expect(fresh.dropped).toEqual([])
+    expect(fresh.created.optOutRequests).toHaveLength(4)
   })
 
   it('maps collections to their documented names', () => {
@@ -180,9 +264,14 @@ describe('ensureIndexes', () => {
       scriptRuns: 'scriptRuns',
       scriptRunLogs: 'scriptRunLogs',
       groups: 'groups',
+      optOuts: 'optOuts',
+      optOutRequests: 'optOutRequests',
       authUsers: 'user',
       authApiKeys: 'apikey',
       meta: 'meta',
+      // typed views of the singleton documents of meta
+      disclaimerMeta: 'meta',
+      blocklistMeta: 'meta',
     })
   })
 })

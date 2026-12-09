@@ -59,6 +59,8 @@ export interface PageOptions {
   limit?: number
   cursor?: string
   maxLimit?: number
+  /** a MongoDB projection, e.g. to leave large fields out of a list (it must keep `createdAt`, the cursor's key) */
+  projection?: Document
 }
 
 /**
@@ -78,7 +80,7 @@ export async function findPage<TDoc extends Document & { _id: string; createdAt:
   }
   const sort: Sort = { createdAt: -1, _id: -1 }
   const docs = (await collection
-    .find(clauses.length === 1 ? clauses[0]! : ({ $and: clauses } as Filter<TDoc>))
+    .find(clauses.length === 1 ? clauses[0]! : ({ $and: clauses } as Filter<TDoc>), options.projection ? { projection: options.projection } : {})
     .sort(sort)
     .limit(limit + 1)
     .toArray()) as TDoc[]

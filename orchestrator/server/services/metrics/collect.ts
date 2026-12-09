@@ -1,10 +1,13 @@
-import { EDITOR_STATES, NODE_STATES, SCAN_STATES } from '#shared/utils/enums'
+import { EDITOR_STATES, NODE_STATES, type NodeOptOutState, OPT_OUT_REQUEST_STATES, OPT_OUT_TARGET_KINDS, SCAN_STATES } from '#shared/utils/enums'
 import type { NodeDoc } from '../../types/documents'
 import { GLOBAL_QUEUES } from '../../utils/amqp'
+import { useConfig } from '../../utils/config'
 import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { RABBITMQ_VHOST, useRabbitmqManagement } from '../../utils/rabbitmq-management'
 import { scantorVersion } from '../../utils/version'
+import { optOutDescriptor } from '../opt-outs/blocklist'
+import { nodeEnforcesOptOut } from '../opt-outs/gate'
 import { registryGcLastSuccess } from '../registry/gc'
 import {
   buildInfo,
@@ -14,11 +17,14 @@ import {
   metricsRegistry,
   nodeDiskFree,
   nodeHeartbeatAge,
+  nodeOptOutApplied,
   nodeResolverCacheHitRatio,
   nodeResolverQps,
   nodeResolverReady,
   nodesByState,
   nodeWorkersCapacity,
+  optOutRequestsByState,
+  optOutsByKind,
   rabbitmqAlarm,
   registryGcLastSuccessTimestamp,
   scanQueueMessages,
@@ -42,7 +48,7 @@ function zeroFilled(states: readonly string[], counts: Map<string, number>, labe
   return [...keys].map((state) => [{ [label]: state }, counts.get(state) ?? 0])
 }
 
-async function countBy(collection: 'scans' | 'editors', field: string): Promise<Map<string, number>> {
+async function countBy(collection: 'scans' | 'editors' | 'optOutRequests' | 'optOuts', field: string): Promise<Map<string, number>> {
   const source = useCollections()[collection]
   const rows = await source.aggregate<{ _id: string; n: number }>([{ $group: { _id: `$${field}`, n: { $sum: 1 } } }]).toArray()
   return new Map(rows.filter((row) => typeof row._id === 'string').map((row) => [row._id, row.n]))
@@ -54,6 +60,7 @@ export type NodeMetricsDoc = Pick<NodeDoc, 'name' | 'state' | 'lastSeenAt' | 'ma
     diskFreeBytes: number
     maxWorkers: number
     resolver?: { state: string; stats: { queries: number; cacheHits: number; qps: number } | null } | null
+    optOut?: { state: NodeOptOutState; revision: number | null } | null
   } | null
 }
 
@@ -65,18 +72,33 @@ export interface NodeGaugeSamples {
   resolverReady: [Labels, number][]
   resolverQps: [Labels, number][]
   resolverCacheHitRatio: [Labels, number][]
+  optOutApplied: [Labels, number][]
 }
 
 /**
  * The samples of the per-node gauges. Capacity is min(reported, admin worker limit), as in placement. The resolver
  * gauges cover online nodes whose daemon reported a node resolver (a stale report of an offline node is left out);
- * the cache hit ratio needs at least one query.
+ * the cache hit ratio needs at least one query. The opt-out gauge covers every node that is not revoked: 1 while it is
+ * online and enforces `optOutRequiredRevision` (the verdict whatever the enforcement mode; null requires nothing).
  */
-export function nodeGaugeSamples(nodeDocs: NodeMetricsDoc[], now: number): NodeGaugeSamples {
-  const samples: NodeGaugeSamples = { states: new Map(), heartbeat: [], disk: [], capacity: [], resolverReady: [], resolverQps: [], resolverCacheHitRatio: [] }
+export function nodeGaugeSamples(nodeDocs: NodeMetricsDoc[], now: number, optOutRequiredRevision: number | null = null): NodeGaugeSamples {
+  const samples: NodeGaugeSamples = {
+    states: new Map(),
+    heartbeat: [],
+    disk: [],
+    capacity: [],
+    resolverReady: [],
+    resolverQps: [],
+    resolverCacheHitRatio: [],
+    optOutApplied: [],
+  }
   for (const node of nodeDocs) {
     samples.states.set(node.state, (samples.states.get(node.state) ?? 0) + 1)
     const labels = { node: node.name }
+    if (node.state !== 'revoked') {
+      const enforcing = node.state === 'online' && nodeEnforcesOptOut(node.info?.optOut, optOutRequiredRevision)
+      samples.optOutApplied.push([labels, enforcing ? 1 : 0])
+    }
     if (node.lastSeenAt) samples.heartbeat.push([labels, Math.max(0, (now - node.lastSeenAt.getTime()) / 1000)])
     if (!node.info) continue
     samples.disk.push([labels, node.info.diskFreeBytes])
@@ -94,9 +116,12 @@ export function nodeGaugeSamples(nodeDocs: NodeMetricsDoc[], now: number): NodeG
 
 async function collectDatabaseGauges(now: number): Promise<void> {
   const { workers, nodes, jobs } = useCollections()
-  const [scans, editors, workerRows, jobRows, nodeDocs] = await Promise.all([
+  const [scans, editors, optOutRequests, optOuts, descriptor, workerRows, jobRows, nodeDocs] = await Promise.all([
     countBy('scans', 'state'),
     countBy('editors', 'state'),
+    countBy('optOutRequests', 'state'),
+    countBy('optOuts', 'kind'),
+    optOutDescriptor(useConfig()),
     workers
       .aggregate<{ _id: { state: string; role: string }; n: number }>([
         { $group: { _id: { state: '$state', role: '$role' }, n: { $sum: 1 } } },
@@ -122,6 +147,8 @@ async function collectDatabaseGauges(now: number): Promise<void> {
             'info.resolver.stats.queries': 1,
             'info.resolver.stats.cacheHits': 1,
             'info.resolver.stats.qps': 1,
+            'info.optOut.state': 1,
+            'info.optOut.revision': 1,
           },
         },
       )
@@ -129,10 +156,13 @@ async function collectDatabaseGauges(now: number): Promise<void> {
   ])
   scansByState.replace(zeroFilled(SCAN_STATES, scans, 'state'))
   editorsByState.replace(zeroFilled(EDITOR_STATES, editors, 'state'))
+  optOutRequestsByState.replace(zeroFilled(OPT_OUT_REQUEST_STATES, optOutRequests, 'state'))
+  optOutsByKind.replace(zeroFilled(OPT_OUT_TARGET_KINDS, optOuts, 'kind'))
   workersByState.replace(workerRows.map((row) => [{ state: String(row._id.state), role: String(row._id.role) }, row.n]))
   jobsByKindAndState.replace(jobRows.map((row) => [{ kind: String(row._id.kind), state: String(row._id.state) }, row.n]))
 
-  const samples = nodeGaugeSamples(nodeDocs, now)
+  // The verdict whatever the mode: the descriptor's required revision as it stands.
+  const samples = nodeGaugeSamples(nodeDocs, now, descriptor?.requiredRevision ?? null)
   nodesByState.replace(zeroFilled(NODE_STATES, samples.states, 'state'))
   nodeHeartbeatAge.replace(samples.heartbeat)
   nodeDiskFree.replace(samples.disk)
@@ -140,6 +170,7 @@ async function collectDatabaseGauges(now: number): Promise<void> {
   nodeResolverReady.replace(samples.resolverReady)
   nodeResolverQps.replace(samples.resolverQps)
   nodeResolverCacheHitRatio.replace(samples.resolverCacheHitRatio)
+  nodeOptOutApplied.replace(samples.optOutApplied)
 }
 
 async function refreshBrokerGauges(): Promise<void> {

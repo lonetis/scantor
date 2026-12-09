@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { type NodeMetricsDoc, nodeGaugeSamples } from '../../../server/services/metrics/collect'
 
 // The per-node gauges of /api/metrics (docs/deployment.md §13.1): heartbeat age, free disk, capacity (min of the
-// reported value and the admin worker limit) and the node resolver gauges of online nodes.
+// reported value and the admin worker limit), the node resolver gauges of online nodes and whether a node enforces the
+// opt-out list.
 
 const NOW = Date.parse('2026-10-21T10:01:00.000Z')
 
@@ -53,5 +54,56 @@ describe('nodeGaugeSamples', () => {
       [{ node: 'idle' }, 0],
     ])
     expect(samples.resolverCacheHitRatio).toEqual([[{ node: 'ready' }, 0.75]])
+  })
+})
+
+describe('the opt-out gauge', () => {
+  const optOut = (state: 'applied' | 'failed' | 'disabled', revision: number | null) => ({ state, revision })
+  const withTable = (name: string, table: ReturnType<typeof optOut> | null | undefined, overrides: Partial<NodeMetricsDoc> = {}) =>
+    node(name, { info: { diskFreeBytes: 1, maxWorkers: 1, ...(table !== undefined ? { optOut: table } : {}) }, ...overrides })
+
+  it('is 1 for online nodes that enforce the required revision, whatever the mode, and 0 otherwise', () => {
+    const samples = nodeGaugeSamples(
+      [
+        withTable('current', optOut('applied', 7)),
+        withTable('behind', optOut('applied', 5)),
+        withTable('failed', optOut('failed', 7)),
+        withTable('old-daemon', undefined),
+        withTable('offline', optOut('applied', 7), { state: 'offline' }),
+        withTable('revoked', optOut('applied', 7), { state: 'revoked' }),
+        node('never-reported', { state: 'pending', lastSeenAt: null, info: null }),
+      ],
+      NOW,
+      6,
+    )
+    expect(samples.optOutApplied).toEqual([
+      [{ node: 'current' }, 1],
+      [{ node: 'behind' }, 0],
+      [{ node: 'failed' }, 0],
+      [{ node: 'old-daemon' }, 0],
+      [{ node: 'offline' }, 0],
+      [{ node: 'never-reported' }, 0],
+    ])
+  })
+
+  it('is 1 for every online node while nothing is required', () => {
+    const samples = nodeGaugeSamples([withTable('failed', optOut('failed', null)), withTable('old-daemon', undefined)], NOW)
+    expect(samples.optOutApplied).toEqual([
+      [{ node: 'failed' }, 1],
+      [{ node: 'old-daemon' }, 1],
+    ])
+  })
+})
+
+describe('recordOptOutSubmission', () => {
+  it('counts the form submissions by outcome, every outcome exported from the start', async () => {
+    const { optOutSubmissions, recordOptOutSubmission } = await import('../../../server/services/metrics/catalogue')
+    const before = optOutSubmissions.get({ outcome: 'accepted' })
+    recordOptOutSubmission('accepted')
+    expect(optOutSubmissions.get({ outcome: 'accepted' })).toBe(before + 1)
+    const rendered = optOutSubmissions.render().join('\n')
+    for (const outcome of ['accepted', 'invalid', 'rateLimited', 'unavailable', 'refused', 'honeypot', 'inactive']) {
+      expect(rendered).toContain(`scantor_opt_out_submissions_total{outcome="${outcome}"}`)
+    }
   })
 })

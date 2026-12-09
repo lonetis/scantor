@@ -11,6 +11,7 @@ import {
   TrustedProxies,
   trustedProxyEntries,
   type TrustedProxySource,
+  TUNNEL_NETWORK,
   UNTRUSTED_NETWORKS,
   useTrustedProxies,
 } from '../../server/utils/trusted-proxy'
@@ -18,11 +19,15 @@ import { TUNNEL_PROXY_HOST } from '../../server/utils/tunnel'
 
 // Trusted reverse proxies (docs/auth.md §4.3, security.md AUTH-6): only the configured peers may set the client IP.
 
-/** A fake source; the process is attached to `attached` (10.10.0.0/16, the compose networks of these tests). */
+/**
+ * A fake source; the process is attached to `attached` (10.10.0.0/16, the compose networks of these tests), and
+ * `tunnel` holds the subnets of scantor-tunnel.
+ */
 function source(
   hosts: Record<string, string[] | Error>,
   subnets: string[] | Error = [],
   attached: string[] = ['10.10.0.0/16'],
+  tunnel: { subnets: string[] | Error } = { subnets: [] },
 ): TrustedProxySource & { lookups: string[] } {
   const lookups: string[] = []
   return {
@@ -36,6 +41,10 @@ function source(
     async untrustedSubnets() {
       if (subnets instanceof Error) throw subnets
       return subnets
+    },
+    async tunnelSubnets() {
+      if (tunnel.subnets instanceof Error) throw tunnel.subnets
+      return tunnel.subnets
     },
     attachedSubnets: () => attached,
   }
@@ -221,6 +230,90 @@ describe('TrustedProxies.isHostPeer (the tunnel peer, utils/tunnel.ts)', () => {
   })
 })
 
+describe('TrustedProxies.isUntrustedPeer (the platform peers the disclaimer listener refuses, security.md DSC-5)', () => {
+  it('is false for every peer before the first load, then true in the sandbox and scripts subnets, IPv4-mapped peers included', async () => {
+    const lookup = source({}, ['10.10.2.0/24', '10.10.3.0/24', 'fd00:3::/64'])
+    const proxies = new TrustedProxies([], lookup, log)
+    expect(proxies.isUntrustedPeer('10.10.2.9')).toBe(false)
+    await proxies.refresh()
+    for (const peer of ['10.10.2.9', '::ffff:10.10.2.9', '10.10.3.200', 'fd00:3::7']) expect(proxies.isUntrustedPeer(peer), peer).toBe(true)
+    for (const peer of ['10.10.1.5', '::ffff:10.10.1.5', 'fd00:4::7', '127.0.0.1', 'not an address', '', undefined]) {
+      expect(proxies.isUntrustedPeer(peer), String(peer)).toBe(false)
+    }
+    // No lookup of its own: the check reads what the resolver's refresh loaded.
+    expect(lookup.lookups).toEqual([])
+  })
+
+  it('never counts a gateway of an untrusted network: published-port visitors arrive from there (Docker Desktop, docker-proxy)', async () => {
+    const lookup: TrustedProxySource = {
+      ...source({}, ['10.10.2.0/24', 'fd00:3::/64']),
+      untrustedGateways: async () => ['10.10.2.1', 'fd00:3::1'],
+    }
+    const proxies = new TrustedProxies([], lookup, log)
+    await proxies.refresh()
+    for (const peer of ['10.10.2.1', '::ffff:10.10.2.1', 'fd00:3::1']) expect(proxies.isUntrustedPeer(peer), peer).toBe(false)
+    for (const peer of ['10.10.2.2', 'fd00:3::2']) expect(proxies.isUntrustedPeer(peer), peer).toBe(true)
+    // A gateway is still no trusted proxy.
+    expect(proxies.isTrusted('10.10.2.1')).toBe(false)
+  })
+
+  it('keeps the previous subnets when a load fails, and follows the next successful one', async () => {
+    let subnets: string[] | Error = ['10.10.2.0/24']
+    const lookup: TrustedProxySource = {
+      ...source({}),
+      untrustedSubnets: async () => {
+        if (subnets instanceof Error) throw subnets
+        return subnets
+      },
+    }
+    const proxies = new TrustedProxies([], lookup, log)
+    await proxies.refresh()
+    subnets = new Error('docker down')
+    await proxies.refresh()
+    expect(proxies.isUntrustedPeer('10.10.2.9')).toBe(true)
+    subnets = ['10.10.5.0/24']
+    await proxies.refresh()
+    expect(proxies.isUntrustedPeer('10.10.2.9')).toBe(false)
+    expect(proxies.isUntrustedPeer('10.10.5.9')).toBe(true)
+  })
+})
+
+describe('TrustedProxies.isTunnelNetworkPeer (the tunnel side without a tunnel URL, utils/tunnel.ts)', () => {
+  it('is true for any address in the scantor-tunnel subnets, false before they were first loaded', async () => {
+    expect(TUNNEL_NETWORK).toBe('scantor-tunnel')
+    const tunnel = { subnets: ['10.10.9.0/24', 'fd00:9::/64'] as string[] | Error }
+    const proxies = new TrustedProxies(['cloudflared'], source({ cloudflared: ['10.10.9.2'] }, [], ['10.10.0.0/16'], tunnel), log)
+    expect(proxies.isTunnelNetworkPeer('10.10.9.2')).toBe(false)
+    await proxies.refresh()
+    // A recreated cloudflared at another address of the network still counts, though its name was not looked up again.
+    expect(proxies.isTunnelNetworkPeer('10.10.9.77')).toBe(true)
+    expect(proxies.isTunnelNetworkPeer('::ffff:10.10.9.77')).toBe(true)
+    expect(proxies.isTunnelNetworkPeer('fd00:9::5')).toBe(true)
+    expect(proxies.isHostPeer('cloudflared', '10.10.9.77')).toBe(false)
+    for (const peer of ['10.10.1.5', 'fd00:8::5', 'not an address', '']) expect(proxies.isTunnelNetworkPeer(peer), peer).toBe(false)
+
+    // A failed load keeps the previous subnets; a network that is gone contributes nothing.
+    tunnel.subnets = new Error('daemon down')
+    await proxies.refresh()
+    expect(proxies.isTunnelNetworkPeer('10.10.9.77')).toBe(true)
+    tunnel.subnets = []
+    await proxies.refresh()
+    expect(proxies.isTunnelNetworkPeer('10.10.9.77')).toBe(false)
+  })
+
+  it('loads the subnets of the network scantor-tunnel from Docker', async () => {
+    const docker = {
+      getNetwork: (name: string) => ({
+        inspect: async () => {
+          if (name !== TUNNEL_NETWORK) throw Object.assign(new Error('no such network'), { statusCode: 404 })
+          return { IPAM: { Config: [{ Subnet: '172.30.0.0/16' }] } }
+        },
+      }),
+    }
+    expect(await networkSubnets(docker as never, [TUNNEL_NETWORK])).toEqual(['172.30.0.0/16'])
+  })
+})
+
 describe('attachedSubnetsOf', () => {
   it('lists the subnets of the network interfaces without loopback and IPv6 link-local ones', () => {
     const entry = (family: 'IPv4' | 'IPv6', cidr: string | null, internal = false, scopeid = 0) =>
@@ -243,12 +336,25 @@ describe('trustedProxyEntries and useTrustedProxies', () => {
 
   it('adds cloudflared whenever a tunnel URL is set, whatever SCANTOR_TRUST_PROXY says', () => {
     const tunnelUrl = 'https://tunnel.example.com'
+    const disclaimerUrl = null
     expect(TUNNEL_PROXY_HOST).toBe('cloudflared')
-    expect(trustedProxyEntries({ trustProxy: false, trustedProxies: ['traefik'], tunnelUrl: null })).toEqual([])
-    expect(trustedProxyEntries({ trustProxy: false, trustedProxies: ['traefik'], tunnelUrl })).toEqual(['cloudflared'])
-    expect(trustedProxyEntries({ trustProxy: true, trustedProxies: ['traefik', '10.0.0.0/8'], tunnelUrl: null })).toEqual(['traefik', '10.0.0.0/8'])
-    expect(trustedProxyEntries({ trustProxy: true, trustedProxies: ['traefik'], tunnelUrl })).toEqual(['traefik', 'cloudflared'])
-    expect(trustedProxyEntries({ trustProxy: true, trustedProxies: ['cloudflared', 'traefik'], tunnelUrl })).toEqual(['cloudflared', 'traefik'])
+    expect(trustedProxyEntries({ trustProxy: false, trustedProxies: ['traefik'], tunnelUrl: null, disclaimerUrl })).toEqual([])
+    expect(trustedProxyEntries({ trustProxy: false, trustedProxies: ['traefik'], tunnelUrl, disclaimerUrl })).toEqual(['cloudflared'])
+    expect(trustedProxyEntries({ trustProxy: true, trustedProxies: ['traefik', '10.0.0.0/8'], tunnelUrl: null, disclaimerUrl })).toEqual([
+      'traefik',
+      '10.0.0.0/8',
+    ])
+    expect(trustedProxyEntries({ trustProxy: true, trustedProxies: ['traefik'], tunnelUrl, disclaimerUrl })).toEqual(['traefik', 'cloudflared'])
+    expect(trustedProxyEntries({ trustProxy: true, trustedProxies: ['cloudflared', 'traefik'], tunnelUrl, disclaimerUrl })).toEqual(['cloudflared', 'traefik'])
+  })
+
+  it('adds cloudflared with a disclaimer URL alone: the tunnel may serve only the disclaimer page (TUN-9)', () => {
+    const disclaimerUrl = 'https://disclaimer.example.com'
+    expect(trustedProxyEntries({ trustProxy: false, trustedProxies: ['traefik'], tunnelUrl: null, disclaimerUrl })).toEqual(['cloudflared'])
+    expect(trustedProxyEntries({ trustProxy: true, trustedProxies: ['traefik'], tunnelUrl: null, disclaimerUrl })).toEqual(['traefik', 'cloudflared'])
+    expect(trustedProxyEntries({ trustProxy: false, trustedProxies: ['traefik'], tunnelUrl: 'https://tunnel.example.com', disclaimerUrl })).toEqual([
+      'cloudflared',
+    ])
   })
 
   it('trusts no proxy without SCANTOR_TRUST_PROXY and without a tunnel URL, and a resolver with the tunnel URL', () => {
@@ -260,5 +366,10 @@ describe('trustedProxyEntries and useTrustedProxies', () => {
     const proxies = useTrustedProxies()
     expect(proxies).toBeInstanceOf(TrustedProxies)
     expect(proxyTrust()).toBe(proxies!.isTrusted)
+  })
+
+  it('has a resolver with only a disclaimer URL', () => {
+    setConfigForTesting(parseConfig({ SCANTOR_TRUST_PROXY: 'false', SCANTOR_DISCLAIMER_URL: 'https://disclaimer.example.com' }).config)
+    expect(useTrustedProxies()).toBeInstanceOf(TrustedProxies)
   })
 })

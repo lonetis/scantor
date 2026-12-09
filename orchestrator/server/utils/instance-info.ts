@@ -1,3 +1,4 @@
+import type { PublishedDisclaimer } from '#shared/types/disclaimer'
 import type { AdminToolItem, InstanceInfo } from '#shared/types/instance'
 import { TOOL_TARGETS, type RequestOrigin, type ToolTarget } from '#shared/utils/enums'
 import { resolveMcpConfig, resolvePasskeyConfig } from './auth-policy'
@@ -38,8 +39,14 @@ export function toolUrl(config: Pick<Config, 'publicUrl' | 'domain'>, target: To
  * The info as seen through one origin: the MCP URL, MCP OAuth and passkeys follow the origin of the request; through
  * the tunnel URL the editor and presigned downloads are off and `wait` stays below Cloudflare's 125 s Proxy Read
  * Timeout. The admin tool links are the same for both origins: the UI sends admins to the public URL for them.
+ * `disclaimer` is the published disclaimer page (services/disclaimer/settings.ts `publishedDisclaimer`), or null.
  */
-export function buildInstanceInfo(config: Config, principal: UserPrincipal, origin: RequestOrigin = 'public'): InstanceInfo {
+export function buildInstanceInfo(
+  config: Config,
+  principal: UserPrincipal,
+  origin: RequestOrigin = 'public',
+  disclaimer: PublishedDisclaimer | null = null,
+): InstanceInfo {
   const mcp = resolveMcpConfig(config, origin)
   const viaTunnel = origin === 'tunnel'
   const info: InstanceInfo = {
@@ -47,6 +54,7 @@ export function buildInstanceInfo(config: Config, principal: UserPrincipal, orig
     origin,
     publicUrl: config.publicUrl,
     tunnelUrl: config.tunnelUrl,
+    disclaimer,
     editorUrl: config.editorUrl,
     mcpUrl: mcp.enabled ? mcp.resource : null,
     registryPublicHost: config.registryPublicHost,

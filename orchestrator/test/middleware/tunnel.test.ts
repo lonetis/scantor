@@ -3,9 +3,10 @@ import type { AddressInfo } from 'node:net'
 import { createApp, defineEventHandler, send, setResponseStatus, toNodeListener } from 'h3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Tunnel requests in the first middleware (docs/auth.md §1, §4.5; security.md TUN-1, TUN-2): 00.request answers a
-// mismatch with 421 and warns about it at most once a minute per kind, 01.tunnel refuses the internal prefixes with
-// 404 notFound, and everything else passes with the origin on the event context.
+// Tunnel requests in the first middleware (docs/auth.md §1, §4.5; security.md TUN-1, TUN-2, TUN-9, DSC-1): 00.request
+// answers a mismatch and the disclaimer host name with 421 and warns about a mismatch at most once a minute per kind,
+// 01.tunnel refuses the internal prefixes with 404 notFound, and everything else passes with the origin on the event
+// context.
 
 /** Socket peers the mocked resolver takes for cloudflared (and so also for a trusted proxy). */
 const tunnelPeers = new Set<string>()
@@ -13,7 +14,10 @@ const strip = (peer: string) => peer.replace(/^::ffff:/, '')
 
 vi.mock('../../server/utils/trusted-proxy', () => ({
   proxyTrust: () => (peer: string) => tunnelPeers.has(strip(peer)),
-  useTrustedProxies: () => ({ isHostPeer: (host: string, peer: string) => host === 'cloudflared' && tunnelPeers.has(strip(peer)) }),
+  useTrustedProxies: () => ({
+    isHostPeer: (host: string, peer: string) => host === 'cloudflared' && tunnelPeers.has(strip(peer)),
+    isTunnelNetworkPeer: (peer: string) => tunnelPeers.has(strip(peer)),
+  }),
 }))
 
 const { default: requestMiddleware } = await import('../../server/middleware/00.request')
@@ -25,17 +29,19 @@ const { configureLogger } = await import('../../server/utils/logger')
 
 const TUNNEL_HOST = 'tunnel.example.org'
 const PUBLIC_HOST = 'scantor.example.com'
+const DISCLAIMER_HOST = 'disclaimer.scantor.example.com'
 
 let server: Server | null = null
 let port = 0
 let lines: Record<string, unknown>[] = []
 
-function configure(tunnelUrl: string | null): void {
+function configure(tunnelUrl: string | null, disclaimerUrl: string | null = null): void {
   setConfigForTesting(
     parseConfig({
       SCANTOR_PUBLIC_URL: `https://${PUBLIC_HOST}`,
       SCANTOR_EDITOR_URL: 'https://editor.example.com',
       SCANTOR_TUNNEL_URL: tunnelUrl ?? '',
+      SCANTOR_DISCLAIMER_URL: disclaimerUrl ?? '',
     }).config,
   )
 }
@@ -183,6 +189,67 @@ describe('00.request', () => {
     expect((await get('/', { host: TUNNEL_HOST })).status).toBe(421)
     expect(warnings()).toHaveLength(3)
     expect(warnings()[2]).toMatchObject({ kind: 'tunnel host from another peer', path: '/' })
+  })
+})
+
+describe('00.request with a disclaimer URL', () => {
+  const DISCLAIMER_421 = 'Misdirected Request: the disclaimer page is served by its own listener.\n'
+
+  it.each([DISCLAIMER_HOST, `${DISCLAIMER_HOST}:443`, `${DISCLAIMER_HOST}:3000`, 'DISCLAIMER.scantor.example.com', `${DISCLAIMER_HOST}.`])(
+    'answers 421 for the disclaimer host name %s from any peer, before the tunnel classification',
+    async (host) => {
+      configure(`https://${TUNNEL_HOST}`, `https://${DISCLAIMER_HOST}`)
+      for (const path of ['/', '/api/info', '/mcp', '/_nuxt/entry.js']) {
+        const answer = await get(path, { host })
+        expect(answer.status, path).toBe(421)
+        expect(answer.contentType).toBe('text/plain; charset=utf-8')
+        expect(answer.text).toBe(DISCLAIMER_421)
+      }
+      // Also when a tunnel route sends the disclaimer host to this listener instead of :3002.
+      const tunneled = await throughTunnel('/api/info', { host })
+      expect(tunneled.status).toBe(421)
+      expect(tunneled.text).toBe(DISCLAIMER_421)
+      expect(lines.filter((line) => line.msg === 'request')).toEqual([])
+    },
+  )
+
+  it('compares a disclaimer URL written as an absolute name like the listener and the startup checks (utils/hostname.ts)', async () => {
+    configure(null, `https://${DISCLAIMER_HOST}.`)
+    for (const host of [DISCLAIMER_HOST, `${DISCLAIMER_HOST}.:443`]) expect((await get('/api/info', { host })).status, host).toBe(421)
+    expect((await get('/api/scans', { host: PUBLIC_HOST })).status).toBe(200)
+  })
+
+  it('leaves the dashboard host and other hosts alone', async () => {
+    configure(null, `https://${DISCLAIMER_HOST}`)
+    for (const host of [PUBLIC_HOST, 'other.scantor.example.com', `x.${DISCLAIMER_HOST}`]) {
+      const answer = await get('/api/scans', { host })
+      expect(answer.status, host).toBe(200)
+      expect(answer.body, host).toMatchObject({ reached: '/api/scans', origin: 'public' })
+    }
+  })
+
+  it('answers 421 for every request from the tunnel side without a tunnel URL, and warns once a minute (TUN-9)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2031-01-01T00:00:00Z'))
+    configure(null, `https://${DISCLAIMER_HOST}`)
+    for (const host of [PUBLIC_HOST, TUNNEL_HOST, 'evil.example']) {
+      const answer = await throughTunnel('/api/scans', { host })
+      expect(answer.status, host).toBe(421)
+      expect(answer.text).toBe('Misdirected Request: without a tunnel URL the Cloudflare Tunnel serves only the disclaimer page.\n')
+    }
+    const warnings = lines.filter((line) => line.level === 'warn')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatchObject({
+      msg: 'misdirected tunnel request refused with 421: without SCANTOR_TUNNEL_URL the tunnel serves only the disclaimer page, whose route must target http://orchestrator:3002',
+      kind: 'tunnel request without a tunnel URL',
+      host: PUBLIC_HOST,
+      path: '/api/scans',
+    })
+    // Every other peer is public.
+    tunnelPeers.clear()
+    const answer = await get('/api/scans', { host: PUBLIC_HOST })
+    expect(answer.status).toBe(200)
+    expect(answer.body).toMatchObject({ origin: 'public' })
   })
 })
 

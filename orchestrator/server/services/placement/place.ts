@@ -1,4 +1,5 @@
 import type { PendingReason } from '#shared/utils/enums'
+import { nodeEnforcesOptOut } from '../opt-outs/gate'
 import { cost, isActive, NodeView, reservedProcesses } from './node-view'
 import type { PlacementNode, PlacementPlan, PlacementScan, PlacementSnapshot, PlacementWorker } from './types'
 
@@ -26,6 +27,8 @@ const FILTERS: readonly Filter[] = [
       Object.entries(scan.settings.nodeSelector.labels).every(([key, value]) => node.labels[key] === value),
   },
   { reason: 'dindUnavailable', accepts: (node, worker) => !worker.privileged || node.info!.dindMode !== 'disabled' },
+  // After the filters that describe the scan, so optOutNotApplied names only nodes that would otherwise match.
+  { reason: 'optOutNotApplied', accepts: (node, _worker, _scan, _view, snapshot) => nodeEnforcesOptOut(node.optOut, snapshot.optOutRequiredRevision) },
   { reason: 'diskLow', accepts: (node, _worker, _scan, _view, snapshot) => node.info!.diskFreeBytes >= snapshot.minFreeDiskBytes },
   { reason: 'insufficientCapacity', accepts: (node, worker, _scan, view) => view.fits(node.id, worker.resources, worker.processes.desired, true) },
   {

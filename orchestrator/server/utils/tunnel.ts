@@ -14,6 +14,13 @@ import { useTrustedProxies } from './trusted-proxy'
  * other request is public. The classification is synchronous and memoized on the event, so the security headers of the
  * `request` hook and every middleware see the same answer.
  *
+ * With SCANTOR_DISCLAIMER_URL but without SCANTOR_TUNNEL_URL (security.md TUN-9) the tunnel serves only the disclaimer
+ * page, whose route targets the disclaimer listener on :3002: on this dashboard listener every request from cloudflared,
+ * or from any other address in a subnet of the network scantor-tunnel, is a mismatch. Only cloudflared and the
+ * orchestrator join that network, so the subnet rule refuses nothing else and still fails closed while the cached
+ * address of a recreated cloudflared is stale; in this mode no request causes a lookup. Without either URL every
+ * request is public, and no peer is looked up.
+ *
  * `nuxt dev` proxies every request over a unix socket without a peer address: there the Host alone decides, so in the
  * dev stack the classification is advisory (like the script runtime peer check of middleware/10.auth.ts); verify it
  * against the test stack. Requests of the MCP loopback listener (utils/loopback.ts) are always public.
@@ -47,21 +54,40 @@ export function isTunnelHost(host: string | undefined, tunnelUrl: string): boole
   return !!host && normalizeHost(host, 'https:') === new URL(tunnelUrl).host
 }
 
-/** Classifies a request once and memoizes the answer in `event.context.requestOrigin`; always public without a tunnel. */
+/**
+ * Whether a socket peer is cloudflared or lies in the tunnel network: the dashboard listener's mismatch without a tunnel
+ * URL. Every request asks, and nearly every peer misses, so a miss never refreshes the resolver: the subnet rule covers
+ * a recreated cloudflared, and the periodic refresh (10.components) its new address.
+ */
+function isTunnelSidePeer(peer: string | undefined): boolean {
+  if (!peer) return false
+  const proxies = useTrustedProxies()
+  return !!proxies && (proxies.isTunnelNetworkPeer(peer) || proxies.isHostPeer(TUNNEL_PROXY_HOST, peer))
+}
+
+/**
+ * Classifies a request once and memoizes the answer in `event.context.requestOrigin`; always public without a tunnel URL
+ * and without a disclaimer URL.
+ */
 export function classifyRequest(event: H3Event): RequestClassification {
-  const { tunnelUrl } = useConfig()
-  if (tunnelUrl === null) return 'public'
+  const { tunnelUrl, disclaimerUrl } = useConfig()
+  if (tunnelUrl === null && disclaimerUrl === null) return 'public'
   const cached = event.context.requestOrigin as RequestClassification | undefined
   if (cached) return cached
   let classification: RequestClassification = 'public'
   const socket = event.node.req.socket
   if (!isLoopbackListenerSocket(socket)) {
-    const hostIsTunnel = isTunnelHost(getRequestHeader(event, 'host'), tunnelUrl)
     const peer = socket?.remoteAddress
-    const proxies = useTrustedProxies()
-    // Only a request for the tunnel host refreshes cloudflared's address after a miss: ordinary traffic causes no lookups.
-    const fromTunnel = peer ? !!proxies?.isHostPeer(TUNNEL_PROXY_HOST, peer, hostIsTunnel) : !!import.meta.dev && hostIsTunnel
-    classification = hostIsTunnel && fromTunnel ? 'tunnel' : hostIsTunnel || fromTunnel ? 'mismatch' : 'public'
+    if (tunnelUrl === null) {
+      // The tunnel serves only the disclaimer page (TUN-9): nothing of this listener is reachable through it.
+      classification = isTunnelSidePeer(peer) ? 'mismatch' : 'public'
+    } else {
+      const hostIsTunnel = isTunnelHost(getRequestHeader(event, 'host'), tunnelUrl)
+      const proxies = useTrustedProxies()
+      // Only a request for the tunnel host refreshes cloudflared's address after a miss: ordinary traffic causes no lookups.
+      const fromTunnel = peer ? !!proxies?.isHostPeer(TUNNEL_PROXY_HOST, peer, hostIsTunnel) : !!import.meta.dev && hostIsTunnel
+      classification = hostIsTunnel && fromTunnel ? 'tunnel' : hostIsTunnel || fromTunnel ? 'mismatch' : 'public'
+    }
   }
   event.context.requestOrigin = classification
   return classification

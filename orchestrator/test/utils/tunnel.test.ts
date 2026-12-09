@@ -4,18 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseConfig, setConfigForTesting } from '../../server/utils/config'
 import { closeLoopbackListener, setLoopbackHandler, useLoopbackOrigin } from '../../server/utils/loopback'
 
-// The Cloudflare Tunnel classification (docs/auth.md §4.5, security.md TUN-1, TUN-2): a request is a tunnel request
-// only when its socket peer is cloudflared and its Host is the tunnel host; exactly one of the two is a mismatch.
+// The Cloudflare Tunnel classification (docs/auth.md §4.5, security.md TUN-1, TUN-2, TUN-9): a request is a tunnel
+// request only when its socket peer is cloudflared and its Host is the tunnel host; exactly one of the two is a
+// mismatch. With a disclaimer URL but no tunnel URL, every request from the tunnel side is a mismatch.
 
-/** The addresses the mocked resolver takes for cloudflared, and every question it was asked. */
+/** The addresses the mocked resolver takes for cloudflared and for the scantor-tunnel subnets, and every question it was asked. */
 const tunnelPeers = new Set<string>()
+const tunnelNetworkPeers = new Set<string>()
 const peerChecks: { host: string; peer: string; refreshOnMiss: boolean }[] = []
+const networkChecks: string[] = []
 
 vi.mock('../../server/utils/trusted-proxy', () => ({
   useTrustedProxies: () => ({
     isHostPeer: (host: string, peer: string, refreshOnMiss = false) => {
       peerChecks.push({ host, peer, refreshOnMiss })
       return host === 'cloudflared' && tunnelPeers.has(peer.replace(/^::ffff:/, ''))
+    },
+    isTunnelNetworkPeer: (peer: string) => {
+      networkChecks.push(peer)
+      return tunnelNetworkPeers.has(peer.replace(/^::ffff:/, ''))
     },
   }),
 }))
@@ -35,12 +42,20 @@ const {
 
 const PUBLIC_URL = 'https://scantor.example.com'
 const TUNNEL_URL = 'https://tunnel.example.org'
+const DISCLAIMER_URL = 'https://disclaimer.example.net'
 const CLOUDFLARED = '10.10.1.9'
 const OTHER_PEER = '10.10.1.5'
+/** an address in the scantor-tunnel subnet that the cached cloudflared address no longer matches (a recreated container) */
+const STALE_CLOUDFLARED = '10.10.9.7'
 
-function configure(tunnelUrl: string | null): void {
+function configure(tunnelUrl: string | null, disclaimerUrl: string | null = null): void {
   setConfigForTesting(
-    parseConfig({ SCANTOR_PUBLIC_URL: PUBLIC_URL, SCANTOR_EDITOR_URL: 'https://editor.example.com', SCANTOR_TUNNEL_URL: tunnelUrl ?? '' }).config,
+    parseConfig({
+      SCANTOR_PUBLIC_URL: PUBLIC_URL,
+      SCANTOR_EDITOR_URL: 'https://editor.example.com',
+      SCANTOR_TUNNEL_URL: tunnelUrl ?? '',
+      SCANTOR_DISCLAIMER_URL: disclaimerUrl ?? '',
+    }).config,
   )
 }
 
@@ -52,7 +67,11 @@ function event(host: string | undefined, peer: string | undefined): H3Event {
 beforeEach(() => {
   tunnelPeers.clear()
   tunnelPeers.add(CLOUDFLARED)
+  tunnelNetworkPeers.clear()
+  tunnelNetworkPeers.add(CLOUDFLARED)
+  tunnelNetworkPeers.add(STALE_CLOUDFLARED)
   peerChecks.length = 0
+  networkChecks.length = 0
 })
 
 afterEach(() => {
@@ -135,6 +154,47 @@ describe('classifyRequest', () => {
       }
     }
     expect(peerChecks).toEqual([])
+    expect(networkChecks).toEqual([])
+  })
+
+  it.each([
+    // host,                       peer,                          classification
+    ['disclaimer.example.net', CLOUDFLARED, 'mismatch'],
+    ['scantor.example.com', CLOUDFLARED, 'mismatch'],
+    ['scantor.example.com', `::ffff:${CLOUDFLARED}`, 'mismatch'],
+    [undefined, CLOUDFLARED, 'mismatch'],
+    ['scantor.example.com', STALE_CLOUDFLARED, 'mismatch'],
+    ['disclaimer.example.net', STALE_CLOUDFLARED, 'mismatch'],
+    ['scantor.example.com', OTHER_PEER, 'public'],
+    ['tunnel.example.org', OTHER_PEER, 'public'],
+    ['disclaimer.example.net', OTHER_PEER, 'public'],
+    [undefined, OTHER_PEER, 'public'],
+    ['scantor.example.com', undefined, 'public'],
+  ] as const)('with only a disclaimer URL, Host %s from %s is %s (TUN-9)', (host, peer, expected) => {
+    configure(null, DISCLAIMER_URL)
+    const request = event(host, peer)
+    expect(classifyRequest(request)).toBe(expected)
+    expect(requestOriginOf(request)).toBe('public')
+    expect(isTunnelRequest(request)).toBe(false)
+    // No request refreshes the resolver in this mode, a miss included.
+    expect(peerChecks.filter((check) => check.refreshOnMiss)).toEqual([])
+  })
+
+  it('with only a disclaimer URL, takes a stale cloudflared address in the tunnel subnet for the tunnel side without a lookup', () => {
+    configure(null, DISCLAIMER_URL)
+    tunnelPeers.clear()
+    expect(classifyRequest(event('scantor.example.com', STALE_CLOUDFLARED))).toBe('mismatch')
+    expect(peerChecks).toEqual([])
+    // A peer outside the subnet asks the resolver without a refresh after the miss: ordinary traffic causes no lookups,
+    // whatever its Host (the subnet rule and the periodic refresh cover a recreated cloudflared).
+    for (const host of ['scantor.example.com', 'disclaimer.example.net', 'tunnel.example.org', undefined]) {
+      expect(classifyRequest(event(host, OTHER_PEER))).toBe('public')
+    }
+    expect(peerChecks).toEqual(Array(4).fill({ host: 'cloudflared', peer: OTHER_PEER, refreshOnMiss: false }))
+    // Before the subnets are loaded, cloudflared's resolved address alone decides.
+    tunnelNetworkPeers.clear()
+    tunnelPeers.add(CLOUDFLARED)
+    expect(classifyRequest(event('scantor.example.com', CLOUDFLARED))).toBe('mismatch')
   })
 
   it.each([
@@ -222,6 +282,15 @@ describe('the MCP loopback listener', () => {
     tunnelPeers.add('127.0.0.1')
     expect(await classifyOnLoopback()).toBe('public')
     expect(peerChecks).toEqual([])
+  })
+
+  it('is always public with only a disclaimer URL, even from an address of the tunnel side', async () => {
+    configure(null, DISCLAIMER_URL)
+    tunnelPeers.add('127.0.0.1')
+    tunnelNetworkPeers.add('127.0.0.1')
+    expect(await classifyOnLoopback()).toBe('public')
+    expect(peerChecks).toEqual([])
+    expect(networkChecks).toEqual([])
   })
 })
 

@@ -19,15 +19,24 @@ import { TUNNEL_PROXY_HOST } from './tunnel'
  * the subnets of scantor-sandbox and scantor-scripts (UNTRUSTED_NETWORKS) are never trusted, whatever the list says.
  * The check itself is synchronous.
  *
- * While SCANTOR_TUNNEL_URL is set, the tunnel's compose service `cloudflared` is a trusted proxy too, whatever
- * SCANTOR_TRUST_PROXY says, and utils/tunnel.ts asks the same resolver whether a socket peer is cloudflared. Its name
- * counts only at addresses on a network the orchestrator is attached to (the subnet of one of its own interfaces:
- * `scantor-tunnel` in compose): while no container answers to it, Docker's DNS forwards the name to the host's
- * resolvers, and a LAN host called `cloudflared` must not become the tunnel's peer.
+ * While SCANTOR_TUNNEL_URL or SCANTOR_DISCLAIMER_URL is set, the tunnel's compose service `cloudflared` is a trusted
+ * proxy too, whatever SCANTOR_TRUST_PROXY says (the disclaimer listener keys its limits on the client address the tunnel
+ * forwards, security.md TUN-9, DSC-7), and utils/tunnel.ts asks the same resolver whether a socket peer is cloudflared.
+ * Its name counts only at addresses on a network the orchestrator is attached to (the subnet of one of its own
+ * interfaces: `scantor-tunnel` in compose): while no container answers to it, Docker's DNS forwards the name to the
+ * host's resolvers, and a LAN host called `cloudflared` must not become the tunnel's peer.
+ *
+ * The same refresh loads the subnets of the network `scantor-tunnel` (TUNNEL_NETWORK), which only cloudflared and the
+ * orchestrator join: with a disclaimer URL but no tunnel URL, utils/tunnel.ts refuses every peer in them on the
+ * dashboard listener, so a stale cached cloudflared address (a recreated container) still fails closed (TUN-9). The
+ * disclaimer listener asks the same instance whether a peer lies in UNTRUSTED_NETWORKS (isUntrustedPeer, DSC-5), so
+ * one refresh serves every check of these subnets.
  */
 
 export const REFRESH_MS = 30_000
 export const MISS_REFRESH_MS = 5_000
+/** The network of the Cloudflare Tunnel: only cloudflared and the orchestrator join it (docs/security.md TUN-6). */
+export const TUNNEL_NETWORK = 'scantor-tunnel'
 
 /** Answers whether a socket peer address is a trusted reverse proxy. */
 export type ProxyTrust = (peer: string) => boolean
@@ -39,6 +48,13 @@ export interface TrustedProxySource {
   resolve(host: string): Promise<string[]>
   /** The CIDR ranges that are never trusted (the subnets of UNTRUSTED_NETWORKS); [] when none of them exists. */
   untrustedSubnets(): Promise<string[]>
+  /**
+   * The gateway addresses of UNTRUSTED_NETWORKS. A peer at a gateway is the host, not a container: Docker's port
+   * publishing (docker-proxy, Docker Desktop) hands visitors of a published port to the orchestrator from there.
+   */
+  untrustedGateways?(): Promise<string[]>
+  /** The CIDR ranges of TUNNEL_NETWORK; [] when it does not exist. */
+  tunnelSubnets(): Promise<string[]>
   /** The CIDR ranges of this process's own non-loopback network interfaces: the networks it is attached to. */
   attachedSubnets(): string[]
 }
@@ -66,6 +82,8 @@ export class TrustedProxies {
   private readonly byHost = new Map<string, string[]>()
   private resolved = new Set<string>()
   private excluded = new BlockList()
+  private gateways = new Set<string>()
+  private tunnelNetwork: BlockList | null = null
   private refreshing: Promise<void> | null = null
   private lastRefresh = Number.NEGATIVE_INFINITY
   private readonly failures = new Map<string, string>()
@@ -104,7 +122,29 @@ export class TrustedProxies {
     return false
   }
 
-  /** Resolves the host names and the untrusted subnets again; concurrent calls share one refresh. Never throws. */
+  /**
+   * Whether a socket peer lies in a subnet of UNTRUSTED_NETWORKS (scantor-sandbox, scantor-scripts): a peer that runs
+   * platform code, which the disclaimer listener refuses (security.md DSC-5). False before the subnets were first
+   * loaded (the listener's submission limits still apply); a failed load keeps the previous subnets.
+   */
+  isUntrustedPeer(peer: string | undefined): boolean {
+    if (!peer) return false
+    const address = stripIpv4Mapped(peer)
+    const family = familyOf(address)
+    return family !== null && !this.gateways.has(address) && this.excluded.check(address, family)
+  }
+
+  /** Whether a socket peer lies in a subnet of TUNNEL_NETWORK; false before its subnets were first loaded. */
+  isTunnelNetworkPeer(peer: string): boolean {
+    const address = stripIpv4Mapped(peer)
+    const family = familyOf(address)
+    return family !== null && this.tunnelNetwork !== null && this.tunnelNetwork.check(address, family)
+  }
+
+  /**
+   * Resolves the host names and loads the untrusted and tunnel subnets again; concurrent calls share one refresh. Never
+   * throws.
+   */
   refresh(): Promise<void> {
     this.refreshing ??= this.load().finally(() => {
       this.refreshing = null
@@ -119,6 +159,14 @@ export class TrustedProxies {
       const list = new BlockList()
       for (const subnet of excluded) addRange(list, subnet)
       this.excluded = list
+    }
+    const gateways = await this.attempt('untrusted gateways', async () => (await this.source.untrustedGateways?.()) ?? [])
+    if (gateways) this.gateways = new Set(gateways.map(stripIpv4Mapped))
+    const tunnel = await this.attempt('tunnel subnets', () => this.source.tunnelSubnets())
+    if (tunnel) {
+      const list = new BlockList()
+      for (const subnet of tunnel) addRange(list, subnet)
+      this.tunnelNetwork = list
     }
     // A failed lookup keeps the host's previous addresses; a host that does not resolve has none. cloudflared keeps
     // only its addresses on an attached network (the operator's entries may name proxies elsewhere).
@@ -177,6 +225,22 @@ export async function networkSubnets(docker: Pick<Docker, 'getNetwork'>, network
   return [...new Set(subnets.flat())]
 }
 
+/** The IPAM gateway addresses of `networks`; a network that does not exist (404) contributes nothing. */
+export async function networkGateways(docker: Pick<Docker, 'getNetwork'>, networks: readonly string[]): Promise<string[]> {
+  const gateways = await Promise.all(
+    networks.map(async (name) => {
+      try {
+        const network = await docker.getNetwork(name).inspect()
+        return ((network.IPAM?.Config ?? []) as { Gateway?: string }[]).flatMap((config) => (config.Gateway ? [config.Gateway] : []))
+      } catch (error) {
+        if (isStatus(error, 404)) return []
+        throw error
+      }
+    }),
+  )
+  return [...new Set(gateways.flat())]
+}
+
 /** DNS through the system resolver (Docker's embedded DNS in compose) and the IPAM subnets of UNTRUSTED_NETWORKS. */
 export const systemProxySource: TrustedProxySource = {
   async resolve(host) {
@@ -189,6 +253,8 @@ export const systemProxySource: TrustedProxySource = {
     }
   },
   untrustedSubnets: () => networkSubnets(useDocker(), UNTRUSTED_NETWORKS),
+  untrustedGateways: () => networkGateways(useDocker(), UNTRUSTED_NETWORKS),
+  tunnelSubnets: () => networkSubnets(useDocker(), [TUNNEL_NETWORK]),
   attachedSubnets: () => attachedSubnetsOf(networkInterfaces()),
 }
 
@@ -200,22 +266,30 @@ export function attachedSubnetsOf(interfaces: ReturnType<typeof networkInterface
     .map((entry) => entry.cidr!)
 }
 
-/** The trusted proxy entries: SCANTOR_TRUSTED_PROXIES with SCANTOR_TRUST_PROXY=true, plus cloudflared with a tunnel URL. */
-export function trustedProxyEntries(config: Pick<Config, 'trustProxy' | 'trustedProxies' | 'tunnelUrl'>): string[] {
-  return [...new Set([...(config.trustProxy ? config.trustedProxies : []), ...(config.tunnelUrl !== null ? [TUNNEL_PROXY_HOST] : [])])]
+/** Whether the Cloudflare Tunnel can be in use: a tunnel URL, or a disclaimer URL the tunnel may serve (TUN-9). */
+function tunnelConfigured(config: Pick<Config, 'tunnelUrl' | 'disclaimerUrl'>): boolean {
+  return config.tunnelUrl !== null || config.disclaimerUrl !== null
+}
+
+/**
+ * The trusted proxy entries: SCANTOR_TRUSTED_PROXIES with SCANTOR_TRUST_PROXY=true, plus cloudflared with a tunnel URL or
+ * a disclaimer URL.
+ */
+export function trustedProxyEntries(config: Pick<Config, 'trustProxy' | 'trustedProxies' | 'tunnelUrl' | 'disclaimerUrl'>): string[] {
+  return [...new Set([...(config.trustProxy ? config.trustedProxies : []), ...(tunnelConfigured(config) ? [TUNNEL_PROXY_HOST] : [])])]
 }
 
 let instance: TrustedProxies | null = null
 
-/** The process-wide trusted proxies, or null when SCANTOR_TRUST_PROXY=false and SCANTOR_TUNNEL_URL is empty. */
+/** The process-wide trusted proxies, or null when SCANTOR_TRUST_PROXY=false and neither a tunnel nor a disclaimer URL is set. */
 export function useTrustedProxies(): TrustedProxies | null {
   const config = useConfig()
-  if (!config.trustProxy && config.tunnelUrl === null) return null
+  if (!config.trustProxy && !tunnelConfigured(config)) return null
   instance ??= new TrustedProxies(trustedProxyEntries(config), systemProxySource, useLogger('trusted-proxy'))
   return instance
 }
 
-/** The check that computeClientIp needs: no proxy at all without SCANTOR_TRUST_PROXY=true or a tunnel URL. */
+/** The check that computeClientIp needs: no proxy at all without SCANTOR_TRUST_PROXY=true, a tunnel or a disclaimer URL. */
 export function proxyTrust(): ProxyTrust {
   return useTrustedProxies()?.isTrusted ?? TRUST_NO_PROXY
 }

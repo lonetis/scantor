@@ -19,8 +19,14 @@ class WorkerStore extends FakeCollection<WorkerDoc> {
 const nodes = new FakeCollection<NodeDoc>('nodes')
 const events = new FakeCollection<EventDoc>('events')
 const workers = new WorkerStore('workers')
+const blocklistMeta = new FakeCollection('meta')
 vi.mock('../../../server/utils/mongo', () => ({
-  useCollections: () => ({ nodes: nodes.asCollection(), events: events.asCollection(), workers: workers.asCollection() }),
+  useCollections: () => ({
+    nodes: nodes.asCollection(),
+    events: events.asCollection(),
+    workers: workers.asCollection(),
+    blocklistMeta: blocklistMeta.asCollection(),
+  }),
 }))
 
 const { deleteNodeDaemonOverrides, getNode, listNodes, revokeNodeToken, updateNode, updateNodeDaemonOverrides } =
@@ -304,6 +310,7 @@ describe('assignments', () => {
     registryPort: 5000,
     registryPublicHost: 'registry.example.com',
     workerCapAdd: [],
+    optOutEnforcement: 'strict' as const,
   }
 
   it('carry the complete overrides of the polling instance', async () => {

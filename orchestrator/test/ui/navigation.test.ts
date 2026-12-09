@@ -16,8 +16,25 @@ describe('sidebar navigation (docs/ui.md §3.2)', () => {
       ['Admin', 'Nodes', '/admin/nodes', 'i-lucide-server'],
       ['Admin', 'Users', '/admin/users', 'i-lucide-users'],
       ['Admin', 'Groups', '/admin/groups', 'i-lucide-group'],
+      ['Admin', 'Disclaimer', '/admin/disclaimer', 'i-lucide-scroll-text'],
+      ['Admin', 'Opt-outs', '/admin/opt-outs', 'i-lucide-shield-ban'],
       ['Admin', 'Admin tools', '/admin/tools', 'i-lucide-wrench'],
     ])
+  })
+
+  it('badges the offline nodes and the pending opt-out requests, and shows both opt-out pages to admins only', () => {
+    const links = SIDEBAR_GROUPS.flatMap((group) => group.links)
+    expect(links.filter((link) => link.badge).map((link) => [link.to, link.badge])).toEqual([
+      ['/scans', 'activeScans'],
+      ['/admin/nodes', 'offlineNodes'],
+      ['/admin/opt-outs', 'pendingOptOuts'],
+    ])
+    for (const to of ['/admin/disclaimer', '/admin/opt-outs']) {
+      expect(links.find((link) => link.to === to)?.visible, to).toBe('admin')
+    }
+    const userLinks = visibleGroups({ isAdmin: false, editorEnabled: true }).flatMap((group) => group.links.map((link) => link.to))
+    expect(userLinks).not.toContain('/admin/disclaimer')
+    expect(userLinks).not.toContain('/admin/opt-outs')
   })
 
   it('hides the admin group from users and the editor without the feature', () => {
@@ -34,7 +51,14 @@ describe('sidebar navigation (docs/ui.md §3.2)', () => {
     const tunnel = visibleGroups({ isAdmin: true, editorEnabled: true, isTunnel: true })
     expect(tunnel.map((group) => group.label)).toEqual(['Workspace', 'Access', 'Admin'])
     expect(labels(tunnel)).not.toContain('Editor')
-    expect(tunnel.find((group) => group.label === 'Admin')!.links.map((link) => link.label)).toEqual(['Nodes', 'Users', 'Groups', 'Admin tools'])
+    expect(tunnel.find((group) => group.label === 'Admin')!.links.map((link) => link.label)).toEqual([
+      'Nodes',
+      'Users',
+      'Groups',
+      'Disclaimer',
+      'Opt-outs',
+      'Admin tools',
+    ])
     // The same links as on the public URL apart from the editor.
     expect(labels(tunnel)).toEqual(labels(visibleGroups({ isAdmin: true, editorEnabled: true })).filter((label) => label !== 'Editor'))
     expect(labels(visibleGroups({ isAdmin: true, editorEnabled: true, isTunnel: false }))).toContain('Editor')

@@ -1,3 +1,4 @@
+import { OPT_OUT_SUBMISSION_OUTCOMES, type OptOutSubmissionOutcome } from '#shared/utils/enums'
 import { MetricsRegistry } from './registry'
 
 /*
@@ -62,6 +63,16 @@ export const registryGcLastSuccessTimestamp = m.gauge(
   'scantor_registry_gc_last_success_timestamp_seconds',
   'Unix time of the last successful registry garbage collection',
 )
+export const optOutRequestsByState = m.gauge('scantor_opt_out_requests', 'Opt-out requests by state', ['state'])
+export const optOutsByKind = m.gauge('scantor_opt_outs', 'Opt-outs by kind', ['kind'])
+export const optOutSubmissions = m.counter('scantor_opt_out_submissions_total', 'Submissions of the opt-out form by outcome', ['outcome'])
+export const nodeOptOutApplied = m.gauge(
+  'scantor_node_opt_out_applied',
+  '1 while an online node enforces the current opt-out list (whatever the enforcement mode), else 0',
+  ['node'],
+)
+// Every outcome is exported from the start, so a rate over a quiet form is 0 rather than missing.
+for (const outcome of OPT_OUT_SUBMISSION_OUTCOMES) optOutSubmissions.inc({ outcome }, 0)
 
 // ── recording helpers for other areas ──────────────────────────────────────
 
@@ -77,4 +88,9 @@ export function setHelpersRunning(count: number): void {
 
 export function observeHelperRun(op: string, outcome: 'ok' | 'error' | 'timeout' | (string & {}), seconds: number): void {
   helperDuration.observe({ op, outcome }, seconds)
+}
+
+/** The disclaimer listener counts every opt-out form submission by its outcome. */
+export function recordOptOutSubmission(outcome: OptOutSubmissionOutcome): void {
+  optOutSubmissions.inc({ outcome })
 }

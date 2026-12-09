@@ -8,7 +8,10 @@ import {
   EVENT_LEVELS,
   EXPORT_STATES,
   JOB_STATES,
+  NODE_OPT_OUT_STATES,
   NODE_STATES,
+  OPT_OUT_REQUEST_STATES,
+  OPT_OUT_RESOLUTION_STATES,
   REVISION_STATES,
   SCAN_STATES,
   SCHEDULING_STATES,
@@ -36,6 +39,9 @@ const EXPECTED: Record<StatusKind, Record<string, string>> = {
   editor: { starting: 'info', running: 'success', stopping: 'warning', stopped: 'neutral' },
   conditionSeverity: { info: 'info', warning: 'warning', error: 'error' },
   eventLevel: { info: 'info', warning: 'warning', error: 'error' },
+  optOutRequest: { pending: 'warning', approved: 'success', rejected: 'neutral' },
+  optOutResolution: { pending: 'neutral', resolved: 'success', failed: 'error' },
+  nodeOptOut: { applied: 'success', failed: 'error', disabled: 'neutral' },
 }
 
 describe('statusMeta', () => {
@@ -67,6 +73,15 @@ describe('statusMeta', () => {
     }
   })
 
+  it('uses the icons of the spec table for opt-out requests and resolutions', () => {
+    expect(['pending', 'approved', 'rejected'].map((state) => statusMeta('optOutRequest', state).icon)).toEqual(['i-lucide-clock', 'i-lucide-check', 'i-lucide-x'])
+    expect(['pending', 'resolved', 'failed'].map((state) => statusMeta('optOutResolution', state).icon)).toEqual([
+      'i-lucide-clock',
+      'i-lucide-check',
+      'i-lucide-circle-alert',
+    ])
+  })
+
   it('renders unknown and missing states as neutral with the raw text', () => {
     expect(statusMeta('scan', 'exploded')).toEqual({ color: 'neutral', icon: 'i-lucide-circle-dashed', label: 'exploded', pulse: false })
     expect(statusMeta('job', null).label).toBe('unknown')
@@ -90,6 +105,9 @@ describe('statusMeta', () => {
       ['editor', EDITOR_STATES],
       ['conditionSeverity', SEVERITIES],
       ['eventLevel', EVENT_LEVELS],
+      ['optOutRequest', OPT_OUT_REQUEST_STATES],
+      ['optOutResolution', OPT_OUT_RESOLUTION_STATES],
+      ['nodeOptOut', NODE_OPT_OUT_STATES],
     ]
     for (const [kind, states] of coverage) {
       for (const state of states) expect(STATUS_STATES[kind], `${kind}/${state}`).toContain(state)

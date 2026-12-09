@@ -1,11 +1,13 @@
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { SCRIPT_RUN_MAX_TIMEOUT_MS } from '#shared/schemas/scripts'
-import { ORCHESTRATOR_COMPONENTS, type OrchestratorComponent } from '#shared/utils/enums'
+import { isDnsServer } from '#shared/utils/dns-servers'
+import { OPT_OUT_ENFORCEMENT_MODES, ORCHESTRATOR_COMPONENTS, type OptOutEnforcementMode, type OrchestratorComponent } from '#shared/utils/enums'
 import { isRpIdFor } from './auth-policy'
 import { normalizeHost } from './client-ip'
 import { parseBoolean, parseByteSize, parseDuration, parseInteger, parseList } from './env-values'
-import { evaluateStartupGuard, type StartupGuardResult } from './startup-guard'
+import { comparableHostname } from './hostname'
+import { evaluateStartupGuard, isLoopbackHost, type StartupGuardResult } from './startup-guard'
 
 // The orchestrator's only reader of process.env (docs/architecture.md §10). Every variable comes from
 // .env.example, where it is documented with its default; the defaults below mirror that file. Invalid values of
@@ -198,6 +200,18 @@ export interface Config {
   // notifications
   /** base URL of the ntfy server for push notifications; null disables them */
   ntfyUrl: string | null
+  // disclaimer page and opt-outs
+  /** origin of the disclaimer page (served on container port 3002); null = no disclaimer page */
+  disclaimerUrl: string | null
+  optOutEnforcement: OptOutEnforcementMode
+  /** DNS servers of the opt-out refresh (ip, ip:port or [v6]:port); empty = the system resolver */
+  optOutDnsServers: string[]
+  /** base URL of the RIPEstat Data API, which expands opted-out AS numbers */
+  optOutAsnUrl: string
+  /** days a decided opt-out request is kept; 0 keeps it forever */
+  optOutRequestRetentionDays: number
+  /** accepted opt-out requests per client network and hour (four times as many per client block) */
+  optOutSubmissionLimit: number
 }
 
 // ── value schemas ─────────────────────────────────────────────────────────────
@@ -298,7 +312,7 @@ const hostname = () =>
     .pipe(z.string().regex(HOSTNAME, 'must be a DNS host name'))
 
 /** The fixed Traefik hosts below SCANTOR_DOMAIN (docs/deployment.md §7.3), which the dashboard subdomain must not take. */
-export const FIXED_TRAEFIK_SUBDOMAINS = ['editor', 's3', 'registry', 'amqp', 'mongo', 'rabbitmq', 'mongo-express', 'rustfs', 'traefik'] as const
+export const FIXED_TRAEFIK_SUBDOMAINS = ['editor', 'disclaimer', 's3', 'registry', 'amqp', 'mongo', 'rabbitmq', 'mongo-express', 'rustfs', 'traefik'] as const
 
 const dashboardSubdomain = () =>
   z
@@ -372,6 +386,9 @@ function parseProxyEntry(entry: string): string {
 }
 
 const proxyList = () => fromParser((value) => [...new Set(parseList(value).map(parseProxyEntry))])
+
+/** DNS servers (shared/utils/dns-servers.ts syntax and unicast rules; private servers allowed), at most 8. */
+const dnsServers = () => fromParser(parseList).pipe(z.array(z.string().refine(isDnsServer, 'must be an IP address, ip:port or [v6]:port')).max(8))
 
 const httpsOrigins = () =>
   fromParser((value) =>
@@ -583,6 +600,14 @@ const VARIABLES = {
 
   // An invalid value aborts startup: falling back to the default would send notifications to the public ntfy.sh.
   ntfyUrl: v('SCANTOR_NTFY_URL', 'https://ntfy.sh', optionalBaseUrl(), true),
+
+  disclaimerUrl: v('SCANTOR_DISCLAIMER_URL', '', optionalOriginUrl(['http:', 'https:']), true),
+  // An invalid value aborts startup: a deployment runs in the enforcement mode it asked for or not at all.
+  optOutEnforcement: v('SCANTOR_OPT_OUT_ENFORCEMENT', 'strict', oneOf(OPT_OUT_ENFORCEMENT_MODES), true),
+  optOutDnsServers: v('SCANTOR_OPT_OUT_DNS_SERVERS', '', dnsServers()),
+  optOutAsnUrl: v('SCANTOR_OPT_OUT_ASN_URL', 'https://stat.ripe.net', baseUrl()),
+  optOutRequestRetentionDays: v('SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS', '90', integer(0, 3650)),
+  optOutSubmissionLimit: v('SCANTOR_OPT_OUT_SUBMISSION_LIMIT', '5', integer(1, 100_000)),
 } satisfies { [K in keyof Config]: VariableSpec<Config[K]> }
 
 /** Every environment variable the orchestrator reads, for documentation checks (tests/scripts/lint-env.mjs). */
@@ -644,6 +669,55 @@ function crossValidate(config: Config): ConfigIssue[] {
     }
   }
   issues.push(...tunnelIssues(config))
+  issues.push(...disclaimerIssues(config))
+  return issues
+}
+
+/**
+ * The host name of a URL as the disclaimer listener and the dashboard's 421 rule compare it (utils/hostname.ts):
+ * lowercase (opaque hosts of amqp: URLs keep their case), IPv6 brackets and a trailing dot stripped, no port.
+ */
+function hostnameOf(url: string): string {
+  return comparableHostname(new URL(url).hostname)
+}
+
+/**
+ * The disclaimer URL (docs/deployment.md §10.3) is served by its own listener, which accepts only its host name, and the
+ * dashboard listener answers 421 for that host name: it must differ from every other host name of the master, compared
+ * as host names because the same page is reached on several ports (Traefik, the tunnel, the direct port). Below
+ * SCANTOR_DOMAIN, Traefik routes only disclaimer.<domain> to it.
+ */
+function disclaimerIssues(config: Config): ConfigIssue[] {
+  if (config.disclaimerUrl === null) return []
+  const variable = 'SCANTOR_DISCLAIMER_URL'
+  const url = new URL(config.disclaimerUrl)
+  const hostname = hostnameOf(config.disclaimerUrl)
+  const issues: ConfigIssue[] = []
+  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+    issues.push({ variable, message: 'must use https (http only for localhost and *.localhost)' })
+  }
+  for (const [name, other] of [
+    ['SCANTOR_PUBLIC_URL', config.publicUrl],
+    ['SCANTOR_EDITOR_URL', config.editorUrl],
+    ['SCANTOR_TUNNEL_URL', config.tunnelUrl],
+    ['SCANTOR_S3_PUBLIC_URL', config.s3PublicUrl],
+    ['SCANTOR_AMQP_PUBLIC_URL', config.amqpPublicUrl],
+    ['SCANTOR_REGISTRY_PUBLIC_HOST', `http://${config.registryPublicHost}`],
+  ] as const) {
+    if (other !== null && hostnameOf(other) === hostname) {
+      issues.push({ variable, message: `must have another host name than ${name} (in development use http://disclaimer.localhost:3002)` })
+    }
+  }
+  if (config.domain !== null) {
+    const subdomains = [
+      ...(config.dashboardSubdomain === null ? [] : [config.dashboardSubdomain]),
+      ...FIXED_TRAEFIK_SUBDOMAINS.filter((subdomain) => subdomain !== 'disclaimer'),
+    ]
+    const otherTraefikHosts = [config.domain, ...subdomains.map((subdomain) => `${subdomain}.${config.domain}`)]
+    if (otherTraefikHosts.includes(hostname)) {
+      issues.push({ variable, message: "must not be another of Traefik's hosts below SCANTOR_DOMAIN (use disclaimer.<domain>)" })
+    }
+  }
   return issues
 }
 
@@ -651,12 +725,20 @@ function crossValidate(config: Config): ConfigIssue[] {
  * The tunnel URL (docs/deployment.md §10.2) needs a DNS host of its own: utils/tunnel.ts tells tunnel requests apart by
  * their Host, so it must differ from the public and editor origins (compared as Host headers) and from Traefik's hosts.
  * Without a tunnel URL, requests from cloudflared count as public, so the profile alone would serve every route through
- * the tunnel, the node and admin tool APIs included.
+ * the tunnel, the node and admin tool APIs included; only a disclaimer URL lets the profile run without one (the tunnel
+ * then serves only the disclaimer page, and cloudflared's requests to the dashboard listener are refused).
  */
 function tunnelIssues(config: Config): ConfigIssue[] {
   const variable = 'SCANTOR_TUNNEL_URL'
   if (config.tunnelUrl === null) {
-    return config.composeProfiles.includes('cloudflare-tunnel') ? [{ variable, message: 'must be set while COMPOSE_PROFILES contains cloudflare-tunnel' }] : []
+    return config.composeProfiles.includes('cloudflare-tunnel') && config.disclaimerUrl === null
+      ? [
+          {
+            variable,
+            message: 'must be set while COMPOSE_PROFILES contains cloudflare-tunnel (or set SCANTOR_DISCLAIMER_URL to tunnel only the disclaimer page)',
+          },
+        ]
+      : []
   }
   const url = new URL(config.tunnelUrl)
   const hostname = url.hostname.replace(/^\[|\]$/g, '')
@@ -711,6 +793,7 @@ export function loadBootConfiguration(): BootConfiguration {
     publicUrl: config.publicUrl,
     editorUrl: config.editorUrl,
     tunnelUrl: config.tunnelUrl,
+    disclaimerUrl: config.disclaimerUrl,
     bindAddress: config.bindAddress,
     adminBindAddress: config.adminBindAddress,
     composeProfiles: config.composeProfiles,

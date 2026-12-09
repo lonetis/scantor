@@ -11,7 +11,8 @@ import { DAEMON_CONFIG_REPORT, daemonConfigDoc, NODE_ID, nodeDoc, RESOLVER_REPOR
 // of a previous instance (node.daemonOverridesCleared); status stores them for the lease holder only and keeps them
 // when a report carries none; an invalid sub-report is stored as null and never fails the heartbeat; resolver state
 // changes are recorded as node.resolverFailed and node.resolverReady, also when the resolver recovers through
-// `starting` or a daemon restart, and once when two reports overlap.
+// `starting` or a daemon restart, and once when two reports overlap. The opt-out table (docs/nodes.md §9.4) is stored
+// the same way; its state changes are node.optOutFailed and node.optOutApplied.
 
 const nodes = new FakeCollection<NodeDoc>('nodes')
 const events = new FakeCollection<EventDoc>('events')
@@ -51,7 +52,7 @@ function stored(): NodeDoc {
   return structuredClone(nodes.docs[0]) as unknown as NodeDoc
 }
 
-function hello(instanceId: string, extra: { daemonConfig?: unknown; resolver?: unknown } = {}): NodeHelloBody {
+function hello(instanceId: string, extra: { daemonConfig?: unknown; resolver?: unknown; optOut?: unknown } = {}): NodeHelloBody {
   return {
     instanceId,
     version: '1.4.0',
@@ -68,13 +69,14 @@ function hello(instanceId: string, extra: { daemonConfig?: unknown; resolver?: u
       maxWorkers: 16,
       egressDenyApplied: true,
       ...('resolver' in extra ? { resolver: extra.resolver } : {}),
+      ...('optOut' in extra ? { optOut: extra.optOut } : {}),
     },
     containers: [],
     ...('daemonConfig' in extra ? { daemonConfig: extra.daemonConfig } : {}),
   }
 }
 
-function status(instanceId: string, extra: { daemonConfig?: unknown; resolver?: unknown } = {}): NodeStatusBody {
+function status(instanceId: string, extra: { daemonConfig?: unknown; resolver?: unknown; optOut?: unknown } = {}): NodeStatusBody {
   return {
     instanceId,
     appliedRev: 42,
@@ -88,6 +90,7 @@ function status(instanceId: string, extra: { daemonConfig?: unknown; resolver?: 
       maxWorkers: 16,
       egressDenyApplied: true,
       ...('resolver' in extra ? { resolver: extra.resolver } : {}),
+      ...('optOut' in extra ? { optOut: extra.optOut } : {}),
     },
     workers: [],
     ...('daemonConfig' in extra ? { daemonConfig: extra.daemonConfig } : {}),
@@ -305,5 +308,62 @@ describe('status', () => {
     await handleStatus(before, status(OLD, { resolver: resolverIn('failed') }), settings, recordingLogger())
     await handleStatus(before, status(OLD, { resolver: resolverIn('failed') }), settings, recordingLogger())
     expect(events.docs.map((event) => event.type)).toEqual(['node.online', 'node.resolverFailed'])
+  })
+})
+
+describe('opt-out table reports', () => {
+  const optOutIn = (state: string, extra: Record<string, unknown> = {}) => ({
+    state,
+    revision: 7,
+    sha256: null,
+    v4: 2,
+    v6: 0,
+    domains: 1,
+    error: null,
+    networks: ['scantor-workers'],
+    ...extra,
+  })
+  const optOutEvents = () => events.docs.map((event) => String(event.type)).filter((type) => type.startsWith('node.optOut'))
+
+  it('a hello replaces the stored table: a daemon that does not know the list yet leaves none behind', async () => {
+    await handleHello(principal, hello(OLD, { optOut: optOutIn('applied') }), config, recordingLogger())
+    expect(stored().info?.optOut).toMatchObject({ state: 'applied', revision: 7, networks: ['scantor-workers'] })
+    expect(stored().info?.optOut?.since).toBeInstanceOf(Date)
+    await handleHello(principal, hello(NEW), config, recordingLogger())
+    expect(stored().info).not.toHaveProperty('optOut')
+  })
+
+  it('a status merges a sent table and keeps the stored one otherwise; an invalid one is stored as null', async () => {
+    await handleStatus(stored(), status(OLD, { optOut: optOutIn('applied', { networks: ['scantor-egress', 'scantor-sandbox'] }) }), settings, recordingLogger())
+    expect(stored().info?.optOut).toMatchObject({ state: 'applied', networks: ['scantor-egress', 'scantor-sandbox'] })
+    await handleStatus(stored(), status(OLD), settings, recordingLogger())
+    expect(stored().info?.optOut).toMatchObject({ state: 'applied', revision: 7 })
+    const response = await handleStatus(stored(), status(OLD, { optOut: optOutIn('pending') }), settings, recordingLogger())
+    expect(response.rev).toBe(42)
+    expect(stored().info?.optOut).toBeNull()
+  })
+
+  it('records failures and recoveries, not a stale list next to applied', async () => {
+    const report = (state: string, extra: Record<string, unknown> = {}) =>
+      handleStatus(stored(), status(OLD, { optOut: optOutIn(state, extra) }), settings, recordingLogger())
+    await report('applied')
+    await report('applied', { error: 'fetchFailed' })
+    await report('failed', { error: 'nftFailed' })
+    await report('failed', { error: 'nftFailed' })
+    await report('applied', { revision: 8 })
+    expect(optOutEvents()).toEqual(['node.optOutFailed', 'node.optOutApplied'])
+    expect(events.docs.find((event) => event.type === 'node.optOutFailed')).toMatchObject({
+      level: 'warning',
+      nodeId: NODE_ID,
+      userId: null,
+      data: { error: 'nftFailed' },
+    })
+  })
+
+  it('records nothing for a recovery across a daemon restart', async () => {
+    await handleStatus(stored(), status(OLD, { optOut: optOutIn('failed', { error: 'noNft' }) }), settings, recordingLogger())
+    await handleHello(principal, hello(NEW), config, recordingLogger())
+    await handleStatus(stored(), status(NEW, { optOut: optOutIn('applied') }), settings, recordingLogger())
+    expect(optOutEvents()).toEqual(['node.optOutFailed'])
   })
 })

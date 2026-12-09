@@ -5,13 +5,15 @@ import type { TestRunState } from '#shared/utils/enums'
 import type { BuildErrorDoc, DescriptionDoc, FileRefDoc, JobDoc, TaskDoc, TestRunDoc, UploadDoc } from '../../types/documents'
 import { useDocker } from '../../utils/docker'
 import { ApiError } from '../../utils/errors'
-import { FatalJobError, type JobContext, type JobKindDefinition } from '../../utils/jobs'
+import { FatalJobError, type JobContext, JobDeferredError, type JobKindDefinition } from '../../utils/jobs'
 import { useCollections } from '../../utils/mongo'
 import { getObjectStream, putObject, safeName, uploadStream } from '../../utils/s3'
 import { maskSecrets } from '../../utils/secrets'
 import { spacePolicy } from '../../utils/spaces'
 import { validateConfigs } from '../configs/validate'
 import { referencedUploadIds } from '../catalog/estimate'
+import { publishedDisclaimerUrl } from '../disclaimer/settings'
+import { builtInOptOutGate, OPT_OUT_TEST_RUN_WAIT_MS, optOutGateMessage } from '../opt-outs/gate'
 import { reserveStorage } from '../runtime/uploads'
 import { pipelineEnv, runtimeBinary } from '../pipeline/binary'
 import { LineSplitter, platformError, type PipelineEvent } from '../pipeline/events'
@@ -33,6 +35,9 @@ import { apiTestRun, isTestRunSettled, toApiTestRunAnalysis } from './mappers'
 // `scantor-t-<id>` container on scantor-egress, and maps its events to `testRunAnalyses`, the S3 logs, the files (they
 // count against the space's storage quota) and the SSE stream. The whole run is bounded by SCANTOR_TEST_RUN_TIMEOUT.
 // Failures end the test run `failed` with BuildErrors; the job itself only fails for platform problems outside the run.
+// In strict opt-out enforcement a test run waits (deferred, at most OPT_OUT_TEST_RUN_WAIT_MS) until the built-in node
+// enforces the required blocklist revision on scantor-egress, and checks it again right before its container starts,
+// waiting there as long again (in-process: a deferral would build again) for a revision that advanced during the build.
 
 const TEST_RUN_WAIT_MS = 10_000
 const KILL_GRACE_MS = 30_000
@@ -43,6 +48,8 @@ const LOG_LINE_MAX_CHARS = 16 * 1024
 /** The run keeps at most this many errors (finish stores at most 200). */
 const MAX_RUN_ERRORS = 200
 const NON_TERMINAL: TestRunState[] = ['queued', 'building', 'running']
+/** How long a deferred test run waits before it checks the opt-out gate again. */
+const OPT_OUT_RECHECK_MS = 5000
 
 export function draftImageRef(taskId: string, packSha256: string): string {
   return `tasks/${taskId}:draft-${packSha256}`
@@ -262,6 +269,8 @@ class TestRunExecution {
 
     const uploads = await this.uploads(task.spaceId, result.description, validated.effective)
     this.checkAborted()
+    // The build may have taken minutes: the built-in node must still enforce the opt-out list when the container starts.
+    await this.awaitOptOutGate()
     const remaining = this.remainingMs()
     if (remaining <= 0) throw new TestRunFailure([platformError(`the test run exceeded ${Math.round(this.ctx.config.testRunTimeoutMs / 1000)} s`)])
     await this.setState('running')
@@ -280,10 +289,26 @@ class TestRunExecution {
         maxAnalysesPerProcess: settings?.maxAnalysesPerProcess ?? 1000,
         totalTimeoutMs: remaining,
         uploads: Object.fromEntries(uploads.map((upload) => [upload.id, { sha256: upload.sha256 }])),
+        disclaimerUrl: await publishedDisclaimerUrl(),
       },
       this.ctx.config,
     )
     await this.runContainer(result.image.id || draft.ref, settings?.resources ?? { cpus: 1, memoryMiB: 512 }, spec, uploads, remaining)
+  }
+
+  /**
+   * The second opt-out gate, after the build: an approval during the build can advance the required revision, which
+   * the built-in node applies within seconds. Waits like the first gate (a check every OPT_OUT_RECHECK_MS, at most
+   * OPT_OUT_TEST_RUN_WAIT_MS and never beyond the run's time), but in-process, since a deferral would build again.
+   */
+  private async awaitOptOutGate(): Promise<void> {
+    const deadline = Date.now() + Math.min(OPT_OUT_TEST_RUN_WAIT_MS, this.remainingMs())
+    let gate = await builtInOptOutGate(this.ctx.config)
+    while (!gate.ok && Date.now() < deadline) {
+      await sleep(Math.min(OPT_OUT_RECHECK_MS, Math.max(0, deadline - Date.now())), this.signal)
+      gate = await builtInOptOutGate(this.ctx.config)
+    }
+    if (!gate.ok) throw new TestRunFailure([platformError(optOutGateMessage(gate.detail))])
   }
 
   /**
@@ -552,17 +577,43 @@ class TestRunExecution {
   }
 }
 
+/**
+ * The opt-out gate before a test run starts (strict mode, docs/nodes.md §9.4): while the built-in node does not enforce
+ * the required revision on scantor-egress the job is deferred, for at most OPT_OUT_TEST_RUN_WAIT_MS since the first
+ * deferral (job.cursor.optOutWaitSince); then the failure the run ends with. Runs before any cancellation handle or
+ * channel is opened, since a deferral would leak them.
+ */
+async function optOutGateFailure(job: JobDoc, ctx: JobContext): Promise<TestRunFailure | null> {
+  const gate = await builtInOptOutGate(ctx.config)
+  const waitingSince = typeof job.cursor.optOutWaitSince === 'number' ? job.cursor.optOutWaitSince : null
+  if (gate.ok) {
+    if (waitingSince !== null) {
+      const { optOutWaitSince: _done, ...cursor } = job.cursor
+      await ctx.saveCursor(cursor)
+    }
+    return null
+  }
+  const since = waitingSince ?? Date.now()
+  if (Date.now() - since < OPT_OUT_TEST_RUN_WAIT_MS) {
+    await ctx.saveCursor({ ...job.cursor, optOutWaitSince: since })
+    throw new JobDeferredError(new Date(Date.now() + OPT_OUT_RECHECK_MS), 'the opt-out list is not applied on the built-in node')
+  }
+  return new TestRunFailure([platformError(optOutGateMessage(gate.detail))])
+}
+
 async function runTestRun(job: JobDoc, ctx: JobContext): Promise<void> {
   const testRunId = String(job.params.testRunId ?? job.subject.id)
   const doc = await waitForTestRun(testRunId, ctx.signal)
   if (!doc) throw new FatalJobError('notFound', `test run ${testRunId} does not exist`)
   if (isTestRunSettled(doc)) return
+  const optOutFailure = await optOutGateFailure(job, ctx)
   const cancel = cancellationFor(testRunId)
   const signal = AbortSignal.any([ctx.signal, cancel.signal])
   openTestRunChannel(testRunId)
   const execution = new TestRunExecution(doc, ctx, signal)
   try {
     try {
+      if (optOutFailure) throw optOutFailure
       await execution.run()
       await execution.finish(null)
     } catch (error) {

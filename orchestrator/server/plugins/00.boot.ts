@@ -70,6 +70,13 @@ export default defineNitroPlugin((nitroApp) => {
           { trustedProxies: config.trustedProxies },
         )
       }
+      // The disclaimer listener keys its submission limits on the client address (docs/deployment.md §10.3, DSC-7).
+      if (config.disclaimerUrl !== null && config.composeProfiles.includes('traefik') && !config.trustProxy) {
+        log.warn(
+          "SCANTOR_DISCLAIMER_URL with the traefik profile but SCANTOR_TRUST_PROXY=false: the disclaimer page sees Traefik's address as every visitor's, so the submission limits apply to all visitors together; set SCANTOR_TRUST_PROXY=true or serve the page through the Cloudflare Tunnel",
+          { disclaimerUrl: config.disclaimerUrl },
+        )
+      }
       // Only a warning: the orchestrator knows the profiles only from COMPOSE_PROFILES, and a cloudflared started
       // another way (`--profile` on the command line, which bypasses the profile checks) still serves the tunnel URL.
       if (config.tunnelUrl && !config.composeProfiles.includes(TUNNEL_PROFILE)) {
@@ -93,6 +100,7 @@ export default defineNitroPlugin((nitroApp) => {
         components: config.components,
         publicUrl: config.publicUrl,
         tunnelUrl: config.tunnelUrl,
+        disclaimerUrl: config.disclaimerUrl,
         publicMode: guard.publicMode,
       })
     },

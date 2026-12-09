@@ -1,4 +1,5 @@
 import type { RequestOrigin, ToolTarget, UserRole } from '../utils/enums'
+import type { PublishedDisclaimer } from './disclaimer'
 
 // Health, setup and instance information (docs/api.md §4.1, §4.2).
 
@@ -58,6 +59,8 @@ export interface InstanceInfo {
   publicUrl: string
   /** SCANTOR_TUNNEL_URL, or null without a Cloudflare Tunnel. */
   tunnelUrl: string | null
+  /** The published disclaimer page (SCANTOR_DISCLAIMER_URL, enabled, with content), or null. */
+  disclaimer: PublishedDisclaimer | null
   editorUrl: string
   mcpUrl: string | null
   registryPublicHost: string

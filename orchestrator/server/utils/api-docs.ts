@@ -1,3 +1,5 @@
+import { escapeHtml } from './html'
+
 // The Scalar API reference at /api/docs (docs/ui.md §13, docs/api.md §1.1). Nitro's built-in Scalar page loaded
 // `https://cdn.jsdelivr.net/npm/@scalar/api-reference` unversioned, so any new npm release (or a compromised CDN) ran
 // on the dashboard origin with the admin's session. The page is served by server/routes/api/docs.get.ts instead and
@@ -14,10 +16,6 @@ export interface ApiDocsPage {
   description: string
   /** the OpenAPI document Scalar renders */
   documentUrl: string
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
 /**

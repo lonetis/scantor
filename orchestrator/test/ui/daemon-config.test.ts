@@ -192,7 +192,7 @@ describe('formatDaemonConfigValue', () => {
     expect(formatDaemonConfigValue(field('dns.upstreams'), ['1.1.1.1', 'host'])).toBe('1.1.1.1, host')
     expect(formatDaemonConfigValue(field('dns.rootServers'), [])).toBe('IANA root servers')
     expect(formatDaemonConfigValue(field('dns.localDomains'), [])).toBe('none')
-    expect(formatDaemonConfigValue(field('egressDeny'), [])).toBe('none (egress helper off)')
+    expect(formatDaemonConfigValue(field('egressDeny'), [])).toBe('none (egress rules off)')
     expect(formatDaemonConfigValue(field('overrides'), 'all')).toBe('all')
     expect(formatDaemonConfigValue(field('overrides'), ['maxWorkers', 'dns.mode'])).toBe('maxWorkers, dns.mode')
     expect(formatDaemonConfigValue(field('overrides'), [])).toBe('none')

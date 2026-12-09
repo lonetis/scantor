@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'postNodeStatus',
     summary: 'Report node status',
     description:
-      'Called by the node daemon every status interval and after local changes. The body is a complete snapshot of the node\'s workers (every worker of its desired set plus every managed worker container that still exists; removed workers are repeated three times) and its capacity, clock offset, free disk, node resolver state and daemon configuration. Updates worker states, applied limits and container details, raises crashLoop and imagePullFailed, records node resolver state changes (node.resolverFailed, node.resolverReady), and keeps the node online. Entries for workers not assigned to this node are ignored. A rev greater than appliedRev tells the daemon to poll assignments now. Requires the instance lease, else 409 nodeInstanceConflict.',
+      'Called by the node daemon every status interval and after local changes. The body is a complete snapshot of the node\'s workers (every worker of its desired set plus every managed worker container that still exists; removed workers are repeated three times) and its capacity, clock offset, free disk, node resolver state and daemon configuration. Updates worker states, applied limits and container details, raises crashLoop and imagePullFailed, records node resolver and opt-out table state changes (node.resolverFailed, node.resolverReady, node.optOutFailed, node.optOutApplied), and keeps the node online. Entries for workers not assigned to this node are ignored. A rev greater than appliedRev tells the daemon to poll assignments now. Requires the instance lease, else 409 nodeInstanceConflict.',
     'x-scantor-scope': 'node',
     'x-mcp': false,
     parameters: [{ name: 'X-Scantor-Instance-Id', in: 'header', required: false, schema: { type: 'string' } }],
@@ -36,7 +36,12 @@ defineRouteMeta({
                   resolver: {
                     type: ['object', 'null'],
                     description:
-                      'the node resolver state, as in hello; parsed apart from the body: an invalid or oversized report is stored as null, never refused; absent keeps the stored one',
+                      'the node resolver state, as in hello (its stats include optOutDomains and blocked); parsed apart from the body: an invalid or oversized report is stored as null, never refused; absent keeps the stored one',
+                  },
+                  optOut: {
+                    type: ['object', 'null'],
+                    description:
+                      'the opt-out table, as in hello; parsed apart from the body: an invalid or oversized report is stored as null, never refused; absent keeps the stored one',
                   },
                 },
               },

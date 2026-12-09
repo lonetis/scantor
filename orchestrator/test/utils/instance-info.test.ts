@@ -50,6 +50,16 @@ describe('buildInstanceInfo', () => {
     expect(buildInstanceInfo(config, principal(false), 'public')).toEqual(info)
   })
 
+  it('names the published disclaimer page, or null while none is published (docs/api.md §4.1)', () => {
+    expect(buildInstanceInfo(config, principal(false))).toHaveProperty('disclaimer', null)
+    const disclaimer = { url: 'https://disclaimer.scantor.example.com', formActive: true }
+    expect(buildInstanceInfo(config, principal(false), 'public', disclaimer).disclaimer).toEqual(disclaimer)
+    expect(buildInstanceInfo(config, principal(true), 'public', { ...disclaimer, formActive: false }).disclaimer).toEqual({ ...disclaimer, formActive: false })
+    // The key follows tunnelUrl in the representation.
+    const keys = Object.keys(buildInstanceInfo(config, principal(false), 'public', disclaimer))
+    expect(keys.indexOf('disclaimer')).toBe(keys.indexOf('tunnelUrl') + 1)
+  })
+
   it('describes the tunnel origin for a request through the tunnel URL (docs/api.md §4.1)', () => {
     const tunnel = parseConfig({
       SCANTOR_PUBLIC_URL: 'https://scantor.example.com',

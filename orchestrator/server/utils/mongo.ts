@@ -5,6 +5,7 @@ import type {
   AuthUserDoc,
   BundleDoc,
   CredentialDoc,
+  DisclaimerDoc,
   EditorDoc,
   EventDoc,
   ExportDoc,
@@ -14,6 +15,9 @@ import type {
   MetaDoc,
   NodeDoc,
   NotificationSettingsDoc,
+  OptOutBlocklistDoc,
+  OptOutDoc,
+  OptOutRequestDoc,
   RevisionDoc,
   ScanDoc,
   ScriptDoc,
@@ -60,14 +64,23 @@ export interface ScantorCollections {
   scriptRuns: Collection<ScriptRunDoc>
   scriptRunLogs: Collection<ScriptRunLogChunkDoc>
   groups: Collection<GroupDoc>
+  optOuts: Collection<OptOutDoc>
+  optOutRequests: Collection<OptOutRequestDoc>
   meta: Collection<MetaDoc>
+  /** `meta` typed as its `disclaimer` document */
+  disclaimerMeta: Collection<DisclaimerDoc>
+  /** `meta` typed as its `optOutBlocklist` document */
+  blocklistMeta: Collection<OptOutBlocklistDoc>
   /** better-auth `user`, read directly for listings only */
   authUsers: Collection<AuthUserDoc>
   /** better-auth `apikey`, read directly for listings only */
   authApiKeys: Collection<AuthApiKeyDoc>
 }
 
-/** MongoDB collection names: scantor's plural camelCase names and the singular better-auth models it reads. */
+/**
+ * MongoDB collection names: scantor's plural camelCase names and the singular better-auth models it reads.
+ * `disclaimerMeta` and `blocklistMeta` are typed views of the singleton documents of `meta` (no collection of their own).
+ */
 export const COLLECTION_NAMES = {
   tasks: 'tasks',
   revisions: 'revisions',
@@ -90,7 +103,11 @@ export const COLLECTION_NAMES = {
   scriptRuns: 'scriptRuns',
   scriptRunLogs: 'scriptRunLogs',
   groups: 'groups',
+  optOuts: 'optOuts',
+  optOutRequests: 'optOutRequests',
   meta: 'meta',
+  disclaimerMeta: 'meta',
+  blocklistMeta: 'meta',
   authUsers: 'user',
   authApiKeys: 'apikey',
 } as const satisfies Record<keyof ScantorCollections, string>
@@ -118,7 +135,11 @@ export function collectionsOf(db: Db): ScantorCollections {
     scriptRuns: db.collection<ScriptRunDoc>(COLLECTION_NAMES.scriptRuns),
     scriptRunLogs: db.collection<ScriptRunLogChunkDoc>(COLLECTION_NAMES.scriptRunLogs),
     groups: db.collection<GroupDoc>(COLLECTION_NAMES.groups),
+    optOuts: db.collection<OptOutDoc>(COLLECTION_NAMES.optOuts),
+    optOutRequests: db.collection<OptOutRequestDoc>(COLLECTION_NAMES.optOutRequests),
     meta: db.collection<MetaDoc>(COLLECTION_NAMES.meta),
+    disclaimerMeta: db.collection<DisclaimerDoc>(COLLECTION_NAMES.disclaimerMeta),
+    blocklistMeta: db.collection<OptOutBlocklistDoc>(COLLECTION_NAMES.blocklistMeta),
     authUsers: db.collection<AuthUserDoc>(COLLECTION_NAMES.authUsers),
     authApiKeys: db.collection<AuthApiKeyDoc>(COLLECTION_NAMES.authApiKeys),
   }
@@ -136,6 +157,10 @@ export interface IndexDefinition extends IndexSpec {
 }
 
 const TTL_NOW = { expireAfterSeconds: 0 }
+const OPT_OUT_REQUEST_RETENTION_KEY = { decidedAt: 1 } as const
+
+/** The settings the index definitions depend on. */
+export type IndexConfig = Pick<Config, 'eventsTtlDays' | 'optOutRequestRetentionDays'>
 /**
  * Partial indexes over the move marker of tasks and scripts (docs/data-model.md §2.3): only documents that are being
  * moved are indexed (`moving` is null otherwise), and an equality or range query on the field implies the filter, so
@@ -149,7 +174,7 @@ function movingOnly(field: 'moving.from.spaceId' | 'moving.at'): IndexSpec {
  * Every scantor index of docs/data-model.md §4 (better-auth creates its own indexes lazily). Names are unique per space
  * and lists and purges select by space (`spaceId`); `userId` (the creator) is never a query key (§2.2).
  */
-export function indexDefinitions(config: Pick<Config, 'eventsTtlDays'>): IndexDefinition[] {
+export function indexDefinitions(config: IndexConfig): IndexDefinition[] {
   return [
     { collection: 'tasks', key: { spaceId: 1, name: 1 }, options: { unique: true } },
     { collection: 'tasks', key: { spaceId: 1, createdAt: -1, _id: -1 } },
@@ -253,8 +278,39 @@ export function indexDefinitions(config: Pick<Config, 'eventsTtlDays'>): IndexDe
     // multikey: the memberships of a user, read on every request (docs/auth.md §5.5)
     { collection: 'groups', key: { memberIds: 1 } },
     { collection: 'groups', key: { createdAt: -1, _id: -1 } },
+
+    { collection: 'optOuts', key: { kind: 1, value: 1 }, options: { unique: true } },
+    { collection: 'optOuts', key: { createdAt: -1, _id: -1 } },
+    { collection: 'optOuts', key: { kind: 1, createdAt: -1, _id: -1 } },
+
+    { collection: 'optOutRequests', key: { state: 1, createdAt: -1, _id: -1 } },
+    { collection: 'optOutRequests', key: { createdAt: -1, _id: -1 } },
+    // the submission limits count the last hour of a client network and block; the bulk delete selects a block
+    { collection: 'optOutRequests', key: { clientNet: 1, createdAt: 1 } },
+    { collection: 'optOutRequests', key: { clientBlock: 1, createdAt: 1 } },
+    // decided requests expire after SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS; 0 keeps them (the index is dropped)
+    ...(config.optOutRequestRetentionDays > 0
+      ? [
+          {
+            collection: 'optOutRequests' as const,
+            key: OPT_OUT_REQUEST_RETENTION_KEY,
+            options: {
+              expireAfterSeconds: config.optOutRequestRetentionDays * 86_400,
+              partialFilterExpression: { state: { $in: ['approved', 'rejected'] } },
+            },
+          },
+        ]
+      : []),
   ]
 }
+
+/**
+ * Indexes that exist only while a setting asks for them: an index with one of these keys and no definition in
+ * indexDefinitions is dropped by ensureIndexes (a retention of 0 drops the retention TTL of opt-out requests).
+ */
+export const DROP_WHEN_UNDEFINED: { collection: keyof ScantorCollections; key: Record<string, 1 | -1> }[] = [
+  { collection: 'optOutRequests', key: OPT_OUT_REQUEST_RETENTION_KEY },
+]
 
 function sameKey(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
@@ -288,14 +344,22 @@ export async function ensureCollectionIndexes(db: Db, name: string, specs: Index
   if (toCreate.length > 0) await collection.createIndexes(toCreate.map((spec) => ({ key: spec.key, ...spec.options })))
 }
 
-/** Creates every scantor index of docs/data-model.md §4 idempotently. */
-export async function ensureIndexes(db: Db, config: Pick<Config, 'eventsTtlDays'>, log: Logger = useLogger('mongo')): Promise<void> {
+/**
+ * Creates every scantor index of docs/data-model.md §4 idempotently, and drops the indexes of DROP_WHEN_UNDEFINED that
+ * the current configuration does not define.
+ */
+export async function ensureIndexes(db: Db, config: IndexConfig, log: Logger = useLogger('mongo')): Promise<void> {
+  const definitions = indexDefinitions(config)
   const byCollection = new Map<string, IndexSpec[]>()
-  for (const { collection, ...spec } of indexDefinitions(config)) {
+  for (const { collection, ...spec } of definitions) {
     const name = COLLECTION_NAMES[collection]
     byCollection.set(name, [...(byCollection.get(name) ?? []), spec])
   }
   for (const [name, specs] of byCollection) await ensureCollectionIndexes(db, name, specs, log)
+  for (const { collection, key } of DROP_WHEN_UNDEFINED) {
+    if (definitions.some((definition) => definition.collection === collection && sameKey(definition.key, key))) continue
+    await dropIndexesByKey(db, COLLECTION_NAMES[collection], key, log, 'dropped TTL index')
+  }
 }
 
 // ── migrations ──────────────────────────────────────────────────────────────
@@ -349,7 +413,7 @@ export const SUPERSEDED_USER_INDEXES: { collection: keyof ScantorCollections; ke
 ]
 
 /** Drops every index of `name` whose key equals `key`; a missing collection or index is fine. */
-async function dropIndexesByKey(db: Db, name: string, key: Record<string, unknown>, log: Logger): Promise<void> {
+async function dropIndexesByKey(db: Db, name: string, key: Record<string, unknown>, log: Logger, message = 'dropped superseded index'): Promise<void> {
   const collection = db.collection(name)
   const existing = await collection
     .listIndexes()
@@ -362,7 +426,7 @@ async function dropIndexesByKey(db: Db, name: string, key: Record<string, unknow
     if (!sameKey(index.key as Record<string, unknown>, key)) continue
     try {
       await collection.dropIndex(String(index.name))
-      log.info('dropped superseded index', { collection: name, index: index.name, key })
+      log.info(message, { collection: name, index: index.name, key })
     } catch (error) {
       // IndexNotFound / NamespaceNotFound: another orchestrator dropped it first
       if ((error as { code?: number }).code !== 27 && (error as { code?: number }).code !== 26) throw error

@@ -70,6 +70,7 @@ export function node(id: string, overrides: Partial<PlacementNode> & { info?: Pa
     pool: 'shared',
     labels: {},
     maxWorkers: null,
+    optOut: null,
     ...rest,
     info:
       info === null
@@ -98,6 +99,8 @@ export function snapshot(parts: Partial<PlacementSnapshot>): PlacementSnapshot {
     busy: {},
     minFreeDiskBytes: 5 * GiB,
     maxConcurrentPulls: 4,
+    // nothing gates by default (no opt-out of an address)
+    optOutRequiredRevision: null,
     ...parts,
   }
 }

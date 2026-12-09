@@ -50,7 +50,7 @@ WORKDIR /app/orchestrator
 COPY --from=scantor /out/scantor /usr/local/bin/scantor
 COPY --from=deps /app/orchestrator/node_modules ./node_modules
 ENV NODE_ENV=development
-EXPOSE 3000 3001
+EXPOSE 3000 3001 3002
 CMD ["sh", "-c", "npm install --no-audit --no-fund && exec npx nuxt dev --host 0.0.0.0 --port 3000"]
 
 # ── build ───────────────────────────────────────────────────────────────────────
@@ -68,7 +68,8 @@ WORKDIR /app
 COPY --from=scantor /out/scantor /usr/local/bin/scantor
 COPY --from=build /app/orchestrator/.output ./.output
 ENV NODE_ENV=production
-# Container port 3000 serves the dashboard, /api and /mcp; 3001 is the editor origin (docs/api.md §9). The process
-# runs as root: it uses the host Docker socket and connects to the editors' 0600 unix sockets.
-EXPOSE 3000 3001
+# Container port 3000 serves the dashboard, /api and /mcp; 3001 is the editor origin; 3002 the disclaimer page while
+# SCANTOR_DISCLAIMER_URL is set (docs/api.md §9). The process runs as root: it uses the host Docker socket and connects
+# to the editors' 0600 unix sockets.
+EXPOSE 3000 3001 3002
 CMD ["node", ".output/server/index.mjs"]

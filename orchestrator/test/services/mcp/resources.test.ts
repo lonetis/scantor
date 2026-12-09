@@ -31,7 +31,7 @@ describe('guide catalogue', () => {
     expect(await authoringGuide('cobol', read)).toBeNull()
     expect(await namedGuide('errors-and-retries', read)).toBe('contents of errors-and-retries.md')
     expect(await namedGuide('../secrets', read)).toBeNull()
-    expect(GUIDE_NAMES).toEqual(['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes', 'scripts', 'bundles'])
+    expect(GUIDE_NAMES).toEqual(['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes', 'scripts', 'bundles', 'responsible-scanning'])
   })
 
   it("serves a language row's script.guide for kind script and nothing for a language without scripts", async () => {

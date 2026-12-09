@@ -7,6 +7,7 @@ services:
     ports:
       - "${SCANTOR_BIND_ADDRESS}:${SCANTOR_PORT}:3000"
       - "${SCANTOR_BIND_ADDRESS}:${SCANTOR_EDITOR_PORT}:3001"
+      - "${SCANTOR_BIND_ADDRESS}:${SCANTOR_DISCLAIMER_PORT}:3002"
 
   mongo:
     ports:

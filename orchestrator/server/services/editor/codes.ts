@@ -62,35 +62,7 @@ export class EditorCodeStore {
 
 /**
  * Failed `/_auth` redemptions per client IP (docs/editor.md §8.2): more than `limit` failures within `windowMs`
- * block the IP (429) until old failures leave the window.
+ * block the IP (429) until old failures leave the window. The class lives in server/utils/failure-limiter.ts, which
+ * the disclaimer listener shares.
  */
-export class FailureLimiter {
-  private readonly failures = new Map<string, number[]>()
-
-  constructor(
-    readonly limit = 30,
-    readonly windowMs = 60_000,
-  ) {}
-
-  private recent(key: string, now: number): number[] {
-    const kept = (this.failures.get(key) ?? []).filter((at) => at > now - this.windowMs)
-    if (kept.length > 0) this.failures.set(key, kept)
-    else this.failures.delete(key)
-    return kept
-  }
-
-  isBlocked(key: string, now = Date.now()): boolean {
-    return this.recent(key, now).length >= this.limit
-  }
-
-  recordFailure(key: string, now = Date.now()): void {
-    const kept = this.recent(key, now)
-    kept.push(now)
-    // Only the newest `limit` timestamps matter for the decision.
-    this.failures.set(key, kept.slice(-this.limit))
-  }
-
-  sweep(now = Date.now()): void {
-    for (const key of [...this.failures.keys()]) this.recent(key, now)
-  }
-}
+export { FailureLimiter } from '../../utils/failure-limiter'

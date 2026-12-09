@@ -1,3 +1,5 @@
+import { escapeHtml } from '../../utils/html'
+
 /*
  * The editor listener's own pages (docs/editor.md §8.2): small static HTML without scripts. They link back to the
  * dashboard, never embed request data, and are sent with `Cache-Control: no-store` plus a restrictive policy of
@@ -13,10 +15,6 @@ export interface EditorPage {
 
 /** Content-Security-Policy of the listener's own pages (an additional header next to `frame-ancestors`). */
 export const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
-}
 
 function render(options: { title: string; message: string; dashboardUrl?: string; refreshSeconds?: number }): string {
   const refresh = options.refreshSeconds ? `<meta http-equiv="refresh" content="${options.refreshSeconds}">` : ''

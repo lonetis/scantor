@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createdAtCursorFilter, decodeCursor, encodeCursor, findPage, isCreatedAtCursor, pageLimit } from '../../server/utils/pagination'
 import { FakeCollection } from '../helpers/fake-collection'
 
@@ -44,5 +44,20 @@ describe('findPage', () => {
       cursor = page.nextCursor
     }
     expect(seen).toEqual(['id-6', 'id-5', 'id-4', 'id-2', 'id-1', 'id-0'])
+  })
+
+  it('passes a projection to the query, keeping the cursor of the page', async () => {
+    const collection = new FakeCollection<{ _id: string; createdAt: Date; big: string[] }>('items')
+    for (let index = 0; index < 3; index++) collection.docs.push({ _id: `id-${index}`, createdAt: new Date(index * 1000), big: ['x'] })
+    const find = vi.spyOn(collection, 'find')
+    const page = await findPage(collection.asCollection(), {}, { limit: 2, projection: { _id: 1, createdAt: 1 } }, (doc) => doc)
+    expect(find).toHaveBeenCalledWith({}, { projection: { _id: 1, createdAt: 1 } })
+    expect(page.items).toEqual([
+      { _id: 'id-2', createdAt: new Date(2000) },
+      { _id: 'id-1', createdAt: new Date(1000) },
+    ])
+    expect(decodeCursor(page.nextCursor!, isCreatedAtCursor)).toEqual({ t: 1000, i: 'id-1' })
+    await findPage(collection.asCollection(), {}, {}, (doc) => doc)
+    expect(find).toHaveBeenLastCalledWith({}, {})
   })
 })

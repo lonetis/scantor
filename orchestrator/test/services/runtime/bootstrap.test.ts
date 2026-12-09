@@ -44,6 +44,7 @@ function parts(overrides: Partial<BootstrapParts> = {}): BootstrapParts {
     scanConfig: { list: 'latest', subdomains: false, offset: 0, limit: 100000 },
     amqpPassword: 'pW3n9Xq0vK2mB7cR5tY8uZ1aS4dF6gH',
     uploads: {},
+    disclaimer: null,
     ...overrides,
   }
 }
@@ -108,7 +109,16 @@ describe('buildBootstrap', () => {
           cruxCache: 'https://raw.githubusercontent.com/lonetis/crux-cache/main',
         },
       },
+      disclaimer: null,
     })
+  })
+
+  it('hands both roles the URL of the published disclaimer page, never whether its form is active', () => {
+    const disclaimer = { url: 'https://disclaimer.example.com', formActive: true }
+    expect(buildBootstrap(parts({ disclaimer })).disclaimer).toEqual({ url: 'https://disclaimer.example.com' })
+    const runner = workerDoc(RUNNER, { role: 'runner' })
+    expect(buildBootstrap(parts({ worker: runner, scanConfig: {}, disclaimer })).disclaimer).toEqual({ url: 'https://disclaimer.example.com' })
+    expect(buildBootstrap(parts({ worker: runner, scanConfig: {}, disclaimer: null })).disclaimer).toBeNull()
   })
 
   it('uses the public AMQP URL for a remote node', () => {

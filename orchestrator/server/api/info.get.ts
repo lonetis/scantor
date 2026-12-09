@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'getInstanceInfo',
     summary: 'Get instance information',
     description:
-      'Returns the instance-specific settings a client needs: version, the origin of the request (public or tunnel), public, tunnel, editor and MCP URLs, the registry host, the CLI image, enabled features, platform limits and the caller. The MCP URL, features and limits follow the origin of the request. Admins also get the admin tool links. Never contains secrets.',
+      'Returns the instance-specific settings a client needs: version, the origin of the request (public or tunnel), public, tunnel, editor and MCP URLs, the published disclaimer page (its URL and whether its opt-out form accepts requests; null while no page is published), the registry host, the CLI image, enabled features, platform limits and the caller. The MCP URL, features and limits follow the origin of the request. Admins also get the admin tool links. Never contains secrets.',
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     responses: {
@@ -16,12 +16,34 @@ defineRouteMeta({
         schemas: {
           InstanceInfo: {
             type: 'object',
-            required: ['version', 'origin', 'publicUrl', 'tunnelUrl', 'editorUrl', 'mcpUrl', 'registryPublicHost', 'cliImage', 'features', 'limits', 'user'],
+            required: [
+              'version',
+              'origin',
+              'publicUrl',
+              'tunnelUrl',
+              'disclaimer',
+              'editorUrl',
+              'mcpUrl',
+              'registryPublicHost',
+              'cliImage',
+              'features',
+              'limits',
+              'user',
+            ],
             properties: {
               version: { type: 'string' },
               origin: { type: 'string', enum: ['public', 'tunnel'] },
               publicUrl: { type: 'string' },
               tunnelUrl: { type: ['string', 'null'] },
+              disclaimer: {
+                type: ['object', 'null'],
+                description: 'the published disclaimer page (SCANTOR_DISCLAIMER_URL, enabled, with content), or null',
+                required: ['url', 'formActive'],
+                properties: {
+                  url: { type: 'string', description: 'SCANTOR_DISCLAIMER_URL' },
+                  formActive: { type: 'boolean', description: 'the content contains {{optOutForm}}: the page accepts opt-out requests' },
+                },
+              },
               editorUrl: { type: 'string' },
               mcpUrl: { type: ['string', 'null'] },
               registryPublicHost: { type: 'string' },
@@ -74,12 +96,13 @@ defineRouteMeta({
 })
 
 import { defineEventHandler } from 'h3'
+import { publishedDisclaimer } from '../services/disclaimer/settings'
 import { requireUser } from '../utils/authz'
 import { useConfig } from '../utils/config'
 import { buildInstanceInfo } from '../utils/instance-info'
 import { requestOriginOf } from '../utils/tunnel'
 
-export default defineEventHandler((event) => {
+export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
-  return buildInstanceInfo(useConfig(), principal, requestOriginOf(event))
+  return buildInstanceInfo(useConfig(), principal, requestOriginOf(event), await publishedDisclaimer())
 })

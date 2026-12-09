@@ -41,4 +41,9 @@ describe('notification triggers', () => {
       expect(NOTIFICATION_TRIGGER_INFO[trigger].description.length, trigger).toBeGreaterThan(0)
     }
   })
+
+  it('offers the owner-less node and opt-out request events to admins only', () => {
+    const adminOnly = NOTIFICATION_TRIGGERS.filter((trigger) => NOTIFICATION_TRIGGER_INFO[trigger].adminOnly)
+    expect(adminOnly).toEqual(['nodeAvailability', 'optOutRequested'])
+  })
 })

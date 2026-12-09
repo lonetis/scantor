@@ -68,6 +68,7 @@ describe('parseConfig', () => {
     ['SCANTOR_ALLOW_INSECURE_TRANSPORT', 'yes'],
     ['SCANTOR_ALLOW_UNISOLATED_NETWORKS', 'on'],
     ['SCANTOR_DASHBOARD_SUBDOMAIN', 'editor'],
+    ['SCANTOR_DASHBOARD_SUBDOMAIN', 'disclaimer'],
     ['SCANTOR_DASHBOARD_SUBDOMAIN', 'mongo-express'],
     ['SCANTOR_DASHBOARD_SUBDOMAIN', 'dash.board'],
     ['SCANTOR_DASHBOARD_SUBDOMAIN', '-dash'],
@@ -87,6 +88,10 @@ describe('parseConfig', () => {
     ['SCANTOR_WORKSPACES_DATA', 'data/workspaces'],
     ['SCANTOR_WORKSPACES_DATA', '/mnt/../etc'],
     ['SCANTOR_EDITOR_HOME_DATA', '/'],
+    ['SCANTOR_DISCLAIMER_URL', 'https://disclaimer.example.com/opt-out'],
+    ['SCANTOR_DISCLAIMER_URL', 'ftp://disclaimer.example.com'],
+    ['SCANTOR_OPT_OUT_ENFORCEMENT', 'warn'],
+    ['SCANTOR_OPT_OUT_ENFORCEMENT', 'besteffort'],
   ])('aborts on an invalid security-relevant value: %s=%j', (variable, value) => {
     let error: unknown
     try {
@@ -142,6 +147,46 @@ describe('parseConfig', () => {
   ] as const)('falls back to the script-run default for %s=%j', (variable, value, key, expected) => {
     const { config, warnings } = parseConfig({ [variable]: value })
     expect(config[key]).toBe(expected)
+    expect(warnings.map((warning) => warning.variable)).toEqual([variable])
+  })
+
+  it('parses the opt-out settings', () => {
+    expect(parseConfig({}).config).toMatchObject({
+      disclaimerUrl: null,
+      optOutEnforcement: 'strict',
+      optOutDnsServers: [],
+      optOutAsnUrl: 'https://stat.ripe.net',
+      optOutRequestRetentionDays: 90,
+      optOutSubmissionLimit: 5,
+    })
+    const { config, warnings } = parseConfig({
+      SCANTOR_OPT_OUT_ENFORCEMENT: ' bestEffort ',
+      SCANTOR_OPT_OUT_DNS_SERVERS: '172.17.0.1:1053, [2001:db8::53]:53,9.9.9.9',
+      SCANTOR_OPT_OUT_ASN_URL: 'http://fixtures.scantor.localhost:8089/ripestat/',
+      SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS: '0',
+      SCANTOR_OPT_OUT_SUBMISSION_LIMIT: '1000',
+    })
+    expect(warnings).toEqual([])
+    expect(config).toMatchObject({
+      optOutEnforcement: 'bestEffort',
+      optOutDnsServers: ['172.17.0.1:1053', '[2001:db8::53]:53', '9.9.9.9'],
+      optOutAsnUrl: 'http://fixtures.scantor.localhost:8089/ripestat',
+      optOutRequestRetentionDays: 0,
+      optOutSubmissionLimit: 1000,
+    })
+  })
+
+  it.each([
+    ['SCANTOR_OPT_OUT_DNS_SERVERS', 'dns.google', 'optOutDnsServers', []],
+    ['SCANTOR_OPT_OUT_DNS_SERVERS', 'fe80::1%eth0', 'optOutDnsServers', []],
+    ['SCANTOR_OPT_OUT_DNS_SERVERS', Array.from({ length: 9 }, (_, i) => `192.0.2.${i + 1}`).join(','), 'optOutDnsServers', []],
+    ['SCANTOR_OPT_OUT_ASN_URL', 'stat.ripe.net', 'optOutAsnUrl', 'https://stat.ripe.net'],
+    ['SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS', '3651', 'optOutRequestRetentionDays', 90],
+    ['SCANTOR_OPT_OUT_SUBMISSION_LIMIT', '0', 'optOutSubmissionLimit', 5],
+    ['SCANTOR_OPT_OUT_SUBMISSION_LIMIT', '100001', 'optOutSubmissionLimit', 5],
+  ] as const)('falls back to the opt-out default for %s=%j', (variable, value, key, expected) => {
+    const { config, warnings } = parseConfig({ [variable]: value })
+    expect(config[key]).toEqual(expected)
     expect(warnings.map((warning) => warning.variable)).toEqual([variable])
   })
 
@@ -249,21 +294,33 @@ describe('SCANTOR_TUNNEL_URL (docs/deployment.md §10.2, docs/auth.md §4.5)', (
     expect(issuesOf({ ...PUBLIC, ...env })).toEqual([{ variable: 'SCANTOR_TUNNEL_URL', message: `must have another host than ${other}` }])
   })
 
-  it.each(['https://scantor.example.com', 'https://dash.scantor.example.com', 'https://s3.scantor.example.com', 'https://registry.scantor.example.com'])(
-    'aborts on %s, a host Traefik serves below SCANTOR_DOMAIN',
-    (value) => {
-      const env = { SCANTOR_PUBLIC_URL: 'https://dash.scantor.example.com', SCANTOR_EDITOR_URL: 'https://editor.scantor.example.com' }
-      const issues = issuesOf({ ...env, SCANTOR_DOMAIN: 'scantor.example.com', SCANTOR_DASHBOARD_SUBDOMAIN: 'dash', SCANTOR_TUNNEL_URL: value })
-      expect(issues.map((issue) => issue.variable)).toContain('SCANTOR_TUNNEL_URL')
-      expect(issues.map((issue) => issue.message)).toContain(`must not be one of Traefik's hosts below SCANTOR_DOMAIN (${new URL(value).hostname})`)
-    },
-  )
+  it.each([
+    'https://scantor.example.com',
+    'https://dash.scantor.example.com',
+    'https://s3.scantor.example.com',
+    'https://registry.scantor.example.com',
+    'https://disclaimer.scantor.example.com',
+  ])('aborts on %s, a host Traefik serves below SCANTOR_DOMAIN', (value) => {
+    const env = { SCANTOR_PUBLIC_URL: 'https://dash.scantor.example.com', SCANTOR_EDITOR_URL: 'https://editor.scantor.example.com' }
+    const issues = issuesOf({ ...env, SCANTOR_DOMAIN: 'scantor.example.com', SCANTOR_DASHBOARD_SUBDOMAIN: 'dash', SCANTOR_TUNNEL_URL: value })
+    expect(issues.map((issue) => issue.variable)).toContain('SCANTOR_TUNNEL_URL')
+    expect(issues.map((issue) => issue.message)).toContain(`must not be one of Traefik's hosts below SCANTOR_DOMAIN (${new URL(value).hostname})`)
+  })
 
-  it('aborts when the cloudflare-tunnel profile runs without a tunnel URL', () => {
+  it('aborts when the cloudflare-tunnel profile runs without a tunnel URL or a disclaimer URL', () => {
     expect(issuesOf({ COMPOSE_PROFILES: 'traefik,cloudflare-tunnel' })).toEqual([
-      { variable: 'SCANTOR_TUNNEL_URL', message: 'must be set while COMPOSE_PROFILES contains cloudflare-tunnel' },
+      {
+        variable: 'SCANTOR_TUNNEL_URL',
+        message: 'must be set while COMPOSE_PROFILES contains cloudflare-tunnel (or set SCANTOR_DISCLAIMER_URL to tunnel only the disclaimer page)',
+      },
     ])
     expect(parseConfig({ COMPOSE_PROFILES: 'traefik', SCANTOR_TUNNEL_URL: '' }).config.tunnelUrl).toBeNull()
+  })
+
+  it('lets the cloudflare-tunnel profile serve only the disclaimer page', () => {
+    const env = { ...PUBLIC, COMPOSE_PROFILES: 'cloudflare-tunnel', SCANTOR_DISCLAIMER_URL: 'https://optout.example.org' }
+    expect(issuesOf(env)).toEqual([])
+    expect(parseConfig(env).config).toMatchObject({ tunnelUrl: null, disclaimerUrl: 'https://optout.example.org' })
   })
 
   it.each([
@@ -294,6 +351,112 @@ describe('SCANTOR_TUNNEL_URL (docs/deployment.md §10.2, docs/auth.md §4.5)', (
     expect(issuesOf({ ...PUBLIC, SCANTOR_PASSKEY_RP_ID: 'other.org', SCANTOR_TUNNEL_URL: 'https://tunnel.other.org' }).map((issue) => issue.variable)).toEqual([
       'SCANTOR_PASSKEY_RP_ID',
     ])
+  })
+})
+
+describe('SCANTOR_DISCLAIMER_URL (docs/deployment.md §10.3)', () => {
+  const variable = 'SCANTOR_DISCLAIMER_URL'
+  const PUBLIC = {
+    SCANTOR_PUBLIC_URL: 'https://scantor.example.com',
+    SCANTOR_EDITOR_URL: 'https://editor.example.com',
+    SCANTOR_S3_PUBLIC_URL: 'https://s3.example.com',
+    SCANTOR_AMQP_PUBLIC_URL: 'amqps://AMQP.example.com:443',
+    SCANTOR_REGISTRY_PUBLIC_HOST: 'registry.example.com:5000',
+  }
+  const clash = (name: string) => ({ variable, message: `must have another host name than ${name} (in development use http://disclaimer.localhost:3002)` })
+
+  function issuesOf(env: Record<string, string>): { variable: string; message: string }[] {
+    try {
+      parseConfig(env)
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError)
+      return (error as ConfigError).issues
+    }
+    return []
+  }
+
+  it('is off when empty and keeps the origin of the URL', () => {
+    expect(parseConfig({ SCANTOR_DISCLAIMER_URL: ' ' }).config.disclaimerUrl).toBeNull()
+    expect(parseConfig({ ...PUBLIC, SCANTOR_DISCLAIMER_URL: 'https://Disclaimer.Example.com/' }).config.disclaimerUrl).toBe('https://disclaimer.example.com')
+    expect(CONFIG_VARIABLES).toContain('SCANTOR_DISCLAIMER_URL')
+    // The port of the ports overlay is read by compose only.
+    expect(CONFIG_VARIABLES).not.toContain('SCANTOR_DISCLAIMER_PORT')
+  })
+
+  it('accepts its own host name in development and in the test stack', () => {
+    expect(issuesOf({ SCANTOR_DISCLAIMER_URL: 'http://disclaimer.localhost:3002' })).toEqual([])
+    const stack = {
+      COMPOSE_PROFILES: 'traefik',
+      SCANTOR_DOMAIN: 'scantor.localhost',
+      SCANTOR_PUBLIC_URL: 'https://scantor.localhost',
+      SCANTOR_EDITOR_URL: 'https://editor.scantor.localhost',
+      SCANTOR_S3_PUBLIC_URL: 'https://s3.scantor.localhost',
+      SCANTOR_AMQP_PUBLIC_URL: 'amqps://amqp.scantor.localhost:443',
+      SCANTOR_REGISTRY_PUBLIC_HOST: 'registry.scantor.localhost',
+      SCANTOR_TUNNEL_URL: 'https://tunnel.scantor.localhost:8443',
+      SCANTOR_DISCLAIMER_URL: 'https://disclaimer.scantor.localhost',
+    }
+    expect(issuesOf(stack)).toEqual([])
+  })
+
+  it('refuses http outside localhost and *.localhost', () => {
+    expect(issuesOf({ ...PUBLIC, SCANTOR_DISCLAIMER_URL: 'http://disclaimer.example.com' })).toEqual([
+      { variable, message: 'must use https (http only for localhost and *.localhost)' },
+    ])
+    expect(issuesOf({ ...PUBLIC, SCANTOR_DISCLAIMER_URL: 'http://127.0.0.2:3002' })).toEqual([])
+  })
+
+  it('refuses http://localhost:3002 next to the development defaults, whose services live on localhost', () => {
+    expect(issuesOf({ SCANTOR_DISCLAIMER_URL: 'http://localhost:3002' })).toEqual([
+      clash('SCANTOR_PUBLIC_URL'),
+      clash('SCANTOR_EDITOR_URL'),
+      clash('SCANTOR_S3_PUBLIC_URL'),
+      clash('SCANTOR_AMQP_PUBLIC_URL'),
+      clash('SCANTOR_REGISTRY_PUBLIC_HOST'),
+    ])
+  })
+
+  it.each([
+    ['SCANTOR_PUBLIC_URL', 'https://scantor.example.com:8443', {}],
+    ['SCANTOR_EDITOR_URL', 'https://editor.example.com', {}],
+    ['SCANTOR_TUNNEL_URL', 'https://tunnel.example.com', { SCANTOR_TUNNEL_URL: 'https://tunnel.example.com:8443' }],
+    ['SCANTOR_S3_PUBLIC_URL', 'https://s3.example.com:9443', {}],
+    ['SCANTOR_AMQP_PUBLIC_URL', 'https://amqp.example.com', {}],
+    ['SCANTOR_REGISTRY_PUBLIC_HOST', 'https://registry.example.com', {}],
+  ])('refuses the host name of %s, whatever the port', (name, value, extra) => {
+    expect(issuesOf({ ...PUBLIC, ...extra, SCANTOR_DISCLAIMER_URL: value })).toEqual([clash(name)])
+  })
+
+  it('compares host names as the listener and the 421 rule do: an absolute name (trailing dot) is the same host', () => {
+    expect(issuesOf({ ...PUBLIC, SCANTOR_DISCLAIMER_URL: 'https://scantor.example.com.' })).toEqual([clash('SCANTOR_PUBLIC_URL')])
+    expect(issuesOf({ ...PUBLIC, SCANTOR_PUBLIC_URL: 'https://scantor.example.com.', SCANTOR_DISCLAIMER_URL: 'https://scantor.example.com' })).toEqual([
+      clash('SCANTOR_PUBLIC_URL'),
+    ])
+    expect(issuesOf({ ...PUBLIC, SCANTOR_DISCLAIMER_URL: 'https://Editor.Example.com.:8443' })).toEqual([clash('SCANTOR_EDITOR_URL')])
+    expect(issuesOf({ ...PUBLIC, SCANTOR_DISCLAIMER_URL: 'https://disclaimer.example.com.' })).toEqual([])
+    const traefik = {
+      SCANTOR_DOMAIN: 'scantor.example.com',
+      SCANTOR_PUBLIC_URL: 'https://scantor.example.com',
+      SCANTOR_EDITOR_URL: 'https://editor.scantor.example.com',
+    }
+    expect(issuesOf({ ...traefik, SCANTOR_DISCLAIMER_URL: 'https://s3.scantor.example.com.' })).toEqual([
+      { variable, message: "must not be another of Traefik's hosts below SCANTOR_DOMAIN (use disclaimer.<domain>)" },
+    ])
+  })
+
+  it('takes disclaimer.<domain> below SCANTOR_DOMAIN and no other host of Traefik', () => {
+    const traefik = {
+      SCANTOR_DOMAIN: 'scantor.example.com',
+      SCANTOR_DASHBOARD_SUBDOMAIN: 'dash',
+      SCANTOR_PUBLIC_URL: 'https://dash.scantor.example.com',
+      SCANTOR_EDITOR_URL: 'https://editor.scantor.example.com',
+    }
+    const traefikHost = { variable, message: "must not be another of Traefik's hosts below SCANTOR_DOMAIN (use disclaimer.<domain>)" }
+    expect(issuesOf({ ...traefik, SCANTOR_DISCLAIMER_URL: 'https://disclaimer.scantor.example.com' })).toEqual([])
+    expect(issuesOf({ ...traefik, SCANTOR_DISCLAIMER_URL: 'https://optout.scantor.example.com' })).toEqual([])
+    expect(issuesOf({ ...traefik, SCANTOR_DISCLAIMER_URL: 'https://scantor.example.com' })).toEqual([traefikHost])
+    expect(issuesOf({ ...traefik, SCANTOR_DISCLAIMER_URL: 'https://mongo-express.scantor.example.com' })).toEqual([traefikHost])
+    expect(issuesOf({ ...traefik, SCANTOR_DISCLAIMER_URL: 'https://dash.scantor.example.com' })).toEqual([clash('SCANTOR_PUBLIC_URL'), traefikHost])
   })
 })
 

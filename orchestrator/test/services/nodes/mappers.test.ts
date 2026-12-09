@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { toApiDaemonConfig, toApiNode } from '../../../server/services/nodes/mappers'
-import type { NodeResolverDoc } from '../../../server/types/documents'
+import type { NodeOptOutDoc, NodeResolverDoc } from '../../../server/types/documents'
 import { at, daemonConfigDoc, nodeDoc, T0, USER_ID } from './helpers'
 
-// The Node representation (docs/api.md §2): info.resolver with an ISO `since`, and daemonConfig — the report of the
-// current daemon instance with the overrides of that instance — only when asked for.
+// The Node representation (docs/api.md §2): info.resolver and info.optOut with an ISO `since`, and daemonConfig — the
+// report of the current daemon instance with the overrides of that instance — only when asked for.
 
 const INSTANCE = 'engine-a:7d1e'
 
@@ -17,7 +17,19 @@ const resolver: NodeResolverDoc = {
   since: at(30),
   ipv6: false,
   upstreamOk: false,
-  stats: { queries: 10, cacheHits: 4, lookups: 6, failures: 6, inflight: 0, qps: 0.5, conntrackUsed: 0 },
+  stats: { queries: 10, cacheHits: 4, lookups: 6, failures: 6, inflight: 0, qps: 0.5, conntrackUsed: 0, optOutDomains: 1, blocked: 3 },
+}
+
+const optOut: NodeOptOutDoc = {
+  state: 'applied',
+  revision: 7,
+  sha256: '952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d',
+  v4: 2,
+  v6: 1,
+  domains: 1,
+  error: null,
+  networks: ['scantor-egress', 'scantor-sandbox'],
+  since: at(40),
 }
 
 describe('toApiNode', () => {
@@ -26,6 +38,12 @@ describe('toApiNode', () => {
     expect(withResolver.info?.resolver).toEqual({ ...resolver, since: at(30).toISOString() })
     expect(toApiNode(nodeDoc({ info: { ...nodeDoc().info!, resolver: null } }), 0).info?.resolver).toBeNull()
     expect(toApiNode(nodeDoc(), 0).info).not.toHaveProperty('resolver')
+  })
+
+  it('maps the opt-out table with an ISO timestamp; absent stays absent and an invalid report null', () => {
+    expect(toApiNode(nodeDoc({ info: { ...nodeDoc().info!, optOut } }), 0).info?.optOut).toEqual({ ...optOut, since: at(40).toISOString() })
+    expect(toApiNode(nodeDoc({ info: { ...nodeDoc().info!, optOut: null } }), 0).info?.optOut).toBeNull()
+    expect(toApiNode(nodeDoc(), 0).info).not.toHaveProperty('optOut')
   })
 
   it('adds daemonConfig only when asked for', () => {

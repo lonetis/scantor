@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'runtimeBootstrap',
     summary: 'Bootstrap a worker runtime',
     description:
-      'Called by the runtime inside a worker container with its worker token. Returns everything the worker needs for its node\'s endpoint profile: identity and epoch, the effective task config (and scan config for the scheduler) with writeOnly secrets in clear text, the revision entry, per-scan AMQP credentials and queue names, upload and size limits, intervals, and for the scheduler its restart count, checkpoint, stored template resolutions, presigned upload GETs and data-source URLs. action is stop when the scan no longer runs (the runtime exits 0). The first bootstrap moves the worker to running and pending scheduling to running.',
+      'Called by the runtime inside a worker container with its worker token. Returns everything the worker needs for its node\'s endpoint profile: identity and epoch, the effective task config (and scan config for the scheduler) with writeOnly secrets in clear text, the revision entry, per-scan AMQP credentials and queue names, upload and size limits, intervals, and for the scheduler its restart count, checkpoint, stored template resolutions, presigned upload GETs and data-source URLs; for both roles the published disclaimer page ({url}, or null), whose URL the runtime hands to task code as SCANTOR_DISCLAIMER_URL. action is stop when the scan no longer runs (the runtime exits 0). The first bootstrap moves the worker to running and pending scheduling to running.',
     'x-scantor-scope': 'worker',
     'x-mcp': false,
     responses: {
@@ -44,6 +44,12 @@ defineRouteMeta({
                 limits: { type: 'object', additionalProperties: true },
                 intervals: { type: 'object', additionalProperties: true },
                 scheduler: { type: ['object', 'null'], additionalProperties: true },
+                disclaimer: {
+                  type: ['object', 'null'],
+                  description: 'the published disclaimer page, or null; absent when action is stop',
+                  required: ['url'],
+                  properties: { url: { type: 'string', description: 'SCANTOR_DISCLAIMER_URL' } },
+                },
               },
             },
           },

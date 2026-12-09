@@ -5,6 +5,7 @@ import type {
   ConditionType,
   CredentialKind,
   DindMode,
+  DisclaimerFormat,
   EditorState,
   EndpointProfile,
   EventLevel,
@@ -14,6 +15,12 @@ import type {
   JobState,
   JobSubjectKind,
   NodeState,
+  OptOutBlocklistError,
+  OptOutExclusionCode,
+  OptOutRequestState,
+  OptOutResolutionError,
+  OptOutResolutionState,
+  OptOutTargetKind,
   RevisionSourceKind,
   RevisionState,
   ScanState,
@@ -35,7 +42,7 @@ import type {
   WorkerState,
 } from '#shared/utils/enums'
 import type { NotificationTrigger } from '#shared/utils/notifications'
-import type { DaemonConfigReport, NodeResolverReportInput } from '#shared/schemas/nodes'
+import type { DaemonConfigReport, NodeOptOutReportInput, NodeResolverReportInput } from '#shared/schemas/nodes'
 import type { DaemonOverrideValues, ResolverState } from '#shared/types/nodes'
 
 // MongoDB document types of every scantor collection, including internal fields (docs/data-model.md §4).
@@ -525,6 +532,8 @@ export interface NodeDoc {
     clockOffsetMs?: number
     /** absent until a daemon that runs a node resolver reported it; null when its report was invalid (§6.11) */
     resolver?: NodeResolverDoc | null
+    /** absent until a daemon that enforces opt-outs reported it; null when its report was invalid (§9.4) */
+    optOut?: NodeOptOutDoc | null
   } | null
   assignmentsRev: number
   lastSeenAt: Date | null
@@ -546,6 +555,12 @@ export interface NodeDoc {
 /** The node resolver part of a daemon report (docs/nodes.md §6.11). */
 export type NodeResolverDoc = Omit<NodeResolverReportInput, 'since'> & {
   /** when the resolver entered its state (the time of the report when the daemon did not say) */
+  since: Date
+}
+
+/** The opt-out table part of a daemon report (docs/nodes.md §9.4). */
+export type NodeOptOutDoc = Omit<NodeOptOutReportInput, 'since'> & {
+  /** when the table entered its state (the time of the report when the daemon did not say) */
   since: Date
 }
 
@@ -671,7 +686,7 @@ export interface JobDoc {
 
 // ── locks (§4.13) ───────────────────────────────────────────────────────────
 
-export type LockName = 'reconciler' | 'gc' | 'bootSweep' | 'migrations' | 'registryGc' | 'scriptsGc'
+export type LockName = 'reconciler' | 'gc' | 'bootSweep' | 'migrations' | 'registryGc' | 'scriptsGc' | 'optOutRefresh'
 
 export interface LockDoc {
   _id: LockName | (string & {})
@@ -981,6 +996,144 @@ export interface MetaDoc {
   _id: 'schema' | (string & {})
   version: number
   updatedAt: Date
+}
+
+// ── disclaimer, opt-outs (§4.16, §4.23, §4.24) ──────────────────────────────
+// The two singletons below are further typed views of the `meta` collection (`disclaimerMeta`, `blocklistMeta` in
+// server/utils/mongo.ts); MetaDoc stays the schema-version document.
+
+/** `meta` document `disclaimer` (docs/data-model.md §4.16). Absent until the first save. */
+export interface DisclaimerDoc {
+  _id: 'disclaimer'
+  enabled: boolean
+  format: DisclaimerFormat
+  title: string
+  content: string
+  revision: number
+  createdAt: Date
+  updatedAt: Date
+  /** the admin who saved last (a plain id, not scrubbed on user purge) */
+  updatedBy: string | null
+}
+
+/** `meta` document `optOutBlocklist`: the compiled blocklist nodes enforce (docs/data-model.md §4.16). */
+export interface OptOutBlocklistDoc {
+  _id: 'optOutBlocklist'
+  /** +1 whenever sha256 changes; 0 before the first compile */
+  revision: number
+  /** the last revision whose address set was not a subset of the previous one; null while no address is compiled */
+  requiredRevision: number | null
+  /** lowercase hex SHA-256 of JSON.stringify({v4, v6, domains}) */
+  sha256: string
+  v4: string[]
+  v6: string[]
+  domains: string[]
+  counts: { optOuts: number; v4: number; v6: number; domains: number; ipv4Addresses: number; excluded: number }
+  compiledAt: Date | null
+  /** the last full refresh (daily) */
+  refreshedAt: Date | null
+  /** +1 on every change of an opt-out; the compile records the value it compiled */
+  entriesRev: number
+  compiledEntriesRev: number
+  error: { code: OptOutBlocklistError; message: string; at: Date } | null
+  /** when optOut.requested was last recorded (at most once per 15 min) */
+  lastRequestEventAt: Date | null
+  createdAt: Date
+  updatedAt: Date
+}
+
+/**
+ * The preview of one target of a pending request: aggregates only, never the prefix list of an AS number (anonymous
+ * input must not grow the request documents; approve checks the caps with these counts and the master hosts with
+ * masterHost).
+ */
+export interface OptOutTargetPreviewDoc {
+  addresses: string[] | null
+  prefixCount: number | null
+  ipv4Addresses: number | null
+  /** asn: its IPv6 prefixes shorter than /32 after aggregation (approve's short-IPv6 cap check); else null; never in the API */
+  shortIpv6Prefixes: number | null
+  cname: string[] | null
+  masterHost: string | null
+  error: OptOutResolutionError | null
+  at: Date
+}
+
+/** An opt-out request (docs/data-model.md §4.23): one submission of the opt-out form. Admin-only, no space. */
+export interface OptOutRequestDoc {
+  _id: string
+  state: OptOutRequestState
+  /** canonical targets in submission order; preview set by the optOutPreview job (every kind) */
+  targets: { kind: OptOutTargetKind; value: string; preview?: OptOutTargetPreviewDoc }[]
+  name: string | null
+  email: string | null
+  message: string | null
+  clientIp: string
+  /** clientNetworks(clientIp): the network and block the submission limits key on */
+  clientNet: string
+  clientBlock: string
+  userAgent: string | null
+  createdAt: Date
+  updatedAt: Date
+  /** the retention TTL index keys on it (decided requests only) */
+  decidedAt: Date | null
+  decidedBy: string | null
+  note: string | null
+  /** the opt-outs an approval created or matched */
+  optOutIds: string[]
+}
+
+export interface OptOutResolutionDoc {
+  state: OptOutResolutionState
+  at: Date | null
+  /** domain: addresses (≤ 64), kept per family on failure */
+  addresses: string[] | null
+  /** asn: prefixes (≤ 50 000), kept on failure */
+  prefixes: string[] | null
+  /** asn: prefixes.length; domain: null — written with every resolution, kept on failure */
+  prefixCount: number | null
+  /** domain: IPv4 address count; asn: IPv4 addresses of the prefixes — written with every resolution */
+  ipv4Addresses: number | null
+  /**
+   * set to now by the refresh job whenever the kept addresses (domain) or prefixes (asn) change, the first successful
+   * resolution included; null until then
+   */
+  changedAt: Date | null
+  /** domain: the CNAME chain when it leaves the opted-out domain; else null */
+  cname: string[] | null
+  /**
+   * since when an empty answer (NXDOMAIN/NODATA per family; an empty ASN answer sets both) was observed over non-empty
+   * data without being accepted yet; null otherwise
+   */
+  emptySince: { v4: Date | null; v6: Date | null }
+  /** why the last resolution failed (state failed); the compile's exclusion is `excluded`, never an error */
+  error: OptOutResolutionError | null
+  /**
+   * set and cleared by every successful compile, whatever the state: the cap that left the entry out of the blocklist;
+   * null (or absent on documents written before the field) while it is compiled
+   */
+  excluded?: OptOutExclusionCode | null
+}
+
+/** An opt-out (docs/data-model.md §4.24): one entry of the opt-out list. Admin-only, no space. */
+export interface OptOutDoc {
+  _id: string
+  kind: OptOutTargetKind
+  /** canonical (shared/utils/opt-out-targets.ts); unique with kind */
+  value: string
+  blockAddresses: boolean
+  note: string | null
+  optOutRequestId: string | null
+  createdAt: Date
+  createdBy: string | null
+  updatedAt: Date
+  updatedBy: string | null
+  /**
+   * null for ip and cidr; at creation for domain and asn: {state: 'pending', at: null, addresses: null, prefixes: null,
+   * prefixCount: null, ipv4Addresses: null, changedAt: null, cname: <preview cname or null>,
+   * emptySince: {v4: null, v6: null}, error: null, excluded: null}
+   */
+  resolution: OptOutResolutionDoc | null
 }
 
 // ── better-auth collections read directly for listings (docs/data-model.md §3) ──

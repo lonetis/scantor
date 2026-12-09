@@ -101,6 +101,40 @@ describe('planPlacement: filters and pending reasons', () => {
     expect(placeOne({ nodes: [node('n1', { pool: 'gpu', info: { diskFreeBytes: 0 } })] }).pending[0]?.reason).toBe('selectorMismatch')
   })
 
+  it('optOutNotApplied when the nodes that match arch, selector and DinD do not enforce the required revision', () => {
+    const enforcing = (revision: number) => ({ state: 'applied' as const, revision })
+    // nothing required: every node is eligible, with or without a report
+    expect(placeOne({ nodes: [node('n1')] }).placements).toHaveLength(1)
+    expect(placeOne({ optOutRequiredRevision: 6, nodes: [node('n1')] }).pending[0]?.reason).toBe('optOutNotApplied')
+    expect(placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { optOut: enforcing(5) })] }).pending[0]?.reason).toBe('optOutNotApplied')
+    expect(placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { optOut: { state: 'failed', revision: 7 } })] }).pending[0]?.reason).toBe(
+      'optOutNotApplied',
+    )
+    expect(placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { optOut: enforcing(6) })] }).placements).toHaveLength(1)
+    // only the enforcing node gets the worker
+    expect(
+      placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { optOut: enforcing(5) }), node('n2', { optOut: enforcing(7) })] }).placements[0]?.nodeId,
+    ).toBe('n2')
+  })
+
+  it('names the earlier filters when no node matches the scan, and the later ones only for enforcing nodes', () => {
+    const notEnforcing = { optOut: { state: 'failed' as const, revision: null } }
+    // no node of the arch: archMismatch, not optOutNotApplied
+    expect(placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { ...notEnforcing, info: { arch: 'arm64' } })] }).pending[0]?.reason).toBe('archMismatch')
+    expect(placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { ...notEnforcing, pool: 'gpu' })] }).pending[0]?.reason).toBe('selectorMismatch')
+    const privileged = { scans: [scan('s1', { revision: { privileged: true } })], workers: [worker('w1', 's1', { privileged: true })] }
+    expect(placeOne({ ...privileged, optOutRequiredRevision: 6, nodes: [node('n1', notEnforcing)] }).pending[0]?.reason).toBe('dindUnavailable')
+    // the first filter that empties the candidates names the reason: a node that does not enforce and is low on disk
+    // is optOutNotApplied, an enforcing one low on disk diskLow
+    expect(placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { ...notEnforcing, info: { diskFreeBytes: 0 } })] }).pending[0]?.reason).toBe(
+      'optOutNotApplied',
+    )
+    expect(
+      placeOne({ optOutRequiredRevision: 6, nodes: [node('n1', { optOut: { state: 'applied', revision: 6 }, info: { diskFreeBytes: 0 } })] }).pending[0]
+        ?.reason,
+    ).toBe('diskLow')
+  })
+
   it('userMaxWorkers when the personal space reached its limit, counting placements of this pass', () => {
     const other = worker('o1', 's9', { state: 'running', nodeId: 'n1', processes: { desired: 1, assigned: 1, running: 1 } })
     expect(placeOne({ nodes: [node('n1')], spaceMaxWorkers: { 'user-a': 1 }, workers: [worker('w1', 's1'), other] }).pending[0]?.reason).toBe('userMaxWorkers')

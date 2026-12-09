@@ -7,6 +7,8 @@ import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { getScanInflight } from '../inflight'
 import { notifyAssignmentsChanged } from '../nodes/assignments'
+import { optOutDescriptor } from '../opt-outs/blocklist'
+import { requiredRevisionFor } from '../opt-outs/gate'
 import { reconcileCondition } from '../scans/conditions'
 import { type EventInput, subjectOf, writeEvents } from '../scans/events'
 import { followScanSpace } from '../scans/follow'
@@ -37,10 +39,11 @@ export const PENDING_MESSAGES: Record<PendingReason, string> = {
   dindUnavailable: 'no node allows Docker-in-Docker (privileged) workers',
   diskLow: 'the matching nodes are low on disk space',
   pullLimit: 'waiting for other image pulls to finish',
+  optOutNotApplied: 'no matching node enforces the current opt-out list',
 }
 
 export interface PlacementDeps {
-  config: Pick<Config, 'nodeMinFreeDiskBytes' | 'placementMaxConcurrentPulls' | 'workerCapAdd'>
+  config: Pick<Config, 'nodeMinFreeDiskBytes' | 'placementMaxConcurrentPulls' | 'workerCapAdd' | 'optOutEnforcement'>
   log: Logger
   now?: () => Date
 }
@@ -151,6 +154,8 @@ export async function loadSnapshot(deps: PlacementDeps): Promise<{ snapshot: Pla
   await alignWorkerSpaces(workerDocs, new Map(scanDocs.map((scan) => [scan._id, scan])))
   const nodeDocs = await nodes.find({}).toArray()
   const spaceMaxWorkers = await loadSpaceMaxWorkers([...workerDocs, ...scanDocs])
+  // Strict mode: only nodes whose opt-out table enforces the required revision get new workers (docs/nodes.md §9.4).
+  const optOutRequiredRevision = requiredRevisionFor(deps.config, await optOutDescriptor(deps.config))
   const busy: Record<string, number> = {}
   for (const scan of scanDocs) {
     if (scan.state !== 'running') continue
@@ -182,11 +187,13 @@ export async function loadSnapshot(deps: PlacementDeps): Promise<{ snapshot: Pla
               maxWorkers: node.info.maxWorkers,
             }
           : null,
+        optOut: node.info?.optOut ? { state: node.info.optOut.state, revision: node.info.optOut.revision } : null,
       })),
       spaceMaxWorkers,
       busy,
       minFreeDiskBytes: deps.config.nodeMinFreeDiskBytes,
       maxConcurrentPulls: deps.config.placementMaxConcurrentPulls,
+      optOutRequiredRevision,
     },
   }
 }

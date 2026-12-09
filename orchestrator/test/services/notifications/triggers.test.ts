@@ -52,6 +52,13 @@ describe('triggerOf', () => {
     expect(triggerOf({ type: 'node.revoked', level: 'warning', userId: null })).toBeNull()
   })
 
+  it('maps owner-less opt-out requests for admins, never the opt-out table events of nodes', () => {
+    expect(triggerOf({ type: 'optOut.requested', level: 'info', userId: null, data: { pending: 3 } })).toBe('optOutRequested')
+    expect(triggerOf({ type: 'optOut.requested', level: 'info', userId: owner })).toBeNull()
+    expect(triggerOf({ type: 'node.optOutFailed', level: 'warning', userId: null })).toBeNull()
+    expect(triggerOf({ type: 'node.optOutApplied', level: 'info', userId: null })).toBeNull()
+  })
+
   it('maps finished script runs of the owner', () => {
     expect(triggerOf({ type: 'scriptRun.completed', level: 'info', userId: owner })).toBe('scriptRunCompleted')
     expect(triggerOf({ type: 'scriptRun.failed', level: 'error', userId: owner })).toBe('scriptRunFailed')
@@ -66,6 +73,6 @@ describe('triggerOf', () => {
 
   it('marks exactly the catalog entries flagged adminOnly', () => {
     for (const trigger of NOTIFICATION_TRIGGERS) expect(isAdminOnlyTrigger(trigger)).toBe(NOTIFICATION_TRIGGER_INFO[trigger].adminOnly)
-    expect(NOTIFICATION_TRIGGERS.filter(isAdminOnlyTrigger)).toEqual(['nodeAvailability'])
+    expect(NOTIFICATION_TRIGGERS.filter(isAdminOnlyTrigger)).toEqual(['nodeAvailability', 'optOutRequested'])
   })
 })
