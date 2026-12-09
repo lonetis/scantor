@@ -45,6 +45,14 @@ export interface Context {
   readonly signal: AbortSignal;
   /** An empty directory private to this call, deleted afterwards. */
   readonly tmpDir: string;
+  /**
+   * The disclaimer URL of this run, or null without one. Scans and test runs, `scantor dev run --remote` and
+   * `scantor dev run` in the editor included (they are test runs), get the URL of the master's disclaimer
+   * page while it publishes one. A local `scantor dev run` gets SCANTOR_DISCLAIMER_URL of the CLI's
+   * environment, a bundle run that of `docker run -e`. Put it into your User-Agent, so the operators of
+   * scanned hosts find who scans them and how to opt out.
+   */
+  readonly disclaimerUrl: string | null;
   readonly files: Files;
   log(level: LogLevel, message: string, fields?: Record<string, unknown>): void;
   /** Progress of the analysis (fraction 0…1 or null when unknown); ignored in `schedule`. */
@@ -103,6 +111,11 @@ export class Call {
 }
 
 const LOG_LEVELS: ReadonlySet<string> = new Set(["debug", "info", "warning", "error"]);
+/**
+ * The runtime sets it to the run's disclaimer URL (the master's published page, or in local dev runs and
+ * bundle runs the URL of their environment) and removes it without one.
+ */
+const DISCLAIMER_URL_ENV = "SCANTOR_DISCLAIMER_URL";
 const contextCalls = new WeakMap<object, Call>();
 
 /** The call behind a `Context`, for template proxies; undefined for anything else. */
@@ -151,6 +164,10 @@ class TaskContext implements Context {
 
   get tmpDir(): string {
     return this.#call.wire.tmpDir;
+  }
+
+  get disclaimerUrl(): string | null {
+    return process.env[DISCLAIMER_URL_ENV] || null;
   }
 
   log(level: LogLevel, message: string, fields?: Record<string, unknown>): void {

@@ -245,6 +245,7 @@ func TestBundleReusesTheLocalImage(t *testing.T) {
 		"scantor/Dockerfile": "FROM " + env.docker.imageTags[0].Target + "\n" +
 			"COPY scantor/scantor scantor/bundle.json /scantor/\n" +
 			"WORKDIR /work\n" +
+			"ENV SCANTOR_DISCLAIMER_URL=\n" +
 			`ENTRYPOINT ["/scantor/scantor", "runtime", "bundle"]` + "\n" +
 			"CMD []\n" +
 			`HEALTHCHECK --interval=30s --timeout=10s --start-period=2m --start-interval=5s --retries=3 CMD ["/scantor/scantor", "runtime", "healthcheck"]` + "\n" +

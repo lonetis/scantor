@@ -30,6 +30,11 @@ export const full = defineTask({
   },
 });
 
+export const userAgent = defineTask({
+  result: z.object({ userAgent: z.string() }),
+  run: (ctx) => ({ userAgent: ctx.disclaimerUrl ? `scantor-example/1.0 (+${ctx.disclaimerUrl})` : "scantor-example/1.0" }),
+});
+
 export const unwrapped = defineTask({
   result: z.object({ value: z.number() }),
   schedule: range.schedule,

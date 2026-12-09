@@ -197,6 +197,7 @@ func (o *Options) spec(p *prepared) *local.Spec {
 		MaxAttempts: p.settings.MaxAttempts, Backoff: p.settings.Backoff, MaxAnalysesPerProcess: p.settings.MaxAnalysesPerProcess,
 		TotalTimeoutMs: totalMs,
 		DataSources:    dataSources(o.Config.DataSources),
+		DisclaimerURL:  o.Config.DisclaimerURL,
 		Uploads:        localUploads(p.uploads),
 		Resolved:       map[string]api.Resolution{},
 		Limits: local.SpecLimits{

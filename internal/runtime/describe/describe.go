@@ -73,7 +73,7 @@ func run(ctx context.Context, opts Options, ev *pipeline.Emitter) int {
 	}
 	output := func(stream, line string) { ev.Log(stream, line) }
 	p, err := pool.Spawn(ctx, pool.Options{
-		Argv: argv, Path: exe, Env: pool.ConnectorEnv(cfg.Environ, cfg.WorkRoot+"/proc-0-0", 0), Dir: dir,
+		Argv: argv, Path: exe, Env: pool.ConnectorEnv(cfg.Environ, cfg.WorkRoot+"/proc-0-0", 0, ""), Dir: dir,
 		TmpDir: cfg.WorkRoot + "/proc-0-0", Mode: protocol.ModeDescribe, RuntimeVersion: version.Version,
 		Limits: runtime.DefaultLimits(), Output: output, HelloTimeout: opts.HelloTimeout, ReadyTimeout: opts.ReadyTimeout,
 	})

@@ -55,6 +55,7 @@ var Cases = []Case{
 	{ID: "R12", Fixtures: []string{"echo"}, Run: caseR12},
 	{ID: "R13", Fixtures: []string{"echo-async"}, NotFor: []string{"go"}, Run: caseR13},
 	{ID: "R14", Fixtures: []string{"echo"}, Run: caseR14},
+	{ID: "R15", Fixtures: []string{"echo"}, Run: caseR15},
 	{ID: "C1", Fixtures: []string{"echo", "echo-async"}, Run: caseC1},
 	{ID: "C2", Fixtures: []string{"echo"}, Run: caseC2},
 	{ID: "C3", Fixtures: []string{"echo"}, Run: caseC3},
@@ -666,6 +667,31 @@ func caseR14(h *H) error {
 		}
 		return nil
 	})
+}
+
+// caseR15: the context's disclaimer URL accessor returns SCANTOR_DISCLAIMER_URL as the runtime sets it.
+// The image's own value is in the environment both times: the runtime's value replaces it, and without
+// one the runtime removes it, so the accessor reports none (mode disclaimer answers "none").
+func caseR15(h *H) error {
+	image := []string{protocol.EnvDisclaimerURL + "=https://image.example"}
+	for _, tc := range []struct{ url, want string }{
+		{"https://disclaimer.example", "https://disclaimer.example"},
+		{"", "none"},
+	} {
+		c, err := h.spawn(spawnOptions{environ: image, disclaimerURL: tc.url})
+		if err != nil {
+			return err
+		}
+		if _, err := c.handshake(nil); err != nil {
+			return err
+		}
+		o, err := echoRun(c, map[string]any{"mode": "disclaimer"}, nil)
+		if err != nil {
+			return err
+		}
+		checkText(h, o, tc.want)
+	}
+	return nil
 }
 
 // ---- cancellation and lifecycle ----

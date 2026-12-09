@@ -24,7 +24,8 @@ export const full = defineTask({
   }),
   schedule: crux.schedule,
   async run(ctx, analysisConfig, taskConfig) {
-    const headers: Record<string, string> = { "user-agent": taskConfig.userAgent };
+    const userAgent = ctx.disclaimerUrl ? `${taskConfig.userAgent} (+${ctx.disclaimerUrl})` : taskConfig.userAgent;
+    const headers: Record<string, string> = { "user-agent": userAgent };
     if (taskConfig.proxyToken) headers["proxy-authorization"] = `Bearer ${taskConfig.proxyToken}`;
     let response: Response;
     try {

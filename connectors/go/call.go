@@ -19,6 +19,10 @@ import (
 	"unicode/utf8"
 )
 
+// envDisclaimerURL is the variable the runtime sets to the run's disclaimer URL (the master's published
+// page, or in local dev runs and bundle runs the URL of their environment) and removes without one.
+const envDisclaimerURL = "SCANTOR_DISCLAIMER_URL"
+
 // errCallEnded is returned to user code that keeps working after its call was answered (for example
 // a goroutine that outlives a cancelled run).
 var errCallEnded = &Error{Type: "validation", Message: "the call has already ended"}
@@ -117,6 +121,8 @@ func (cl *call) Seq() int64 {
 func (cl *call) Attempt() int   { return cl.wire.Attempt }
 func (cl *call) TmpDir() string { return cl.wire.TmpDir }
 func (cl *call) Files() Files   { return (*callFiles)(cl) }
+
+func (cl *call) DisclaimerURL() string { return os.Getenv(envDisclaimerURL) }
 
 func (cl *call) Log(level Level, msg string, kv ...any) {
 	switch level {

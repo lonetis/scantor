@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lonetis/scantor/internal/api"
+	"github.com/lonetis/scantor/internal/protocol"
+	"github.com/lonetis/scantor/internal/runtime"
 	"github.com/lonetis/scantor/internal/templates"
 )
 
@@ -55,6 +57,31 @@ func TestPrepareDefaults(t *testing.T) {
 	o.Config.DataSources = api.DataSources{Tranco: "https://mirror.example.org"}
 	if ds := o.spec(p).DataSources; ds.Tranco != "https://mirror.example.org" || ds.Crux != templates.DefaultCruxURL {
 		t.Fatalf("data sources %+v", ds)
+	}
+	if spec.DisclaimerURL != "" {
+		t.Fatalf("a bundle run without SCANTOR_DISCLAIMER_URL has disclaimer URL %q", spec.DisclaimerURL)
+	}
+}
+
+// The recipient's SCANTOR_DISCLAIMER_URL (read by runtime.LoadConfig) reaches the spec; nothing else sets it.
+func TestPrepareDisclaimerURL(t *testing.T) {
+	cfg, err := runtime.LoadConfig(func(k string) string {
+		if k == protocol.EnvDisclaimerURL {
+			return "https://disclaimer.example.org/"
+		}
+		return ""
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := prepareOptions(t, rangeSchedule, Flags{})
+	o.Config = cfg
+	p, issues := o.prepare()
+	if len(issues) > 0 {
+		t.Fatal(issueText(issues))
+	}
+	if got := o.spec(p).DisclaimerURL; got != "https://disclaimer.example.org" {
+		t.Fatalf("disclaimer URL %q", got)
 	}
 }
 

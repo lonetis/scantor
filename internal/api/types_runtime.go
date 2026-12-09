@@ -136,6 +136,11 @@ type BootstrapScheduler struct {
 	DataSources DataSources             `json:"dataSources"`
 }
 
+// BootstrapDisclaimer is the master's published disclaimer page.
+type BootstrapDisclaimer struct {
+	URL string `json:"url"`
+}
+
 // Bootstrap is the response of GET /api/runtime/bootstrap. When Action is "stop" the runtime exits 0
 // without connecting; the other fields may then be absent.
 type Bootstrap struct {
@@ -149,6 +154,9 @@ type Bootstrap struct {
 	Limits     BootstrapLimits     `json:"limits"`
 	Intervals  BootstrapIntervals  `json:"intervals"`
 	Scheduler  *BootstrapScheduler `json:"scheduler"`
+	// Disclaimer is the disclaimer page task code advertises (SCANTOR_DISCLAIMER_URL); nil while the
+	// master publishes none, and from an orchestrator that predates it.
+	Disclaimer *BootstrapDisclaimer `json:"disclaimer"`
 }
 
 // RuntimeProcesses are the process counts a runtime reports.

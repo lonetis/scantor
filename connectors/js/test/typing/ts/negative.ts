@@ -48,3 +48,12 @@ export const missingRun = defineTask(
   // @ts-expect-error run is required
   { result: z.object({}) },
 );
+
+export const disclaimerMayBeNull = defineTask({
+  result: z.object({ url: z.string() }),
+  run: (ctx) => {
+    // @ts-expect-error the disclaimer URL is null while the master publishes no disclaimer page
+    const url: string = ctx.disclaimerUrl;
+    return { url };
+  },
+});

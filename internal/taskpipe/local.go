@@ -53,6 +53,8 @@ type LocalSpec struct {
 	Resolved              map[string]json.RawMessage `json:"resolved"`
 	Limits                LocalLimits                `json:"limits"`
 	OutDir                string                     `json:"outDir"`
+	// DisclaimerURL is the disclaimer URL task code gets as SCANTOR_DISCLAIMER_URL; omitted without one.
+	DisclaimerURL string `json:"disclaimerUrl,omitempty"`
 }
 
 // LocalUpload is a referenced upload copied into a local-mode container.

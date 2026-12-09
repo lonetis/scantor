@@ -150,6 +150,8 @@ def uses_context(ctx: scantor.Context) -> None:
     ctx.log("verbose", "fetched")  # pyright: ignore[reportArgumentType]
     assert_type(ctx.files.put("a.txt", b"abc"), scantor.FileRef)
     assert_type(ctx.remaining(), float | None)
+    assert_type(ctx.disclaimer_url, str | None)
+    ctx.disclaimer_url.lower()  # pyright: ignore[reportOptionalMemberAccess] - None without a disclaimer page
     ctx.files.put("a.txt", 42)  # pyright: ignore[reportArgumentType]
     for item in templates.cidr.schedule(ctx, templates.cidr.ScanConfig(cidrs=["192.0.2.0/30"], max_analyses=4)):
         assert_type(item.ip, str)

@@ -37,6 +37,8 @@ def run(ctx: scantor.Context, analysis_config: AnalysisConfig, task_config: Task
         sys.exit(3)
     if mode == "oversized":
         text = "x" * analysis_config.size
+    if mode == "disclaimer":
+        text = ctx.disclaimer_url or "none"
     if mode == "stdout":
         print('{"type":"result","id":"r0","result":{}}', flush=True)
         print("noise", file=sys.stderr, flush=True)

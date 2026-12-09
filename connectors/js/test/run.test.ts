@@ -274,3 +274,30 @@ describe("run (connector behaviour)", () => {
     assert.deepEqual(reply.result, { ok: true });
   });
 });
+
+describe("ctx.disclaimerUrl", () => {
+  const cases: [string | undefined, string][] = [
+    ["https://disclaimer.example.com", "https://disclaimer.example.com"],
+    ["", "none"],
+    [undefined, "none"],
+  ];
+  for (const [value, expected] of cases) {
+    const variable = value === undefined ? "unset" : JSON.stringify(value);
+    test(`is ${expected} in schedule and run with SCANTOR_DISCLAIMER_URL ${variable}`, async () => {
+      // The connector process inherits this process's environment plus the overrides.
+      const inherited = process.env.SCANTOR_DISCLAIMER_URL;
+      delete process.env.SCANTOR_DISCLAIMER_URL;
+      try {
+        const env: Record<string, string> = value === undefined ? {} : { SCANTOR_DISCLAIMER_URL: value };
+        const runtime = await FakeRuntime.ready("disclaimer.ts", {}, { env });
+        runtimes.push(runtime);
+        const { configs, end } = await runtime.collect(runtime.schedule());
+        assert.deepEqual([configs, end.type], [[{ scheduled: expected }], "done"]);
+        const reply = await runtime.reply(runtime.run(configs[0]));
+        assert.deepEqual(reply.result, { scheduled: expected, run: expected });
+      } finally {
+        if (inherited !== undefined) process.env.SCANTOR_DISCLAIMER_URL = inherited;
+      }
+    });
+  }
+});

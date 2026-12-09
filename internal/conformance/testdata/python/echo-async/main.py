@@ -31,6 +31,8 @@ async def run(
         await asyncio.sleep(analysis_config.sleep_ms / 1000)
     if mode == "oversized":
         text = "x" * analysis_config.size
+    if mode == "disclaimer":
+        text = ctx.disclaimer_url or "none"
     if mode == "stdout":
         print('{"type":"result","id":"r0","result":{}}', flush=True)
         print("noise", file=sys.stderr, flush=True)

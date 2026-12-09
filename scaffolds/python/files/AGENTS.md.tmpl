@@ -10,7 +10,9 @@ Commands:
 - `scantor scans start [[.Name]]@latest` — start a scan of the latest revision
 
 Rules: keep `name` in scantor.yaml unchanged; `schedule` must be deterministic; put large outputs in
-`ctx.files`; raise `Fatal` for permanent and `Retry` for transient failures.
+`ctx.files`; raise `Fatal` for permanent and `Retry` for transient failures. Append `ctx.disclaimer_url`
+(the master's disclaimer page; `None` without one) to the User-Agent of your requests, so the operators of
+scanned hosts find who scans them and how to opt out.
 
 Python: configs derive from `scantor.Config` and give every field a default; the result is any pydantic
 model; list extra packages in `requirements.txt` (never pydantic); `basedpyright` (standard mode,

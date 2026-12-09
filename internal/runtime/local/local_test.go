@@ -273,6 +273,49 @@ func TestParseSpec(t *testing.T) {
 	}
 }
 
+func TestParseSpecDisclaimerURL(t *testing.T) {
+	ok := `{"v":1,"runId":"r","entry":"main.py","taskConfig":{},"scanConfig":{},"limit":5,"timeoutMs":1000,"maxAttempts":1,"backoff":{"initialMs":1,"factor":2,"maxMs":10,"jitter":false},"maxAnalysesPerProcess":1,"limits":{"logTailBytes":10,"logTailEarlierBytes":5}`
+	for _, c := range []struct{ field, want string }{
+		{``, ""},
+		{`,"disclaimerUrl":null`, ""},
+		{`,"disclaimerUrl":""`, ""},
+		{`,"disclaimerUrl":"https://disclaimer.example"`, "https://disclaimer.example"},
+	} {
+		s, err := ParseSpec([]byte(ok + c.field + `}`))
+		if err != nil || s.DisclaimerURL != c.want {
+			t.Errorf("%s: %+v %v", c.field, s, err)
+		}
+	}
+	for _, bad := range []string{`"disclaimer.example"`, `"ftp://disclaimer.example"`, `"https://"`, `5`} {
+		_, err := ParseSpec([]byte(ok + `,"disclaimerUrl":` + bad + `}`))
+		if err == nil {
+			t.Errorf("accepted disclaimerUrl %s", bad)
+		} else if bad != `5` && !strings.Contains(err.Error(), "disclaimerUrl must be an http or https URL") {
+			t.Errorf("disclaimerUrl %s: %v", bad, err)
+		}
+	}
+}
+
+// TestDisclaimerURLReachesConnectors: the spec's URL becomes SCANTOR_DISCLAIMER_URL of the connector
+// processes and replaces an image's own value; without one the variable is removed.
+func TestDisclaimerURLReachesConnectors(t *testing.T) {
+	t.Setenv("SCANTOR_DISCLAIMER_URL", "https://image.example")
+	for _, url := range []string{"https://disclaimer.example", ""} {
+		spec := baseSpec(t)
+		spec.DisclaimerURL = url
+		spec.AnalysisConfig = json.RawMessage(`{"mode":"env","name":"SCANTOR_DISCLAIMER_URL"}`)
+		code, events := runLocal(t, spec, "ok", "")
+		results := byType(events, EventResult)
+		if code != 0 || len(results) != 1 {
+			t.Fatalf("%q: exit %d %v", url, code, events)
+		}
+		r := results[0]["result"].(map[string]any)
+		if r["text"] != url || r["present"] != (url != "") {
+			t.Errorf("disclaimer URL %q: connector saw %v (present %v)", url, r["text"], r["present"])
+		}
+	}
+}
+
 func TestSafeName(t *testing.T) {
 	cases := map[string]string{
 		"shot.png": "shot.png", "a b/c": "a_b_c", "": "_", ".": "_", "..": "__", "é": "_", "é": "_",

@@ -234,6 +234,32 @@ func TestDevRunUsage(t *testing.T) {
 	}
 }
 
+// DEV-016: a set but invalid SCANTOR_DISCLAIMER_URL fails a local run (dev run and dev debug) with exit 2 before the
+// build, since the run would send no disclaimer URL; a remote run, which takes the URL from the master, and every
+// other command only warn.
+func TestDevRunInvalidDisclaimerURL(t *testing.T) {
+	f := remoteFake(t, testRunJSON("completed", [3]int{1, 1, 0}, nil))
+	dir := writeTaskDir(t, nil)
+	env := map[string]string{"SCANTOR_DISCLAIMER_URL": "ftp://disclaimer.example.test"}
+	const warning = "warning: SCANTOR_DISCLAIMER_URL: invalid URL: the scheme must be one of http, https; using the default"
+	for _, args := range [][]string{{"dev", "run", dir}, {"dev", "debug", dir}} {
+		code, _, errOut := f.execEnv(env, args...)
+		if code != ExitValidation || !strings.Contains(errOut, warning) || !strings.Contains(errOut, "Error: "+devInvalidDisclaimerURL+"\n") {
+			t.Errorf("%v: exit %d, stderr %s", args, code, errOut)
+		}
+		if strings.Contains(errOut, "ftp://") {
+			t.Errorf("%v: the value is repeated: %s", args, errOut)
+		}
+	}
+	if f.count() != 0 {
+		t.Fatal("a refused local run made requests")
+	}
+	code, _, errOut := f.execEnv(env, "dev", "run", dir, "--remote", "--force")
+	if code != 0 || !strings.Contains(errOut, warning) || strings.Contains(errOut, devInvalidDisclaimerURL) {
+		t.Fatalf("remote: exit %d, stderr %s", code, errOut)
+	}
+}
+
 // buildResult is a successful build result of the echo task with the description example.
 func buildResult(t *testing.T) *taskpipe.Result {
 	t.Helper()
@@ -271,9 +297,18 @@ func TestDevSpec(t *testing.T) {
 	}
 	if spec.RunID != "local" || spec.Entry != "main.py" || spec.Processes != 1 || spec.TimeoutMs != 300000 || spec.Limit != 5 ||
 		spec.Backoff.InitialMs != 5000 || spec.MaxAnalysesPerProcess != 1000 || spec.DataSources.Tranco != DefaultTrancoURL ||
-		spec.OutDir != "/scantor/out" || spec.Limits.MaxFilesPerAnalysis != 100 || spec.Debug || spec.TotalTimeoutMs != nil {
+		spec.OutDir != "/scantor/out" || spec.Limits.MaxFilesPerAnalysis != 100 || spec.Debug || spec.TotalTimeoutMs != nil ||
+		spec.DisclaimerURL != "" {
 		t.Fatalf("spec %+v", spec)
 	}
+
+	// The CLI's SCANTOR_DISCLAIMER_URL reaches task code of local runs.
+	cfg.DisclaimerURL = "https://disclaimer.example.com"
+	spec, err = devSpec(out, buildResult(t), opts, devConfigs{scan: json.RawMessage(`{"count":1}`)}, cfg)
+	if err != nil || spec.DisclaimerURL != "https://disclaimer.example.com" {
+		t.Fatalf("spec %+v err %v", spec, err)
+	}
+	cfg.DisclaimerURL = ""
 
 	// With an analysis config, schedule is skipped and the scan config is not required.
 	opts.timeout, opts.debug = 0, true

@@ -54,6 +54,19 @@ func localSpec() LocalSpec {
 	}
 }
 
+func TestLocalSpecDisclaimerURL(t *testing.T) {
+	spec := localSpec()
+	spec.DisclaimerURL = "https://disclaimer.example.com"
+	data, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil || decoded["disclaimerUrl"] != "https://disclaimer.example.com" {
+		t.Fatalf("spec %s: %v", data, err)
+	}
+}
+
 type lineCollector struct {
 	mu    sync.Mutex
 	lines []string
@@ -133,6 +146,9 @@ func TestLocalRun(t *testing.T) {
 	}
 	if _, ok := spec["totalTimeoutMs"]; ok {
 		t.Fatal("dev runs have no total timeout")
+	}
+	if _, ok := spec["disclaimerUrl"]; ok {
+		t.Fatal("a run without a disclaimer URL sends none")
 	}
 	if !c.removed || !c.rmOpts.RemoveVolumes {
 		t.Fatal("the container is removed")

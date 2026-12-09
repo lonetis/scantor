@@ -17,6 +17,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/lonetis/scantor/internal/api"
+	"github.com/lonetis/scantor/internal/runtime"
 )
 
 // SpecVersion is the `v` of the local spec.
@@ -62,6 +63,9 @@ type Spec struct {
 	Resolved              map[string]api.Resolution `json:"resolved"`
 	Limits                SpecLimits                `json:"limits"`
 	OutDir                string                    `json:"outDir"`
+	// DisclaimerURL becomes SCANTOR_DISCLAIMER_URL of the connector processes; empty (or null) removes
+	// the variable.
+	DisclaimerURL string `json:"disclaimerUrl"`
 }
 
 // HasAnalysisConfig reports whether run is called once with the analysis config (schedule skipped).
@@ -119,6 +123,7 @@ func ParseSpec(data []byte) (*Spec, error) {
 	check(s.MaxAnalysesPerProcess >= 1, "maxAnalysesPerProcess must be at least 1")
 	check(s.TotalTimeoutMs >= 0, "totalTimeoutMs must not be negative")
 	check(s.Limits.LogTailBytes > 0 && s.Limits.LogTailEarlierBytes > 0, "limits.logTailBytes and limits.logTailEarlierBytes are required")
+	check(s.DisclaimerURL == "" || runtime.IsDisclaimerURL(s.DisclaimerURL), "disclaimerUrl must be an http or https URL")
 	if s.OutDir == "" {
 		s.OutDir = DefaultOutDir
 	}

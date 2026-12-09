@@ -317,7 +317,7 @@ func (r *run) prepare() error {
 	}
 	r.launcher = pool.Launcher{
 		Command: command, Entry: s.Entry, Environ: cfg.Environ, Dir: dir, WorkRoot: cfg.WorkRoot, Mode: protocol.ModeLocal,
-		RuntimeVersion: version.Version, Debug: s.Debug, Logger: r.log,
+		RuntimeVersion: version.Version, Debug: s.Debug, Logger: r.log, DisclaimerURL: s.DisclaimerURL,
 		Limits: protocol.Limits{
 			MaxResultBytes: s.Limits.MaxResultBytes, MaxAnalysisConfigBytes: s.Limits.MaxAnalysisConfigBytes,
 			MaxFileBytes: s.Limits.MaxFileBytes, MaxFilesPerAnalysis: s.Limits.MaxFilesPerAnalysis,

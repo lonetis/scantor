@@ -92,6 +92,8 @@ export function common(ctx, ac, tc) {
       process.exit(3);
     case "oversized":
       return ok(ctx, ac, tc, [], "x".repeat(ac.bytes));
+    case "disclaimer":
+      return ok(ctx, ac, tc, [], ctx.disclaimerUrl ?? "none");
     case "stdout":
       process.stdout.write('{"type":"result","id":"r0","result":{}}\n');
       process.stderr.write("noise\n");

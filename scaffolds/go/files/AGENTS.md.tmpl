@@ -10,7 +10,9 @@ Commands:
 - `scantor scans start [[.Name]]@latest` — start a scan of the latest revision
 
 Rules: keep `name` in scantor.yaml unchanged; `schedule` must be deterministic; put large outputs in
-`ctx.Files()`; return `scantor.Fatal` for permanent and `scantor.Retry` for transient failures.
+`ctx.Files()`; return `scantor.Fatal` for permanent and `scantor.Retry` for transient failures. Append
+`ctx.DisclaimerURL()` (the master's disclaimer page; `""` without one) to the User-Agent of your requests,
+so the operators of scanned hosts find who scans them and how to opt out.
 
 Go: config structs give every field a default with a `jsonschema:"default=…"` tag (configs reject
 unknown keys); pointer fields are nullable; keep the `replace` directive of the connector in `go.mod`;

@@ -29,7 +29,10 @@ export default defineTask({
     expectedStatus: z.number().int().min(100).max(599).default(200).describe("Status code every origin should answer with."),
     followRedirects: z.boolean().default(true).describe("Follow redirects and check the status of the final response."),
     timeoutMs: z.number().int().min(1000).max(50_000).default(15_000).describe("Time limit of one request."),
-    userAgent: z.string().default("scantor-http-status/1.0 (+https://github.com/lonetis/scantor)"),
+    userAgent: z
+      .string()
+      .default("scantor-http-status/1.0")
+      .describe("User-Agent of every request; the disclaimer URL, if any, is appended."),
   }),
   scanConfig: crux.ScanConfig,
   analysisConfig: crux.AnalysisConfig,
@@ -47,11 +50,13 @@ export default defineTask({
     const { origin, rank } = analysisConfig;
     const started = performance.now();
     const elapsed = (): number => Math.round(performance.now() - started);
+    // The disclaimer page tells the operators of the scanned hosts who scans them and how to opt out.
+    const userAgent = ctx.disclaimerUrl ? `${taskConfig.userAgent} (+${ctx.disclaimerUrl})` : taskConfig.userAgent;
     let response: Response;
     try {
       response = await fetch(origin, {
         redirect: taskConfig.followRedirects ? "follow" : "manual",
-        headers: { "user-agent": taskConfig.userAgent },
+        headers: { "user-agent": userAgent },
         signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(taskConfig.timeoutMs)]),
       });
     } catch (error) {

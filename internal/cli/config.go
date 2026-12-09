@@ -63,6 +63,13 @@ type Config struct {
 	// DataSources are the template data source URLs of local runs (SCANTOR_TRANCO_URL, SCANTOR_CRUX_URL,
 	// SCANTOR_CRUX_CACHE_URL).
 	DataSources api.DataSources
+	// DisclaimerURL is the disclaimer URL task code gets in local runs (SCANTOR_DISCLAIMER_URL); empty
+	// when unset or invalid.
+	DisclaimerURL string
+	// DisclaimerURLInvalid is set when SCANTOR_DISCLAIMER_URL is set but no valid http or https URL
+	// (DisclaimerURL is empty then). Only local runs use the URL, so only they refuse it (exit 2); for every
+	// other command it is a warning.
+	DisclaimerURLInvalid bool
 	// Limits are the manifest instance limits of rule M8 (SCANTOR_MAX_WORKERS_PER_SCAN,
 	// SCANTOR_MAX_PROCESSES_PER_WORKER).
 	Limits manifest.Limits
@@ -114,6 +121,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			Crux:      r.URL("SCANTOR_CRUX_URL", DefaultCruxURL, []string{"http", "https"}),
 			CruxCache: r.URL("SCANTOR_CRUX_CACHE_URL", DefaultCruxCacheURL, []string{"http", "https"}),
 		},
+		DisclaimerURL: r.URL("SCANTOR_DISCLAIMER_URL", "", []string{"http", "https"}),
 		Limits: manifest.Limits{
 			MaxWorkersPerScan:     int(r.Int("SCANTOR_MAX_WORKERS_PER_SCAN", int64(manifest.DefaultLimits().MaxWorkersPerScan), 1, 1_000_000)),
 			MaxProcessesPerWorker: int(r.Int("SCANTOR_MAX_PROCESSES_PER_WORKER", int64(manifest.DefaultLimits().MaxProcessesPerWorker), 1, 1_000_000)),
@@ -136,6 +144,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	if cfg.Images.Prefix != "" && !strings.HasSuffix(cfg.Images.Prefix, "/") {
 		r.Fail("SCANTOR_IMAGE_PREFIX", errors.New(`must end with "/"`))
+	}
+	if _, set := r.Lookup("SCANTOR_DISCLAIMER_URL"); set && cfg.DisclaimerURL == "" {
+		cfg.DisclaimerURLInvalid = true
 	}
 	cfg.Warnings = r.Warnings()
 	if err := r.Err(); err != nil {

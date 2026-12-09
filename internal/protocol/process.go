@@ -26,6 +26,11 @@ const (
 	EnvProcessIndex = "SCANTOR_PROCESS_INDEX"
 )
 
+// EnvDisclaimerURL carries the URL of the master's disclaimer page while it publishes one. The runtime
+// sets it from bootstrap or the local spec and otherwise removes it, so an image ENV cannot advertise
+// another page (docs/runtime.md §3.4). It is task-visible, never in RuntimeOnlyEnv.
+const EnvDisclaimerURL = "SCANTOR_DISCLAIMER_URL"
+
 // RuntimeOnlyEnv lists the variables the runtime removes from the environment of connector processes,
 // so user code never sees platform credentials (docs/runtime.md §3.4).
 var RuntimeOnlyEnv = []string{

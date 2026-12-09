@@ -89,6 +89,11 @@ func run(ctx scantor.Context, ac AnalysisConfig, tc TaskConfig) (Result, error) 
 		os.Exit(3)
 	case "oversized":
 		text = strings.Repeat("x", ac.Bytes)
+	case "disclaimer":
+		text = ctx.DisclaimerURL()
+		if text == "" {
+			text = "none"
+		}
 	case "stdout":
 		fmt.Println(`{"type":"result","id":"r0","result":{}}`)
 		fmt.Fprintln(os.Stderr, "noise")

@@ -459,12 +459,27 @@ func (w *worker) launcher() pool.Launcher {
 	b := w.boot
 	return pool.Launcher{
 		Command: w.cfg.ConnectorCmd, Entry: b.Revision.Entry, Environ: w.cfg.Environ, Dir: dir, WorkRoot: w.cfg.WorkRoot,
-		Mode: protocol.ModeWorker, RuntimeVersion: version.Version, Logger: w.log,
+		Mode: protocol.ModeWorker, RuntimeVersion: version.Version, Logger: w.log, DisclaimerURL: w.disclaimerURL(),
 		Limits: protocol.Limits{
 			MaxResultBytes: b.Limits.MaxResultBytes, MaxAnalysisConfigBytes: b.Limits.MaxAnalysisConfigBytes,
 			MaxFileBytes: b.Uploads.MaxFileBytes, MaxFilesPerAnalysis: b.Uploads.MaxFilesPerAnalysis,
 		},
 	}
+}
+
+// disclaimerURL is the bootstrap's disclaimer URL for the connector processes, or "" when the master
+// publishes no disclaimer page. A malformed URL is dropped (with a warning) rather than handed to task
+// code, which puts it into request headers.
+func (w *worker) disclaimerURL() string {
+	d := w.boot.Disclaimer
+	if d == nil {
+		return ""
+	}
+	if !runtime.IsDisclaimerURL(d.URL) {
+		w.log.Warn("bootstrap has an invalid disclaimer URL; task code gets none", "disclaimerUrl", d.URL)
+		return ""
+	}
+	return d.URL
 }
 
 // reportSpawnFailure reports a connector that never started (docs/runtime.md §7.5).

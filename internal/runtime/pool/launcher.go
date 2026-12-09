@@ -28,6 +28,9 @@ type Launcher struct {
 	Debug          bool
 	Logger         *slog.Logger
 	Validator      *protocol.Validator
+	// DisclaimerURL becomes SCANTOR_DISCLAIMER_URL of every process; empty removes the variable
+	// (ConnectorEnv).
+	DisclaimerURL string
 }
 
 // Spawn starts the process of slot (generation gen) and performs the handshake. Output not attributed
@@ -47,7 +50,7 @@ func (l Launcher) Spawn(ctx context.Context, slot, gen int, output Sink) (*Proce
 		logger = logger.With("slot", slot)
 	}
 	return Spawn(ctx, Options{
-		Argv: argv, Path: exe, Env: ConnectorEnv(l.Environ, tmp, slot), Dir: l.Dir, TmpDir: tmp, Mode: l.Mode,
+		Argv: argv, Path: exe, Env: ConnectorEnv(l.Environ, tmp, slot, l.DisclaimerURL), Dir: l.Dir, TmpDir: tmp, Mode: l.Mode,
 		RuntimeVersion: l.RuntimeVersion, Limits: l.Limits, Debug: l.Debug, Output: output, Logger: logger,
 		Validator: l.Validator,
 	})

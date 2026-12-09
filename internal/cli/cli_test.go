@@ -343,6 +343,44 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.Pipeline.BuildCacheMaxBytes != 0 {
 		t.Fatalf("BuildCacheMaxBytes = %d, want 0 when unset", cfg.Pipeline.BuildCacheMaxBytes)
 	}
+	if cfg.DisclaimerURL != "" {
+		t.Fatalf("DisclaimerURL = %q, want none when unset", cfg.DisclaimerURL)
+	}
+}
+
+func TestLoadConfigDisclaimerURL(t *testing.T) {
+	cfg, err := LoadConfig(func(k string) string {
+		if k == "SCANTOR_DISCLAIMER_URL" {
+			return "https://disclaimer.example.com/"
+		}
+		return ""
+	})
+	if err != nil || cfg.DisclaimerURL != "https://disclaimer.example.com" || cfg.DisclaimerURLInvalid || len(cfg.Warnings) != 0 {
+		t.Fatalf("DisclaimerURL %q, invalid %v, warnings %v, err %v", cfg.DisclaimerURL, cfg.DisclaimerURLInvalid, cfg.Warnings, err)
+	}
+	// An invalid value is a warning for every command and marked invalid: only local runs use the URL, and they
+	// refuse it (exit 2, TestDevRunInvalidDisclaimerURL).
+	cfg, err = LoadConfig(func(k string) string {
+		if k == "SCANTOR_DISCLAIMER_URL" {
+			return "disclaimer.example.com"
+		}
+		return ""
+	})
+	if err != nil || cfg.DisclaimerURL != "" || !cfg.DisclaimerURLInvalid || len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "SCANTOR_DISCLAIMER_URL") {
+		t.Fatalf("DisclaimerURL %q, invalid %v, warnings %v, err %v", cfg.DisclaimerURL, cfg.DisclaimerURLInvalid, cfg.Warnings, err)
+	}
+	// Unset, or empty: no URL and nothing invalid.
+	for _, v := range []string{"", "  "} {
+		cfg, err = LoadConfig(func(k string) string {
+			if k == "SCANTOR_DISCLAIMER_URL" {
+				return v
+			}
+			return ""
+		})
+		if err != nil || cfg.DisclaimerURL != "" || cfg.DisclaimerURLInvalid || len(cfg.Warnings) != 0 {
+			t.Fatalf("%q: DisclaimerURL %q, invalid %v, warnings %v, err %v", v, cfg.DisclaimerURL, cfg.DisclaimerURLInvalid, cfg.Warnings, err)
+		}
+	}
 }
 
 func TestLoadConfigValues(t *testing.T) {

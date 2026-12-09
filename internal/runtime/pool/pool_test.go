@@ -82,11 +82,8 @@ func TestResolveExecutable(t *testing.T) {
 	}
 }
 
-func TestConnectorEnv(t *testing.T) {
-	env := ConnectorEnv([]string{
-		"PATH=/bin", "SCANTOR_WORKER_TOKEN=swt_x.y", "SCANTOR_URL=http://o", "SCANTOR_CA_CERT=pem",
-		"SCANTOR_ALLOW_INSECURE_TRANSPORT=true", "SCANTOR_DIND=1", "TMPDIR=/tmp", "SCANTOR_PROTOCOL_IN_FD=9",
-	}, "/tmp/scantor/proc-2-1", 2)
+func envMap(t *testing.T, env []string) map[string]string {
+	t.Helper()
 	got := map[string]string{}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -95,6 +92,16 @@ func TestConnectorEnv(t *testing.T) {
 		}
 		got[k] = v
 	}
+	return got
+}
+
+func TestConnectorEnv(t *testing.T) {
+	environ := []string{
+		"PATH=/bin", "SCANTOR_WORKER_TOKEN=swt_x.y", "SCANTOR_URL=http://o", "SCANTOR_CA_CERT=pem",
+		"SCANTOR_ALLOW_INSECURE_TRANSPORT=true", "SCANTOR_DIND=1", "TMPDIR=/tmp", "SCANTOR_PROTOCOL_IN_FD=9",
+		"SCANTOR_DISCLAIMER_URL=https://image.example",
+	}
+	got := envMap(t, ConnectorEnv(environ, "/tmp/scantor/proc-2-1", 2, "https://disclaimer.example.com"))
 	for _, k := range protocol.RuntimeOnlyEnv {
 		if _, ok := got[k]; ok {
 			t.Fatalf("%s leaked into the connector environment", k)
@@ -103,11 +110,25 @@ func TestConnectorEnv(t *testing.T) {
 	want := map[string]string{
 		"PATH": "/bin", "SCANTOR_DIND": "1", "TMPDIR": "/tmp/scantor/proc-2-1", "SCANTOR_PROTOCOL_IN_FD": "3",
 		"SCANTOR_PROTOCOL_OUT_FD": "4", "SCANTOR_PROTOCOL_VERSIONS": "1", "SCANTOR_PROCESS_INDEX": "2",
+		// The runtime's value overrides the image's.
+		"SCANTOR_DISCLAIMER_URL": "https://disclaimer.example.com",
 	}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s = %q, want %q", k, got[k], v)
 		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("environment %v, want exactly %v", got, want)
+	}
+
+	// Without a disclaimer URL an image's own value is removed; the rest stays as it was.
+	got = envMap(t, ConnectorEnv(environ, "/tmp/scantor/proc-0-0", 0, ""))
+	if v, ok := got["SCANTOR_DISCLAIMER_URL"]; ok {
+		t.Fatalf("SCANTOR_DISCLAIMER_URL=%q without a disclaimer URL", v)
+	}
+	if got["PATH"] != "/bin" || got["SCANTOR_DIND"] != "1" || got["SCANTOR_PROCESS_INDEX"] != "0" || len(got) != len(want)-1 {
+		t.Fatalf("environment %v", got)
 	}
 }
 

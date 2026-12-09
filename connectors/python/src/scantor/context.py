@@ -27,6 +27,9 @@ _MAX_LOG_FIELDS = 16384
 _MAX_PROGRESS_MESSAGE = 256
 _MAX_FILE_NAME = 255
 _MAX_CONTENT_TYPE = 255
+# The runtime sets it to the run's disclaimer URL (the master's published page, or in local dev runs and
+# bundle runs the URL of their environment) and removes it without one.
+_DISCLAIMER_URL_ENV = "SCANTOR_DISCLAIMER_URL"
 
 FileData = bytes | bytearray | memoryview | str | os.PathLike[str]
 
@@ -193,6 +196,15 @@ class Context:
         """An empty directory private to this call; deleted afterwards."""
         self.files: Files = Files(request)
         """Stores files with the analysis (only in `run`)."""
+        self.disclaimer_url: str | None = os.environ.get(_DISCLAIMER_URL_ENV) or None
+        """The disclaimer URL of this run, or `None` without one.
+
+        Scans and test runs, `scantor dev run --remote` and `scantor dev run` in the editor included (they are
+        test runs), get the URL of the master's disclaimer page while it publishes one. A local
+        `scantor dev run` gets `SCANTOR_DISCLAIMER_URL` of the CLI's environment, a bundle run that of
+        `docker run -e`. Put it into your User-Agent, so the operators of scanned hosts find who scans them
+        and how to opt out.
+        """
 
     @property
     def cancelled(self) -> bool:

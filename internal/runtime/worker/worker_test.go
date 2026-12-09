@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -125,5 +126,37 @@ func TestRoleIsSetSafely(t *testing.T) {
 	<-done
 	if !r.Stopping() {
 		t.Fatal("a stop before the role existed did not stop the runner")
+	}
+}
+
+// The connector processes get the bootstrap's disclaimer URL; a missing or malformed one becomes none.
+func TestLauncherDisclaimerURL(t *testing.T) {
+	cases := []struct {
+		name       string
+		disclaimer *api.BootstrapDisclaimer
+		want       string
+		warned     bool
+	}{
+		{"none", nil, "", false},
+		{"published", &api.BootstrapDisclaimer{URL: "https://disclaimer.example.com"}, "https://disclaimer.example.com", false},
+		{"not a URL", &api.BootstrapDisclaimer{URL: "disclaimer.example.com"}, "", true},
+		{"other scheme", &api.BootstrapDisclaimer{URL: "javascript:alert(1)"}, "", true},
+		{"empty", &api.BootstrapDisclaimer{URL: ""}, "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var log bytes.Buffer
+			w := &worker{
+				cfg:  runtime.Config{ConnectorCmd: "python -m scantor.serve {entry}"},
+				log:  slog.New(slog.NewTextHandler(&log, nil)),
+				boot: &api.Bootstrap{Revision: api.BootstrapRevision{Entry: "main.py"}, Disclaimer: c.disclaimer},
+			}
+			if got := w.launcher().DisclaimerURL; got != c.want {
+				t.Errorf("DisclaimerURL = %q, want %q", got, c.want)
+			}
+			if warned := strings.Contains(log.String(), "invalid disclaimer URL"); warned != c.warned {
+				t.Errorf("warned %v, want %v: %s", warned, c.warned, log.String())
+			}
+		})
 	}
 }

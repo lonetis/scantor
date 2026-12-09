@@ -95,6 +95,9 @@ const devRunLong = "Build the task folder on the local Docker daemon (as validat
 	"Through a tunnel URL (SCANTOR_URL is the master's Cloudflare Tunnel) the files are not downloaded, because " +
 	"their presigned links point at S3, which only the public URL reaches: a warning names that URL, and the " +
 	"exit code is the test run's.\n\n" +
+	"Task code gets a disclaimer URL to name in its requests: a local run the http or https URL of " +
+	"SCANTOR_DISCLAIMER_URL (none when unset; any other value exits 2), a remote run the master's published " +
+	"disclaimer page, like every test run.\n\n" +
 	"Events are printed as they happen; with -o json one JSON object per line (local: the runtime's local-mode " +
 	"events; remote: {\"type\": <event>, \"data\": <payload>} per test-run event). Exit codes: 0 all analyses " +
 	"succeeded, 1 some failed, 2 invalid task or configs, 3 platform failure. A test run reports a connector " +
@@ -179,6 +182,11 @@ func devCommand(cmd *cobra.Command, app *App, args []string, opts devOptions) er
 	return devLocal(ctx, app, cfg, dir, opts, configs, printer)
 }
 
+// devInvalidDisclaimerURL is the error of a local run whose SCANTOR_DISCLAIMER_URL is set but invalid (the
+// value is not repeated: the warning of the configuration names the reason).
+const devInvalidDisclaimerURL = "SCANTOR_DISCLAIMER_URL must be an http or https URL with a host and without query or " +
+	"fragment: a local run hands it to task code for its requests (fix or unset it)"
+
 // devOutDir is the folder that receives the files of one run: <dir>/.scantor/out/<timestamp>.
 func devOutDir(dir string) string {
 	return filepath.Join(dir, ".scantor", "out", time.Now().UTC().Format("20060102T150405Z"))
@@ -187,6 +195,11 @@ func devOutDir(dir string) string {
 // ── local mode ───────────────────────────────────────────────────────────────
 
 func devLocal(ctx context.Context, app *App, cfg Config, dir string, opts devOptions, configs devConfigs, printer *devPrinter) error {
+	// A local run hands the URL to task code, which names it in its requests: a mistyped value must not run
+	// the task without it.
+	if cfg.DisclaimerURLInvalid {
+		return ValidationError(errors.New(devInvalidDisclaimerURL))
+	}
 	emitter := taskpipe.NewEmitter(app.Stderr, devEventFormat(app))
 	res, err := localBuild(ctx, app, emitter, dir, taskpipe.BuildOptions{SkipCheck: true, DebugBuild: opts.debug})
 	if err != nil {
@@ -288,6 +301,7 @@ func devSpec(out *Output, res *taskpipe.Result, opts devOptions, configs devConf
 		MaxAnalysesPerProcess: settings.MaxAnalysesPerProcess,
 		Debug:                 opts.debug,
 		DataSources:           cfg.DataSources,
+		DisclaimerURL:         cfg.DisclaimerURL,
 		Uploads:               map[string]taskpipe.LocalUpload{},
 		Resolved:              map[string]json.RawMessage{},
 		Limits:                taskpipe.DefaultLocalLimits(),

@@ -614,6 +614,38 @@ func TestFilesAndProgressInSchedule(t *testing.T) {
 	}
 }
 
+// DisclaimerURL reports SCANTOR_DISCLAIMER_URL, which the runtime sets per process, in schedule and run.
+func TestDisclaimerURL(t *testing.T) {
+	type scheduled struct {
+		URL string `json:"url" jsonschema:"default="`
+	}
+	type echoed struct {
+		Scheduled string `json:"scheduled"`
+		Run       string `json:"run"`
+	}
+	sched := func(ctx scantor.Context, _ scantor.Empty, _ scantor.Empty) iter.Seq2[scheduled, error] {
+		return func(yield func(scheduled, error) bool) { yield(scheduled{URL: ctx.DisclaimerURL()}, nil) }
+	}
+	runFn := func(ctx scantor.Context, ac scheduled, _ scantor.Empty) (echoed, error) {
+		return echoed{Scheduled: ac.URL, Run: ctx.DisclaimerURL()}, nil
+	}
+	for _, url := range []string{"https://disclaimer.example.com", ""} {
+		t.Setenv("SCANTOR_DISCLAIMER_URL", url)
+		rt := start(t, scantor.NewTask(sched, runFn))
+		rt.handshake()
+		schedule(rt, "s1", map[string]any{}, t.TempDir())
+		a := rt.expect("analysis")
+		rt.expect("done")
+		if a.obj("config").str("url") != url {
+			t.Fatalf("%q: schedule saw %v", url, a.obj("config"))
+		}
+		run(rt, "r1", runCtx(execDir(t), 0, nil), a.obj("config"), map[string]any{})
+		if r := rt.expect("result").obj("result"); r.str("scheduled") != url || r.str("run") != url {
+			t.Fatalf("%q: run saw %v", url, r)
+		}
+	}
+}
+
 func TestCancelledContextIsVisible(t *testing.T) {
 	cause := make(chan error, 1)
 	runFn := func(ctx scantor.Context, _ scantor.Empty, _ scantor.Empty) (nResult, error) {

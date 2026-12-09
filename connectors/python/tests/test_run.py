@@ -39,6 +39,30 @@ def test_ctx_reaches_task_code(start_connector: StartConnector, ctx_factory: Any
     }
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("https://disclaimer.example.com", "https://disclaimer.example.com"), ("", "none"), (None, "none")],
+)
+def test_disclaimer_url_in_schedule_and_run(
+    start_connector: StartConnector,
+    ctx_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str | None,
+    expected: str,
+) -> None:
+    # The connector process inherits this environment (as it inherits the one the runtime derives).
+    if value is None:
+        monkeypatch.delenv("SCANTOR_DISCLAIMER_URL", raising=False)
+    else:
+        monkeypatch.setenv("SCANTOR_DISCLAIMER_URL", value)
+    runtime = start_connector("disclaimer.py")
+    runtime.schedule("s1", ctx_factory("s1", kind="schedule"))
+    analyses, _ = runtime.until("done")
+    assert [message["config"] for message in analyses] == [{"scheduled": expected}]
+    runtime.run("r1", ctx_factory("r1"), analyses[0]["config"])
+    assert runtime.recv_type("result")["result"] == {"scheduled": expected, "run": expected}
+
+
 @pytest.mark.parametrize("entry", ECHO_FIXTURES)
 def test_invalid_configs_are_validation_errors(start_connector: StartConnector, ctx_factory: Any, entry: str) -> None:
     runtime = start_connector(entry)

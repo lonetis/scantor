@@ -15,7 +15,7 @@ import (
 // every case instead of being a case of its own.
 var specCases = []string{
 	"H1", "H2", "H3", "H4", "H5", "D1", "D2", "D3", "D4", "D5",
-	"R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14",
+	"R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15",
 	"C1", "C2", "C3", "C4", "C5", "S1", "S2", "S3", "S4", "S5", "T1", "T2", "T3", "T4", "P2", "P3", "P4",
 }
 

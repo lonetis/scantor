@@ -74,6 +74,12 @@ type Context interface {
 	Attempt() int
 	// TmpDir is an empty scratch directory private to this call, deleted afterwards.
 	TmpDir() string
+	// DisclaimerURL is the disclaimer URL of this run, or "" without one. Scans and test runs, scantor dev
+	// run --remote and scantor dev run in the editor included (they are test runs), get the URL of the
+	// master's disclaimer page while it publishes one. A local scantor dev run gets SCANTOR_DISCLAIMER_URL
+	// of the CLI's environment, a bundle run that of docker run -e. Put it into your User-Agent, so the
+	// operators of scanned hosts find who scans them and how to opt out.
+	DisclaimerURL() string
 	// Log writes a structured log line; kv are alternating keys and values.
 	Log(level Level, msg string, kv ...any)
 	// Progress reports the progress of a run (fraction 0…1, < 0 = unknown); ignored in schedule.

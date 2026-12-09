@@ -23,6 +23,7 @@ import (
 	"github.com/lonetis/scantor/internal/api"
 	"github.com/lonetis/scantor/internal/bundle"
 	"github.com/lonetis/scantor/internal/container"
+	"github.com/lonetis/scantor/internal/protocol"
 	"github.com/lonetis/scantor/internal/version"
 )
 
@@ -293,15 +294,18 @@ func platformString(p api.Platform) string {
 
 // bundleDockerfileText returns the Dockerfile of the bundle image (docs/tasks.md §9.11): the revision
 // image plus the runtime binary and the bundle info in /scantor, the recipient's mount /work as working
-// directory, the bundle mode as entrypoint, the runtime healthcheck of long-running runtime containers,
-// SIGTERM as stop signal (the task Dockerfile's STOPSIGNAL is ignored, W1) and the revision reference as
-// OCI title. It takes no build arguments.
+// directory, an empty SCANTOR_DISCLAIMER_URL (so an ENV of the task's Dockerfile or base image never poses
+// as the recipient's disclaimer URL: bundle mode reads it from its environment, an empty value counts as
+// unset, and `docker run -e` still sets it), the bundle mode as entrypoint, the runtime healthcheck of
+// long-running runtime containers, SIGTERM as stop signal (the task Dockerfile's STOPSIGNAL is ignored,
+// W1) and the revision reference as OCI title. It takes no build arguments.
 func bundleDockerfileText(from string, info *bundle.Info) []byte {
 	hc := container.RuntimeHealthcheck(container.ModeWorker)
 	var b strings.Builder
 	fmt.Fprintf(&b, "FROM %s\n", from)
 	fmt.Fprintf(&b, "COPY scantor/scantor %s %s/\n", bundleInfoFile, path.Dir(container.BinaryPath))
 	fmt.Fprintf(&b, "WORKDIR %s\n", bundle.WorkDir)
+	fmt.Fprintf(&b, "ENV %s=\n", protocol.EnvDisclaimerURL)
 	fmt.Fprintf(&b, "ENTRYPOINT %s\n", execForm(container.RuntimeEntrypoint(bundleMode)))
 	b.WriteString("CMD []\n")
 	fmt.Fprintf(&b, "HEALTHCHECK --interval=%s --timeout=%s --start-period=%s --start-interval=%s --retries=%d CMD %s\n",

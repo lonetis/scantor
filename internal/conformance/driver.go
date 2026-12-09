@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -72,6 +73,10 @@ type spawnOptions struct {
 	noFDs bool
 	// entry replaces the fixture's entry.
 	entry string
+	// environ is appended to the harness's environment, as an image ENV would be (R15).
+	environ []string
+	// disclaimerURL is the runtime's disclaimer URL, SCANTOR_DISCLAIMER_URL of the process (R15).
+	disclaimerURL string
 }
 
 // spawn starts the fixture's connector exactly as docs/protocol.md §10.2 describes.
@@ -94,7 +99,7 @@ func (h *H) spawn(opts spawnOptions) (*conn, error) {
 		return nil, err
 	}
 	c := &conn{h: h, stdout: &capture{}, stderr: &capture{}, msgs: make(chan message), exited: make(chan struct{})}
-	env := pool.ConnectorEnv(h.cfg.Environ, tmp, 0)
+	env := pool.ConnectorEnv(append(slices.Clip(h.cfg.Environ), opts.environ...), tmp, 0, opts.disclaimerURL)
 	devnull, err := os.Open(os.DevNull)
 	if err != nil {
 		return nil, err

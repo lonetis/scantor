@@ -10,7 +10,9 @@ Commands:
 - `scantor scans start [[.Name]]@latest` — start a scan of the latest revision
 
 Rules: keep `name` in scantor.yaml unchanged; `schedule` must be deterministic; put large outputs in
-`ctx.files`; raise `Fatal` for permanent and `Retry` for transient failures.
+`ctx.files`; raise `Fatal` for permanent and `Retry` for transient failures. Append `ctx.disclaimerUrl`
+(the master's disclaimer page; `null` without one) to the User-Agent of your requests, so the operators of
+scanned hosts find who scans them and how to opt out.
 
 TypeScript: `main.ts` default-exports `defineTask(...)` from `@scantor/connector`; import `z` from
 `@scantor/connector`, never from `zod`; build configs with `config()` and give every field a default;

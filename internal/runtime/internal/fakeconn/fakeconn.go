@@ -3,7 +3,8 @@
 //
 // Handshake behaviour comes from SCANTOR_FAKECONN (ok, nohello, badversion, importerror, invalid,
 // exitbeforeready, garbage); the schedule kind from SCANTOR_FAKECONN_SCHEDULE ("custom" or a template
-// name). Run behaviour follows analysisConfig.mode, schedule behaviour follows the scan config.
+// name). Run behaviour follows analysisConfig.mode (mode env echoes the variable analysisConfig.name),
+// schedule behaviour follows the scan config.
 package fakeconn
 
 import (
@@ -273,6 +274,9 @@ func (c *conn) run(m protocol.Run, cancel <-chan string) {
 	case "stdout":
 		fmt.Println(`{"type":"result","id":"r0","result":{}}`)
 		fmt.Fprintln(os.Stderr, "noise")
+	case "env":
+		value, present := os.LookupEnv(cfg.Name)
+		result["text"], result["present"] = value, present
 	case "log":
 		p := m.ID
 		c.send(protocol.Log{Parent: &p, Level: "info", Message: "hello", Fields: json.RawMessage(`{"n":1,"s":"x"}`)})

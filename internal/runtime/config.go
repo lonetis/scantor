@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -14,8 +15,9 @@ import (
 // Environment contract of the runtime (docs/runtime.md §3.2). The node daemon sets SCANTOR_URL,
 // SCANTOR_WORKER_TOKEN, SCANTOR_DIND and passes SCANTOR_CA_CERT and SCANTOR_ALLOW_INSECURE_TRANSPORT
 // through; the base image sets the SCANTOR_LANGUAGE … SCANTOR_SCRIPT_CMD contract (docs/tasks.md §4.2).
-// The recipient of a bundle may set the data-source URLs with `docker run -e` (bundle mode, §15.7).
-// Everything else comes from bootstrap (worker mode) or the local spec (local mode).
+// The recipient of a bundle may set the data-source URLs and the disclaimer URL
+// (protocol.EnvDisclaimerURL) with `docker run -e` (bundle mode, §15.7). Everything else comes from
+// bootstrap (worker mode) or the local spec (local mode).
 const (
 	EnvURL           = "SCANTOR_URL"
 	EnvWorkerToken   = "SCANTOR_WORKER_TOKEN" //nolint:gosec // a variable name, not a credential
@@ -64,6 +66,11 @@ type Config struct {
 	// empty when its variable is unset, and bundle mode then uses the compiled-in default of
 	// internal/templates (which cannot be imported here: internal/templates/core imports this package).
 	DataSources api.DataSources
+	// DisclaimerURL is the disclaimer URL of bundle runs (SCANTOR_DISCLAIMER_URL, http or https, without a
+	// trailing slash); empty when unset or empty (the bundle image sets it empty, so an ENV of the task's
+	// image never counts). Bundle mode copies it into its local spec; the other modes take the URL from
+	// bootstrap or the spec and ignore this field.
+	DisclaimerURL string
 	// WorkRoot is <TMPDIR or /tmp>/scantor (docs/runtime.md §7.1).
 	WorkRoot string
 	Environ  []string
@@ -71,7 +78,7 @@ type Config struct {
 
 // LoadConfig reads the runtime environment. Worker-mode variables (SCANTOR_URL, SCANTOR_WORKER_TOKEN) are
 // validated by RequireWorker, because the other modes do not need them. An invalid CA bundle, transport
-// flag or data-source URL (http or https) is an error.
+// flag, data-source URL or disclaimer URL (http or https) is an error.
 func LoadConfig(getenv envconf.Getenv, environ []string) (Config, error) {
 	r := envconf.NewReader(getenv)
 	cfg := Config{
@@ -93,13 +100,22 @@ func LoadConfig(getenv envconf.Getenv, environ []string) (Config, error) {
 			Crux:      r.URL(EnvCruxURL, "", dataSourceSchemes, envconf.Security()),
 			CruxCache: r.URL(EnvCruxCacheURL, "", dataSourceSchemes, envconf.Security()),
 		},
-		WorkRoot: WorkRoot(getenv),
-		Environ:  environ,
+		DisclaimerURL: r.URL(protocol.EnvDisclaimerURL, "", dataSourceSchemes, envconf.Security()),
+		WorkRoot:      WorkRoot(getenv),
+		Environ:       environ,
 	}
 	if err := r.Err(); err != nil {
 		return cfg, fmt.Errorf("invalid runtime environment: %w", err)
 	}
 	return cfg, nil
+}
+
+// IsDisclaimerURL reports whether s is an absolute http or https URL with a host, the form a disclaimer
+// URL must have before the runtime hands it to task code (which puts it into request headers). url.Parse
+// refuses control characters, so a valid URL never splits a header line.
+func IsDisclaimerURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 // WorkRoot returns <TMPDIR or /tmp>/scantor (docs/runtime.md §7.1); a relative TMPDIR counts as unset.

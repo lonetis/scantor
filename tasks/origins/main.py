@@ -17,7 +17,8 @@ from scantor import templates
 
 class TaskConfig(scantor.Config):
     user_agent: str = Field(
-        default="scantor-origins/1.0 (+https://github.com/lonetis/scantor)", description="User-Agent of every request."
+        default="scantor-origins/1.0",
+        description="User-Agent of every request; the disclaimer URL, if any, is appended.",
     )
     timeout_seconds: float = Field(default=10, gt=0, le=300, description="Timeout of one request.")
     follow_redirects: bool = Field(default=True, description="Follow redirects to the final URL.")
@@ -55,7 +56,11 @@ async def run(ctx: scantor.Context, analysis_config: AnalysisConfig, task_config
     origin, rank = analysis_config.origin, analysis_config.rank
     remaining = ctx.remaining()
     timeout = task_config.timeout_seconds if remaining is None else min(task_config.timeout_seconds, remaining)
-    headers = {"user-agent": task_config.user_agent}
+    # The disclaimer page tells the operators of the scanned hosts who scans them and how to opt out.
+    user_agent = task_config.user_agent
+    if ctx.disclaimer_url:
+        user_agent = f"{user_agent} (+{ctx.disclaimer_url})"
+    headers = {"user-agent": user_agent}
     async with httpx.AsyncClient(
         headers=headers, timeout=timeout, follow_redirects=task_config.follow_redirects
     ) as client:
