@@ -30,6 +30,10 @@ const (
 	maxDenyServers           = 4096
 	maxTrustedServers        = 64
 	maxDomainNameBytes       = 253
+	// MaxOptOutDomains and MaxOptOutDomainBytes bound the opted-out domains: their number and Σ(len+1) of
+	// the names, the size of their argv (runc fails with E2BIG long before 20000 names of 253 bytes).
+	MaxOptOutDomains     = 20000
+	MaxOptOutDomainBytes = 262_144
 )
 
 // nodeIDPattern bounds the node id that goes into the probe answer.
@@ -71,6 +75,7 @@ type settings struct {
 	roots            []netip.AddrPort
 	localNames       map[string]bool // lowercase FQDNs
 	localDomains     []string        // lowercase FQDNs, built-in local suffixes included
+	optOut           map[string]bool // opted-out domains, lowercase FQDNs
 	deny             []netip.Prefix
 	trusted          map[netip.AddrPort]bool
 	cacheBytes       int64
@@ -143,6 +148,7 @@ func (c Config) compile() (*settings, error) {
 		}
 		s.localDomains = append(s.localDomains, dns.Fqdn(d))
 	}
+	s.optOut = compileOptOut(c.OptOutDomains, fail)
 	if c.CacheBytes < MinCacheBytes || c.CacheBytes > MaxCacheBytes {
 		fail("cacheBytes %d: use %d to %d", c.CacheBytes, MinCacheBytes, MaxCacheBytes)
 	}
@@ -175,6 +181,37 @@ func (c Config) compile() (*settings, error) {
 		return nil, fmt.Errorf("resolver config: %w", errors.Join(errs...))
 	}
 	return s, nil
+}
+
+// compileOptOut checks the opted-out domains (normalized) and returns them as a set of lowercase FQDNs.
+// Only the first invalid name is named: the list may hold thousands.
+func compileOptOut(domains []string, fail func(string, ...any)) map[string]bool {
+	if len(domains) > MaxOptOutDomains {
+		fail("optOutDomains: %d names, at most %d", len(domains), MaxOptOutDomains)
+	}
+	size := 0
+	for _, d := range domains {
+		size += len(d) + 1
+	}
+	if size > MaxOptOutDomainBytes {
+		fail("optOutDomains: %d bytes, at most %d", size, MaxOptOutDomainBytes)
+	}
+	set := make(map[string]bool, len(domains))
+	invalid := 0
+	for _, d := range domains {
+		if err := checkDomainName(d); err != nil {
+			if invalid == 0 {
+				fail("optOutDomains: %v", err)
+			}
+			invalid++
+			continue
+		}
+		set[dns.Fqdn(d)] = true
+	}
+	if invalid > 1 {
+		fail("optOutDomains: %d invalid names", invalid)
+	}
+	return set
 }
 
 func parsePrefixes(field string, in []string, limit int, fail func(string, ...any)) []netip.Prefix {

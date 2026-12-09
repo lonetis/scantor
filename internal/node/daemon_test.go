@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -651,4 +652,24 @@ func (d *Daemon) sessionActorForTest(workerID string) *actor {
 		return nil
 	}
 	return s.actor(workerID)
+}
+
+// Hello replaces info on the master: a later hello of the same daemon process carries the opt-out report
+// (with its networks and since), the first hello of a process none (R29).
+func TestHelloCarriesTheOptOutReport(t *testing.T) {
+	h, _ := newOptOutHarness(t, nil)
+	h.orch.setOptOut(optOutDesc(7, testOptOutSHA, revPtr(7), api.OptOutEnforcementStrict), testOptOutList(7, testOptOutSHA))
+	h.start()
+	rep := h.waitOptOut("applied", reportIs(api.OptOutApplied, revPtr(7), ""))
+	h.orch.fail("status", fakeFailure{status: http.StatusUnauthorized, code: "unauthorized", times: 1})
+	eventually(t, 5*time.Second, "a second hello", func() bool { return h.orch.helloCount() >= 2 })
+	h.orch.mu.Lock()
+	first, second := h.orch.hellos[0].Info.OptOut, h.orch.hellos[len(h.orch.hellos)-1].Info.OptOut
+	h.orch.mu.Unlock()
+	if first != nil {
+		t.Errorf("the first hello reported %+v", first)
+	}
+	if second == nil || second.State != api.OptOutApplied || *second.Revision != 7 || !slices.Equal(second.Networks, rep.Networks) || !second.Since.Equal(rep.Since.Time) {
+		t.Errorf("second hello = %+v, want %+v", second, rep)
+	}
 }

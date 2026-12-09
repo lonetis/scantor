@@ -60,6 +60,18 @@ func (c *Client) PostNodeStatus(ctx context.Context, body NodeStatusRequest) (*N
 	return &out, resp, nil
 }
 
+// GetNodeOptOut calls getNodeOptOut: the complete blocklist (docs/api.md §7.5). It sends no If-None-Match:
+// the daemon fetches only when the descriptor of an assignments response names another list than the one
+// it holds (R40).
+func (c *Client) GetNodeOptOut(ctx context.Context) (*NodeOptOutList, *Response, error) {
+	var out NodeOptOutList
+	resp, err := c.nodeCall(ctx, Request{Method: http.MethodGet, Path: "/api/node/opt-out", Timeout: 60 * time.Second}, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
 // PostWorkerLogs calls postWorkerLogs (HTTP 204).
 func (c *Client) PostWorkerLogs(ctx context.Context, workerID string, body WorkerLogsUpload) error {
 	_, err := c.nodeCall(ctx, Request{Method: http.MethodPost, Path: "/api/node/workers/" + PathSegment(workerID) + "/logs", Body: body, Timeout: 30 * time.Second}, nil)

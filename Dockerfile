@@ -26,9 +26,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -o /out/scantor ./cmd/scantor
 
 FROM alpine:3.24
-# iptables + iptables-legacy provide the nft and legacy iptables/ip6tables the egress helper
-# (scantor node egress-apply, docs/nodes.md §9) detects and drives.
-RUN apk add --no-cache git ca-certificates iptables iptables-legacy
+# iptables + iptables-legacy provide the nft and legacy iptables/ip6tables whose DOCKER-USER chain the
+# netpol helper (scantor node netpol-apply, docs/nodes.md §9) detects and drives for the egress deny
+# list; nftables provides the nft binary it installs the opt-out table with.
+RUN apk add --no-cache git ca-certificates iptables iptables-legacy nftables
 COPY --from=build /out/scantor /usr/local/bin/scantor
 # Root by default: the node daemon needs the Docker socket; workspace helpers set their uid explicitly.
 ENTRYPOINT ["/usr/local/bin/scantor"]

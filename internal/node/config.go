@@ -43,9 +43,11 @@ const (
 	defaultOverrides           = OverridesAll
 )
 
-// EgressDenyOff is the SCANTOR_NODE_EGRESS_DENY value that disables the egress helper. An empty value
+// EgressDenyOff is the SCANTOR_NODE_EGRESS_DENY value that disables the egress deny list. An empty value
 // means the default list like every other variable, because compose passes an unset variable on as an
-// empty one: a missing .env line must never switch off the metadata blocking.
+// empty one: a missing .env line must never switch off the metadata blocking. It no longer keeps the
+// privileged netpol helper from starting: the helper still applies the opt-out table while an opt-out list
+// with prefixes exists (docs/nodes.md §9).
 const EgressDenyOff = "none"
 
 // UpstreamHost is the SCANTOR_NODE_DNS_UPSTREAMS entry (and dns.upstreams override entry) that stands for
@@ -151,7 +153,7 @@ type Config struct {
 	// DinD is the configured DinD mode (disabled, sysbox, privileged).
 	DinD string
 	// EgressDeny are the CIDRs workers must not reach; empty (SCANTOR_NODE_EGRESS_DENY=none) disables
-	// the egress helper.
+	// the egress deny list (the netpol helper still applies the opt-out table).
 	EgressDeny []netip.Prefix
 	// AllowUnisolatedNetworks is SCANTOR_ALLOW_UNISOLATED_NETWORKS: a remote node whose Docker daemon
 	// cannot disable inter-container traffic uses a plain scantor-workers network (docs/nodes.md §6.8).
@@ -226,7 +228,7 @@ func LoadConfig(lookup LookupEnv) (Config, error) {
 	if deny := strings.TrimSpace(r.String("SCANTOR_NODE_EGRESS_DENY", defaultEgressDeny)); deny != EgressDenyOff {
 		prefixes, err := ParseCIDRs(deny)
 		if err != nil {
-			r.Fail("SCANTOR_NODE_EGRESS_DENY", fmt.Errorf("%w (or %s to disable the egress helper)", err, EgressDenyOff))
+			r.Fail("SCANTOR_NODE_EGRESS_DENY", fmt.Errorf("%w (or %s to disable the egress deny list)", err, EgressDenyOff))
 		}
 		cfg.EgressDeny = prefixes
 	}
@@ -334,8 +336,9 @@ func readList(r *envconf.Reader, spec overrideSpec, def string) []string {
 	return list
 }
 
-// ParseCIDRs parses a comma-separated CIDR list (SCANTOR_NODE_EGRESS_DENY, `egress-apply --deny`). An
-// empty list is valid. Every entry must be a CIDR in canonical form (no host bits set).
+// ParseCIDRs parses a comma-separated CIDR list (SCANTOR_NODE_EGRESS_DENY, the egressDeny of the input of
+// `scantor node netpol-apply`). An empty list is valid. Every entry must be a CIDR in canonical form (no
+// host bits set).
 func ParseCIDRs(s string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, entry := range envconf.ParseList(s) {

@@ -25,6 +25,7 @@ type counters struct {
 	panics          atomic.Int64
 	budgetExceeded  atomic.Int64
 	tcpRejected     atomic.Int64
+	blocked         atomic.Int64
 	noError         atomic.Int64
 	nxDomain        atomic.Int64
 	servFail        atomic.Int64
@@ -61,6 +62,7 @@ func (c *counters) fill(st *Stats) {
 	st.Panics = c.panics.Load()
 	st.QueryBudgetExceeded = c.budgetExceeded.Load()
 	st.TCPRejected = c.tcpRejected.Load()
+	st.Blocked = c.blocked.Load()
 	st.Rcodes = Rcodes{
 		NoError:  c.noError.Load(),
 		NXDomain: c.nxDomain.Load(),

@@ -223,3 +223,156 @@ func TestForeignContainersAreIgnored(t *testing.T) {
 		t.Error("ignored containers are not logged")
 	}
 }
+
+// R32: under strict enforcement with a required revision a worker is created only once the opt-out table
+// covers the worker bridge. The create waits at most resolverSettle, then fails with createFailed
+// (optOutNotApplied) and is retried; it proceeds at once when the table is applied.
+func TestStrictOptOutDelaysWorkerCreation(t *testing.T) {
+	h, sim := newOptOutHarness(t, nil)
+	h.d.t.resolverSettle = 300 * time.Millisecond
+	sim.nft.set(false, "Error: Could not process rule: Operation not supported")
+	h.orch.setOptOut(optOutDesc(7, testOptOutSHA, revPtr(7), api.OptOutEnforcementStrict), testOptOutList(7, testOptOutSHA))
+	h.start()
+	h.orch.setDesired(testAssignment(testWorker1))
+	st := h.waitWorkerState(testWorker1, api.NodeWorkerError)
+	if st.Error == nil || st.Error.Code != api.NodeWorkerCreateFailed || !strings.Contains(st.Error.Message, optOutNotApplied) {
+		t.Fatalf("error = %+v", st.Error)
+	}
+	if h.docker.callCount("create "+workerName(testWorker1)) != 0 {
+		t.Fatal("a worker was created before the opt-out table was applied")
+	}
+	sim.nft.set(false, "")
+	h.waitWorkerState(testWorker1, api.NodeWorkerRunning)
+	if !strings.Contains(sim.nft.current(), "192.0.2.0-192.0.2.255") {
+		t.Error("the worker runs without the table")
+	}
+
+	// A running worker keeps running when the table fails later.
+	sim.nft.set(true, "")
+	h.orch.setOptOut(optOutDesc(8, testOptOutSHA2, revPtr(8), api.OptOutEnforcementStrict), testOptOutList(8, testOptOutSHA2))
+	h.waitOptOut("failed", reportIs(api.OptOutFailed, revPtr(7), api.OptOutErrNoNft))
+	time.Sleep(200 * time.Millisecond)
+	if w := h.orch.workerStatus(testWorker1); w == nil || w.State != api.NodeWorkerRunning || h.docker.workloadCount("stop") != 0 {
+		t.Errorf("worker = %+v after the table failed", w)
+	}
+}
+
+// R32: a restart is a start too. After a host reboot or a restart of a rootless dockerd the table is gone
+// and the new daemon process has not applied it yet, while the exited (or only created) worker containers
+// are still assigned: under strict enforcement they are not started until the table covers the bridge.
+func TestStrictOptOutDelaysRestarts(t *testing.T) {
+	for _, state := range []dcontainer.ContainerState{dcontainer.StateExited, dcontainer.StateCreated} {
+		t.Run(string(state), func(t *testing.T) {
+			h, sim := newOptOutHarness(t, nil)
+			h.d.t.resolverSettle = 300 * time.Millisecond
+			sim.nft.set(false, "Error: Could not process rule: Operation not supported")
+			a := testAssignment(testWorker1)
+			c := h.docker.addContainer(workerName(testWorker1), workerLabels(t, testWorker1, h.orch.nodeID, a.SpecHash), state)
+			h.orch.setOptOut(optOutDesc(7, testOptOutSHA, revPtr(7), api.OptOutEnforcementStrict), testOptOutList(7, testOptOutSHA))
+			h.orch.setDesired(a)
+			h.start()
+			st := h.waitWorkerState(testWorker1, api.NodeWorkerError)
+			if st.Error == nil || st.Error.Code != api.NodeWorkerCreateFailed || !strings.Contains(st.Error.Message, optOutNotApplied) {
+				t.Fatalf("error = %+v", st.Error)
+			}
+			if got := h.docker.snapshot(c.id); got == nil || got.starts != 0 {
+				t.Fatal("the worker container was started before the opt-out table was applied")
+			}
+			sim.nft.set(false, "")
+			h.waitWorkerState(testWorker1, api.NodeWorkerRunning)
+			if got := h.docker.snapshot(c.id); got == nil || got.starts != 1 || h.docker.workloadCount("create") != 0 {
+				t.Errorf("the existing container was not started in place: %+v", got)
+			}
+			if !strings.Contains(sim.nft.current(), "192.0.2.0-192.0.2.255") {
+				t.Error("the worker runs without the table")
+			}
+		})
+	}
+}
+
+// A reconnect of the Docker event stream (a restarted dockerd; a rootless one has a new network namespace
+// without the table) voids the coverage of the last apply: under strict enforcement a crashed worker is
+// restarted only once the table is applied again.
+func TestStrictOptOutCoverageEndsWithTheEventStream(t *testing.T) {
+	h, sim := newOptOutHarness(t, nil)
+	h.d.t.resolverSettle = 300 * time.Millisecond
+	h.orch.setOptOut(optOutDesc(7, testOptOutSHA, revPtr(7), api.OptOutEnforcementStrict), testOptOutList(7, testOptOutSHA))
+	h.start()
+	h.orch.setDesired(testAssignment(testWorker1))
+	h.waitWorkerState(testWorker1, api.NodeWorkerRunning)
+	c := h.docker.container(workerName(testWorker1))
+	eventually(t, 5*time.Second, "an event stream", func() bool {
+		h.docker.mu.Lock()
+		defer h.docker.mu.Unlock()
+		return len(h.docker.subs) > 0
+	})
+
+	sim.nft.set(false, "Error: Could not process rule: Operation not supported")
+	h.docker.endEvents()
+	h.waitOptOut("failed after the reconnect", reportIs(api.OptOutFailed, revPtr(7), api.OptOutErrNftFailed))
+	if h.d.optOutCovered.Load() != nil {
+		t.Fatal("the coverage outlived the reconnect")
+	}
+	starts := h.docker.snapshot(c.id).starts
+	h.docker.exit(workerName(testWorker1), 1, false)
+	st := h.waitWorkerState(testWorker1, api.NodeWorkerError)
+	if st.Error == nil || !strings.Contains(st.Error.Message, optOutNotApplied) {
+		t.Fatalf("error = %+v", st.Error)
+	}
+	if got := h.docker.snapshot(c.id).starts; got != starts {
+		t.Fatal("the worker was restarted without the table")
+	}
+
+	sim.nft.set(false, "")
+	h.waitWorkerState(testWorker1, api.NodeWorkerRunning)
+	if got := h.docker.snapshot(c.id).starts; got != starts+1 {
+		t.Errorf("starts = %d, want %d", got, starts+1)
+	}
+}
+
+// A start that failed with optOutNotApplied is retried at once when the gate opens without a new table
+// (the descriptor switches to bestEffort, or its required revision goes away), not after its failure
+// backoff.
+func TestStrictOptOutRelaxationWakesBlockedStarts(t *testing.T) {
+	for name, relaxed := range map[string]*api.NodeOptOutDescriptor{
+		"bestEffort":           optOutDesc(7, testOptOutSHA, revPtr(7), api.OptOutEnforcementBestEffort),
+		"no required revision": optOutDesc(7, testOptOutSHA, nil, api.OptOutEnforcementStrict),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, sim := newOptOutHarness(t, nil)
+			h.d.t.resolverSettle = 300 * time.Millisecond
+			// A backoff far longer than the test waits: only the wake can start the worker in time.
+			h.d.t.failureBase = time.Minute
+			h.d.t.failureMax = time.Minute
+			sim.nft.set(false, "Error: Could not process rule: Operation not supported")
+			h.orch.setOptOut(optOutDesc(7, testOptOutSHA, revPtr(7), api.OptOutEnforcementStrict), testOptOutList(7, testOptOutSHA))
+			h.start()
+			h.orch.setDesired(testAssignment(testWorker1))
+			st := h.waitWorkerState(testWorker1, api.NodeWorkerError)
+			if st.Error == nil || !strings.Contains(st.Error.Message, optOutNotApplied) {
+				t.Fatalf("error = %+v", st.Error)
+			}
+			h.orch.setOptOut(relaxed, nil)
+			h.waitWorkerState(testWorker1, api.NodeWorkerRunning)
+		})
+	}
+}
+
+// Without strict enforcement, or without a required revision (no address is opted out), workers are
+// created whatever the table's state.
+func TestOptOutDoesNotDelayWorkersOtherwise(t *testing.T) {
+	for name, desc := range map[string]*api.NodeOptOutDescriptor{
+		"bestEffort":           optOutDesc(7, testOptOutSHA, revPtr(7), api.OptOutEnforcementBestEffort),
+		"no required revision": optOutDesc(7, testOptOutSHA, nil, api.OptOutEnforcementStrict),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, sim := newOptOutHarness(t, nil)
+			sim.nft.set(true, "")
+			h.orch.setOptOut(desc, testOptOutList(7, testOptOutSHA))
+			h.start()
+			h.waitOptOut("failed", reportIs(api.OptOutFailed, nil, api.OptOutErrNoNft))
+			h.orch.setDesired(testAssignment(testWorker1))
+			h.waitWorkerState(testWorker1, api.NodeWorkerRunning)
+		})
+	}
+}

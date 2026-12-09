@@ -80,12 +80,20 @@ type session struct {
 	workerCount atomic.Int32
 	// dnsWarned is the resolver state of the last warning that new workers use Docker's DNS.
 	dnsWarned atomic.Pointer[string]
+	// bridges are the bridge interfaces of the worker networks that the opt-out table matches (nil before
+	// the first successful network check).
+	bridges atomic.Pointer[[]netBridge]
+	// optOutWaitSince (unix nanoseconds, 0: none) is when worker starts began to wait for the opt-out table
+	// under strict enforcement (optOutWait).
+	optOutWaitSince atomic.Int64
 
-	reconcileCh chan struct{}
-	statusCh    chan struct{}
-	pollNowCh   chan struct{}
-	resolverCh  chan struct{}
-	events      chan sessionEvent
+	reconcileCh   chan struct{}
+	statusCh      chan struct{}
+	pollNowCh     chan struct{}
+	resolverCh    chan struct{}
+	netpolCh      chan struct{}
+	optOutFetchCh chan struct{}
+	events        chan sessionEvent
 
 	logsMu   sync.Mutex
 	answered map[string]time.Time
@@ -100,23 +108,25 @@ const maxConcurrentRemovals = 4
 
 func newSession(ctx context.Context, d *Daemon, hello *api.NodeHelloResponse) *session {
 	s := &session{
-		d:           d,
-		log:         d.log.With("nodeId", hello.Node.ID),
-		node:        hello.Node,
-		config:      hello.Config,
-		network:     d.workerNetworkName(),
-		actors:      map[string]*actor{},
-		desired:     map[string]api.Assignment{},
-		order:       map[string]int64{},
-		ignored:     map[string]bool{},
-		removals:    make(chan struct{}, maxConcurrentRemovals),
-		reconcileCh: make(chan struct{}, 1),
-		statusCh:    make(chan struct{}, 1),
-		pollNowCh:   make(chan struct{}, 1),
-		resolverCh:  make(chan struct{}, 1),
-		events:      make(chan sessionEvent, 4),
-		answered:    map[string]time.Time{},
-		inflight:    map[string]bool{},
+		d:             d,
+		log:           d.log.With("nodeId", hello.Node.ID),
+		node:          hello.Node,
+		config:        hello.Config,
+		network:       d.workerNetworkName(),
+		actors:        map[string]*actor{},
+		desired:       map[string]api.Assignment{},
+		order:         map[string]int64{},
+		ignored:       map[string]bool{},
+		removals:      make(chan struct{}, maxConcurrentRemovals),
+		reconcileCh:   make(chan struct{}, 1),
+		statusCh:      make(chan struct{}, 1),
+		pollNowCh:     make(chan struct{}, 1),
+		resolverCh:    make(chan struct{}, 1),
+		netpolCh:      make(chan struct{}, 1),
+		optOutFetchCh: make(chan struct{}, 1),
+		events:        make(chan sessionEvent, 4),
+		answered:      map[string]time.Time{},
+		inflight:      map[string]bool{},
 	}
 	s.limits = nodeLimits{
 		registryHost: hello.Config.Registry.Host,
@@ -195,7 +205,8 @@ func (s *session) start(apiCtx context.Context) {
 	s.goLoop(s.eventsLoop)
 	s.goLoop(s.reconcileLoop)
 	s.goLoop(s.networkLoop)
-	s.goLoop(s.egressLoop)
+	s.goLoop(s.netpolLoop)
+	s.goLoop(s.optOutFetchLoop)
 	s.goLoop(s.gcLoop)
 }
 
@@ -375,9 +386,14 @@ func (s *session) eventsLoop() {
 		}
 		delay := b.next()
 		s.log.Debug("Docker event stream ended; reconnecting", "err", err, "retryIn", delay)
-		// A restart of the Docker daemon, which also stops the resolver, ends the stream.
+		// A restart of the Docker daemon, which also stops the resolver, ends the stream. A restarted
+		// rootless dockerd also has a new network namespace without the opt-out table, under the same
+		// bridge names: the coverage of the last apply is void, so strict-mode starts wait for the next
+		// pass (R32).
+		s.d.optOutCovered.Store(nil)
 		s.requestReconcile()
 		s.kickResolver()
+		s.kickNetpol()
 		if !sleep(s.stopCtx, delay) {
 			return
 		}
@@ -446,9 +462,10 @@ func (s *session) networkLoop() {
 // checkNetwork updates networkProblem and the network's addresses, and reports whether the network just
 // became usable.
 func (s *session) checkNetwork() bool {
-	facts, err := s.ensureNetwork()
+	facts, bridges, err := s.ensureNetwork()
 	s.setNetFacts(facts)
 	if err == nil {
+		s.setBridges(bridges)
 		return s.networkProblem.Swap(nil) != nil
 	}
 	problem := err.Error()
@@ -473,8 +490,8 @@ func (s *session) networkUsable() (bool, string) {
 // edited, could let workers of different scans and users reach each other (docs/nodes.md §6.8). With
 // SCANTOR_ALLOW_UNISOLATED_NETWORKS the network may allow inter-container traffic; the daemon reports
 // that as networkIsolated: false. The daemon never deletes networks. It returns the network's addresses
-// for the node resolver (nil without an IPv4 gateway).
-func (s *session) ensureNetwork() (*netFacts, error) {
+// for the node resolver (nil without an IPv4 gateway) and its bridge for the opt-out table.
+func (s *session) ensureNetwork() (*netFacts, []netBridge, error) {
 	if s.d.cfg.BuiltIn {
 		return s.ensureBuiltInNetwork()
 	}
@@ -484,7 +501,7 @@ func (s *session) ensureNetwork() (*netFacts, error) {
 	case err == nil:
 		isolated, err = container.CheckWorkerNetwork(existing.Network, s.d.cfg.AllowUnisolatedNetworks)
 	case !container.IsNotFound(err):
-		return nil, fmt.Errorf("inspect network %s: %w", s.network, err)
+		return nil, nil, fmt.Errorf("inspect network %s: %w", s.network, err)
 	default:
 		isolated, err = container.EnsureNetwork(s.opCtx, s.d.docker, s.network, s.d.cfg.AllowUnisolatedNetworks)
 		if err == nil {
@@ -497,30 +514,39 @@ func (s *session) ensureNetwork() (*netFacts, error) {
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.d.setNetworkIsolated(s.log, s.network, isolated)
-	return netFactsOf(s.network, existing.Network), nil
+	return netFactsOf(s.network, existing.Network), bridgesOf(s.network, existing.Network, true), nil
 }
 
 // ensureBuiltInNetwork checks that scantor-sandbox, which compose creates, exists. Workers on it reach
 // the orchestrator, RabbitMQ and RustFS by design, so the built-in node reports the isolation of
 // scantor-egress instead: the network of the master's test runs and git helpers, which the orchestrator
-// creates without inter-container isolation only with SCANTOR_ALLOW_UNISOLATED_NETWORKS.
-func (s *session) ensureBuiltInNetwork() (*netFacts, error) {
+// creates without inter-container isolation only with SCANTOR_ALLOW_UNISOLATED_NETWORKS. The opt-out table
+// matches the bridges of both (a missing scantor-egress contributes nothing).
+func (s *session) ensureBuiltInNetwork() (*netFacts, []netBridge, error) {
 	sandbox, err := s.d.docker.NetworkInspect(s.opCtx, s.network, client.NetworkInspectOptions{})
 	if err != nil {
 		if container.IsNotFound(err) {
-			return nil, fmt.Errorf("network %s does not exist (it is created by the compose stack)", s.network)
+			return nil, nil, fmt.Errorf("network %s does not exist (it is created by the compose stack)", s.network)
 		}
-		return nil, fmt.Errorf("inspect network %s: %w", s.network, err)
+		return nil, nil, fmt.Errorf("inspect network %s: %w", s.network, err)
 	}
+	bridges := bridgesOf(s.network, sandbox.Network, true)
 	egress, err := s.d.docker.NetworkInspect(s.opCtx, container.NetworkEgress, client.NetworkInspectOptions{})
 	switch {
 	case err == nil:
 		s.d.setNetworkIsolated(s.log, container.NetworkEgress, container.InterContainerTrafficDisabled(egress.Network))
+		bridges = append(bridges, bridgesOf(container.NetworkEgress, egress.Network, false)...)
 	case !container.IsNotFound(err):
 		s.log.Warn("cannot inspect the test-run network", "network", container.NetworkEgress, "err", err)
+		// A transient failure keeps the bridge the table matches.
+		for _, b := range s.currentBridges() {
+			if b.Network == container.NetworkEgress {
+				bridges = append(bridges, b)
+			}
+		}
 	}
-	return netFactsOf(s.network, sandbox.Network), nil
+	return netFactsOf(s.network, sandbox.Network), bridges, nil
 }

@@ -10,7 +10,9 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -62,8 +64,9 @@ type fakeDocker struct {
 	// first for containers whose name has the prefix (one hook per container kind).
 	onStart       func(f *fakeDocker, c *fakeContainer)
 	onStartPrefix map[string]func(f *fakeDocker, c *fakeContainer)
-	// networkSeq numbers the subnets of created networks (10.200.<n>.0/24).
+	// networkSeq numbers the subnets of created networks (10.200.<n>.0/24); networkIDs their ids.
 	networkSeq int
+	networkIDs int
 	// updateErr fails ContainerUpdate.
 	updateErr error
 	// createErr fails ContainerCreate (called with mu held); beforeCreate runs first, without mu, and may
@@ -72,6 +75,13 @@ type fakeDocker struct {
 	beforeCreate func(opts client.ContainerCreateOptions)
 	// logs are the log lines of containers by name.
 	logs map[string]string
+	// onStdin runs when the standard input attached to a container was half-closed, with the bytes written
+	// (without f.mu held): the helper simulations read their input there. stallStdin makes writes to an
+	// attached standard input block until the write deadline or the close of the connection; attachErr
+	// fails ContainerAttach.
+	onStdin    func(f *fakeDocker, c *fakeContainer, data []byte)
+	stallStdin bool
+	attachErr  error
 	// pulls records X-Registry-Auth values per reference.
 	pullAuth                        map[string]string
 	pullsInFlight, maxPullsInFlight int
@@ -94,6 +104,8 @@ type fakeContainer struct {
 	stopArgs []int
 	// health is the healthcheck state of a running container with a healthcheck (setHealth).
 	health *dcontainer.Health
+	// stdin is the connection of the last ContainerAttach with Stdin.
+	stdin *fakeConn
 }
 
 type fakeImage struct {
@@ -167,7 +179,7 @@ func (f *fakeDocker) namedCount(op, namePrefix string) int {
 }
 
 // daemonHelperPrefixes are the name prefixes of the containers the daemon runs for itself: the node
-// resolver, its probe and the egress helper.
+// resolver, its probe and the netpol helper.
 var daemonHelperPrefixes = []string{"scantor-dns-", "scantor-dnsprobe-", "scantor-netpol-"}
 
 // workloadCount counts the calls of op on every container except the daemon's own helpers: workers and
@@ -285,12 +297,13 @@ func (f *fakeDocker) emit(c *fakeContainer, action events.Action) {
 	}
 }
 
-// exit lets a running container exit.
+// exit lets a running container exit (a container that was removed meanwhile is ignored).
 func (f *fakeDocker) exit(name string, code int, oom bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	c := f.findContainer(name)
-	f.exitLocked(c, code, oom)
+	if c := f.findContainer(name); c != nil {
+		f.exitLocked(c, code, oom)
+	}
 }
 
 // exitAt lets the container exit like exit and returns the FinishedAt time the engine recorded for it.
@@ -797,10 +810,16 @@ func (f *fakeDocker) NetworkCreate(_ context.Context, name string, opts client.N
 			"stat /proc/sys/net/bridge/bridge-nf-call-iptables: no such file or directory")
 	}
 	f.networks[name] = network.Inspect{Network: network.Network{
-		Name: name, Driver: opts.Driver, EnableIPv6: opts.EnableIPv6 != nil && *opts.EnableIPv6,
+		Name: name, ID: f.networkIDLocked(), Driver: opts.Driver, EnableIPv6: opts.EnableIPv6 != nil && *opts.EnableIPv6,
 		Options: maps.Clone(opts.Options), Labels: maps.Clone(opts.Labels), IPAM: f.allocateIPAMLocked(),
 	}}
 	return client.NetworkCreateResult{ID: name}, nil
+}
+
+// networkIDLocked returns a new network id (64 hex digits, so its bridge is br-<first 12>).
+func (f *fakeDocker) networkIDLocked() string {
+	f.networkIDs++
+	return fmt.Sprintf("%012x%052x", 0xb000+f.networkIDs, 0)
 }
 
 // allocateIPAMLocked returns the next subnet 10.200.<n>.0/24 with gateway 10.200.<n>.1, as Docker fills
@@ -825,7 +844,24 @@ func (f *fakeDocker) addNetwork(n network.Network) {
 			n.IPAM = f.allocateIPAMLocked()
 		}
 	}
+	if n.ID == "" {
+		if old, ok := f.networks[n.Name]; ok && old.ID != "" {
+			n.ID = old.ID
+		} else {
+			n.ID = f.networkIDLocked()
+		}
+	}
 	f.networks[n.Name] = network.Inspect{Network: n}
+}
+
+// endEvents ends every open event stream, like a restart of the Docker daemon: the daemon reconnects.
+func (f *fakeDocker) endEvents() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ch := range f.subs {
+		close(ch)
+	}
+	f.subs = nil
 }
 
 func (f *fakeDocker) Events(ctx context.Context, _ client.EventsListOptions) client.EventsResult {
@@ -840,3 +876,132 @@ func (f *fakeDocker) Events(ctx context.Context, _ client.EventsListOptions) cli
 	}()
 	return client.EventsResult{Messages: ch, Err: errs}
 }
+
+// ContainerAttach attaches to a container's standard input: the returned connection records the bytes
+// written and the half-close, which runs onStdin.
+func (f *fakeDocker) ContainerAttach(_ context.Context, ref string, opts client.ContainerAttachOptions) (client.ContainerAttachResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.findContainer(ref)
+	f.recordOn("attach "+ref, "attach", c)
+	if f.attachErr != nil {
+		return client.ContainerAttachResult{}, f.attachErr
+	}
+	if c == nil {
+		return client.ContainerAttachResult{}, fmt.Errorf("no such container: %w", errFakeNotFound)
+	}
+	if !opts.Stream || !opts.Stdin || !c.config.OpenStdin {
+		return client.ContainerAttachResult{}, fmt.Errorf("unexpected attach %+v to a container with OpenStdin=%v", opts, c.config.OpenStdin)
+	}
+	conn := &fakeConn{stall: f.stallStdin, closed: make(chan struct{})}
+	conn.onCloseWrite = func(data []byte) {
+		f.mu.Lock()
+		hook := f.onStdin
+		f.mu.Unlock()
+		if hook != nil {
+			hook(f, c, data)
+		}
+	}
+	c.stdin = conn
+	return client.ContainerAttachResult{HijackedResponse: client.NewHijackedResponse(conn, "")}, nil
+}
+
+// fakeConn is the hijacked connection of an attached standard input. It records the bytes written, the
+// half-close (a net.Pipe cannot show it) and the close, in order.
+type fakeConn struct {
+	mu            sync.Mutex
+	buf           bytes.Buffer
+	ops           []string
+	writeDeadline time.Time
+	stall         bool
+	closed        chan struct{}
+	closeOnce     sync.Once
+	onCloseWrite  func(data []byte)
+}
+
+var _ net.Conn = (*fakeConn)(nil)
+
+func (c *fakeConn) record(op string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ops = append(c.ops, op)
+}
+
+// events returns the operations on the connection so far ("write", "closeWrite", "close").
+func (c *fakeConn) events() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.ops)
+}
+
+// written returns the bytes written so far.
+func (c *fakeConn) written() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return bytes.Clone(c.buf.Bytes())
+}
+
+func (c *fakeConn) Write(p []byte) (int, error) {
+	if c.stall {
+		c.mu.Lock()
+		deadline := c.writeDeadline
+		c.mu.Unlock()
+		var timeout <-chan time.Time
+		if !deadline.IsZero() {
+			t := time.NewTimer(time.Until(deadline))
+			defer t.Stop()
+			timeout = t.C
+		}
+		select {
+		case <-timeout:
+			c.record("write timeout")
+			return 0, os.ErrDeadlineExceeded
+		case <-c.closed:
+			c.record("write closed")
+			return 0, net.ErrClosed
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ops = append(c.ops, "write")
+	return c.buf.Write(p)
+}
+
+// CloseWrite half-closes the connection, like *net.UnixConn: the container sees EOF.
+func (c *fakeConn) CloseWrite() error {
+	c.record("closeWrite")
+	if c.onCloseWrite != nil {
+		c.onCloseWrite(c.written())
+	}
+	return nil
+}
+
+func (c *fakeConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.record("close")
+		close(c.closed)
+	})
+	return nil
+}
+
+func (c *fakeConn) Read([]byte) (int, error) {
+	<-c.closed
+	return 0, io.EOF
+}
+
+func (c *fakeConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.writeDeadline = t
+	return nil
+}
+
+func (c *fakeConn) SetDeadline(t time.Time) error   { return c.SetWriteDeadline(t) }
+func (c *fakeConn) SetReadDeadline(time.Time) error { return nil }
+func (c *fakeConn) LocalAddr() net.Addr             { return fakeAddr{} }
+func (c *fakeConn) RemoteAddr() net.Addr            { return fakeAddr{} }
+
+type fakeAddr struct{}
+
+func (fakeAddr) Network() string { return "fake" }
+func (fakeAddr) String() string  { return "fake" }

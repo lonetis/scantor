@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -56,6 +55,8 @@ func (s *session) assignmentsLoop(ctx context.Context) {
 				s.kickResolver()
 			}
 		}
+		// Then the blocklist descriptor: a strict-mode create of this desired set waits for its table.
+		s.setOptOutWant(resp.OptOut)
 		s.applyDesired(resp.Workers, resp.Rev)
 		s.handleLogRequests(resp.LogRequests)
 		if first {
@@ -283,6 +284,7 @@ func (s *session) sendStatus(ctx context.Context) error {
 			EgressDenyApplied: s.d.egressOK.Load(),
 			NetworkIsolated:   !s.d.networkUnisolated.Load(),
 			Resolver:          s.d.resolverReportAPI(),
+			OptOut:            s.d.optOutReportAPI(),
 		},
 		Workers:      workers,
 		DaemonConfig: s.d.daemonConfig(),
@@ -388,58 +390,11 @@ func shortImageID(id string) string {
 	return id
 }
 
-// Egress deny helper (docs/nodes.md §9).
+// Egress deny list (docs/nodes.md §9): applied by the netpol helper of the netpol loop (optout.go).
 
-// egressLoop applies the deny list now and every egressEvery. SCANTOR_NODE_EGRESS_DENY=none (an empty
-// list) disables the helper.
-func (s *session) egressLoop() {
-	if len(s.d.cfg.EgressDeny) == 0 {
-		s.d.egressOK.Store(false)
-		s.log.Warn("SCANTOR_NODE_EGRESS_DENY=" + EgressDenyOff + ": the egress helper is disabled, so workers can reach cloud metadata services")
-		return
-	}
-	for {
-		s.applyEgress()
-		if !sleep(s.stopCtx, s.d.t.egressEvery) {
-			return
-		}
-	}
-}
-
-func (s *session) applyEgress() {
-	if s.d.self == nil {
-		s.d.egressOK.Store(false)
-		s.log.Warn(errEgressSkipped.Error())
-		return
-	}
-	network := s.d.helperNetwork
-	if network == "" {
-		network = "host"
-	}
-	h := egressHelper{
-		docker: s.d.docker, nodeID: s.node.ID, imageID: s.d.self.imageID, deny: s.d.cfg.EgressDeny,
-		timeout: s.d.t.helperTimeout, networkMode: network, userns: s.d.host.userns,
-	}
-	res, err := h.run(s.stopCtx)
-	switch {
-	case err != nil:
-		if errors.Is(err, context.Canceled) && s.stopCtx.Err() != nil {
-			return
-		}
-		s.egressFailed("the egress deny list was not applied; retrying at the next interval", "err", err)
-	case !res.Applied:
-		s.egressFailed("the egress deny list was not applied completely; retrying at the next interval", "families", res.Families, "errors", res.Errors)
-	default:
-		s.d.egressFailure.Store(nil)
-		if !s.d.egressOK.Swap(true) {
-			s.log.Info("egress deny list applied", "families", res.Families)
-		}
-	}
-	s.statusChanged()
-}
-
-// egressFailed records a failed egress helper run. The first failure and every change of its reason are
-// warnings; a repeat of the same failure, which rootless Docker produces on every run, is a debug line.
+// egressFailed records a failed egress part of a netpol helper run. The first failure and every change of
+// its reason are warnings; a repeat of the same failure, which rootless Docker produces on every run, is a
+// debug line.
 func (s *session) egressFailed(msg string, args ...any) {
 	s.d.egressOK.Store(false)
 	if s.d.host.rootless {

@@ -210,6 +210,8 @@ type resolverContainer struct {
 	startedAt            time.Time
 	// listen is the address of its --config.
 	listen netip.Addr
+	// optOutDomains are the values of its --opt-out-domains flags.
+	optOutDomains []string
 }
 
 func (c *resolverContainer) running() bool { return c != nil && c.status == dcontainer.StateRunning }
@@ -285,10 +287,11 @@ func (s *session) resolverLoop() {
 	}
 }
 
-// resolverPass is one level-triggered pass of the manager; it returns the delay of the next one.
+// resolverPass is one level-triggered pass of the manager; it returns the delay of the next one. It lists
+// the resolvers first: the desired spec of a daemon that does not know the opt-out list yet depends on them.
 func (s *session) resolverPass() time.Duration {
-	want := s.desiredResolver()
 	own, foreign, err := s.listResolvers()
+	want := s.desiredResolver(own)
 	if err != nil {
 		if s.stopCtx.Err() == nil {
 			s.log.Warn("node resolver: cannot list the resolver containers", "err", err)
@@ -354,8 +357,9 @@ func (s *session) nextResolverPass(want *resolverSpec) time.Duration {
 	return next
 }
 
-// desiredResolver computes the resolver of the current settings and worker network.
-func (s *session) desiredResolver() *resolverSpec {
+// desiredResolver computes the resolver of the current settings and worker network; own are the resolver
+// containers of this node.
+func (s *session) desiredResolver(own []*resolverContainer) *resolverSpec {
 	dns := s.d.settings().settings.DNS
 	want := &resolverSpec{mode: dns.Mode, facts: s.net.Load()}
 	switch {
@@ -370,7 +374,7 @@ func (s *session) desiredResolver() *resolverSpec {
 		want.problem = api.ResolverErrNoImage
 		return want
 	}
-	want.cfg = s.resolverConfig(dns, want.facts)
+	want.cfg = s.resolverConfig(dns, want.facts, own)
 	// The resolver process exits at once with a configuration it refuses; a container is never created
 	// for one.
 	if err := want.cfg.Validate(); err != nil {
@@ -382,10 +386,10 @@ func (s *session) desiredResolver() *resolverSpec {
 	return want
 }
 
-// resolverConfig builds the resolver's configuration (--config): the effective DNS settings, the master's
-// host names and the built-in local suffixes for the host nameservers, the egress deny list, and the
-// environment's servers that the resolver must trust.
-func (s *session) resolverConfig(dns DNSSettings, f *netFacts) resolver.Config {
+// resolverConfig builds the resolver's configuration (--config and --opt-out-domains): the effective DNS
+// settings, the master's host names and the built-in local suffixes for the host nameservers, the egress
+// deny list, the environment's servers that the resolver must trust, and the domains of the opt-out list.
+func (s *session) resolverConfig(dns DNSSettings, f *netFacts, own []*resolverContainer) resolver.Config {
 	cfg := resolver.Config{
 		NodeID:           s.node.ID,
 		Listen:           resolverAddress(f.gateway),
@@ -422,7 +426,28 @@ func (s *session) resolverConfig(dns DNSSettings, f *netFacts) resolver.Config {
 	// never trusted; the daemon refuses those it could not query (checkOverrideServers).
 	env := s.d.cfg.Settings.DNS
 	cfg.TrustedServers = normalizedServers(append(slices.Clone(env.Upstreams), env.RootServers...))
+	domains, known := s.d.optOutDomains()
+	if !known {
+		// A new daemon process does not know the opt-out list before its first assignments response
+		// (docs/nodes.md §6.11.10): the resolver keeps the domains of the newest running one, so adopting it
+		// replaces nothing and the refusals never pause.
+		if c := newestRunningResolver(own); c != nil {
+			domains = c.optOutDomains
+		}
+	}
+	cfg.OptOutDomains = domains
 	return cfg.Normalize()
+}
+
+// newestRunningResolver returns the running resolver that started last, or nil.
+func newestRunningResolver(own []*resolverContainer) *resolverContainer {
+	var newest *resolverContainer
+	for _, c := range own {
+		if c.running() && (newest == nil || c.startedAt.After(newest.startedAt)) {
+			newest = c
+		}
+	}
+	return newest
 }
 
 // localNames are the host names of the master that workers reach: the hello's endpoint hosts and the host
@@ -513,6 +538,7 @@ func (s *session) inspectResolver(id string) (*resolverContainer, error) {
 	if ctr.Config != nil {
 		c.node, c.spec = ctr.Config.Labels[container.LabelNode], ctr.Config.Labels[container.LabelSpecHash]
 		c.listen = listenOf(ctr.Config.Cmd)
+		c.optOutDomains = optOutDomainsOf(ctr.Config.Cmd)
 	}
 	if st := ctr.State; st != nil {
 		c.status, c.exitCode = st.Status, st.ExitCode
@@ -545,6 +571,22 @@ func listenOf(cmd []string) netip.Addr {
 		return ap.Addr()
 	}
 	return netip.Addr{}
+}
+
+// optOutDomainsOf returns the opted-out domains of a resolver command line: the values of its repeated
+// --opt-out-domains flags (nil without any, or when they do not parse).
+func optOutDomainsOf(cmd []string) []string {
+	var values []string
+	for i, arg := range cmd {
+		if arg == resolver.OptOutDomainsFlag && i+1 < len(cmd) {
+			values = append(values, cmd[i+1])
+		}
+	}
+	domains, err := resolver.ParseOptOutDomainArgs(values)
+	if err != nil {
+		return nil
+	}
+	return domains
 }
 
 // foreignAt returns a running resolver of another node that listens on gw.
@@ -594,7 +636,8 @@ func (s *session) ensureResolver(want *resolverSpec, cur *resolverContainer) (*r
 			m.fail(want.hash, now, t.resolverBackoffBase, t.resolverBackoffMax, api.ResolverErrCreateFailed, "")
 			return nil, api.ResolverErrCreateFailed, ""
 		}
-		s.log.Info("node resolver created", "container", want.name, "mode", want.mode, "address", resolverAddress(want.gateway()))
+		s.log.Info("node resolver created", "container", want.name, "mode", want.mode, "address", resolverAddress(want.gateway()),
+			"optOutDomains", len(want.cfg.OptOutDomains))
 		return c, "", ""
 	case cur.status == dcontainer.StateDead:
 		// A dead container cannot be started; the next pass creates it again.
@@ -996,6 +1039,7 @@ func (s *session) publishResolver(want *resolverSpec, serving *resolverContainer
 			rep.Stats = &api.NodeResolverStats{
 				Queries: m.stats.Queries, CacheHits: m.stats.CacheHits, Lookups: m.stats.Lookups, Failures: m.stats.Failures(),
 				Inflight: m.stats.Inflight, QPS: m.stats.QPS, ConntrackUsed: conntrack,
+				OptOutDomains: int64(m.stats.OptOutDomains), Blocked: m.stats.Blocked,
 			}
 		}
 	}
@@ -1175,7 +1219,8 @@ func (s *session) warnOnce(key, msg string, args ...any) {
 // resolverCreateOptions is the container spec of the resolver (docs/nodes.md §6.11): the daemon's own
 // image, host network, root without capabilities except binding port 53, a read-only root file system
 // with a tmpfs for its state file, memory for twice the answer cache plus 768 MiB (GOMEMLIMIT at 80 %),
-// GOMAXPROCS of at most 16, and no restart policy: the manager restarts it.
+// GOMAXPROCS of at most 16, and no restart policy: the manager restarts it. The opted-out domains follow
+// --config as repeated --opt-out-domains flags.
 func resolverCreateOptions(want *resolverSpec, nodeID string, host hostInfo, networkMode string) (client.ContainerCreateOptions, error) {
 	labels, err := container.ManagedLabels(container.KindResolver, container.Identity{Node: nodeID, SpecHash: want.hash})
 	if err != nil {
@@ -1185,6 +1230,8 @@ func resolverCreateOptions(want *resolverSpec, nodeID string, host hostInfo, net
 	if err != nil {
 		return client.ContainerCreateOptions{}, fmt.Errorf("resolver config: %w", err)
 	}
+	cmd := append([]string{"node", "resolver", "serve", "--spec-hash", want.hash, "--config", string(cfg)},
+		resolver.OptOutDomainArgs(want.cfg.OptOutDomains)...)
 	memory := 2*want.cfg.CacheBytes + 768*envconf.MiB
 	pids := int64(1024)
 	nofile := max(int64(65536), 4*int64(want.cfg.MaxLookups)+1024)
@@ -1215,7 +1262,7 @@ func resolverCreateOptions(want *resolverSpec, nodeID string, host hostInfo, net
 		Config: &dcontainer.Config{
 			Image:      want.image,
 			Entrypoint: []string{container.ImageBinaryPath},
-			Cmd:        []string{"node", "resolver", "serve", "--spec-hash", want.hash, "--config", string(cfg)},
+			Cmd:        cmd,
 			User:       "0:0",
 			Env: []string{
 				"GOMAXPROCS=" + strconv.Itoa(min(max(host.cpus, 1), 16)),

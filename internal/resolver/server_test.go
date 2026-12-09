@@ -488,3 +488,171 @@ func TestLocalNamesWithoutHostNameservers(t *testing.T) {
 		t.Errorf("host nameservers = %v", got)
 	}
 }
+
+// ede returns the extended DNS errors of a reply's OPT record.
+func ede(m *dns.Msg) []*dns.EDNS0_EDE {
+	var out []*dns.EDNS0_EDE
+	if opt := m.IsEdns0(); opt != nil {
+		for _, o := range opt.Option {
+			if e, ok := o.(*dns.EDNS0_EDE); ok {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// isBlocked reports whether m is the reply for an opted-out name: NXDOMAIN without records, with one OPT
+// carrying EDE 15 when the query had EDNS and no OPT otherwise.
+func isBlocked(m *dns.Msg, edns bool) bool {
+	if m.Rcode != dns.RcodeNameError || len(m.Answer) != 0 || len(m.Ns) != 0 || !m.RecursionAvailable {
+		return false
+	}
+	if !edns {
+		return len(m.Extra) == 0
+	}
+	e := ede(m)
+	return countOPT(m) == 1 && len(m.Extra) == 1 && len(e) == 1 && e[0].InfoCode == dns.ExtendedErrorCodeBlocked && e[0].ExtraText == "opted out"
+}
+
+// Opted-out names, and answers that lead into them, get NXDOMAIN with EDE 15 (Blocked); the refusal is
+// never cached, the answers of the servers are and are checked at every reply.
+func TestOptOutDomainsAreRefused(t *testing.T) {
+	zone := resolvertest.MustZone("example.test.",
+		"www 300 IN A 192.0.2.10",
+		"to-optout 300 IN CNAME x.optout.test.",
+		"mixed 300 IN CNAME X.OptOut.TEST.",
+		"old 300 IN DNAME optout.test.",
+		"owner 300 IN A 192.0.2.11",
+	)
+	optout := resolvertest.MustZone("optout.test.", "@ 300 IN A 198.51.100.77", "x 300 IN A 198.51.100.77")
+	r, srv := newRunning(t, tweaks{config: func(c *Config) { c.OptOutDomains = []string{"OptOut.Test."} }}, rootNS(), zone, optout)
+	// An upstream server that answers with a record of an opted-out owner.
+	for _, up := range []*resolvertest.Server{r.up1, r.up2} {
+		up.On("owner.example.test", dns.TypeA, resolvertest.Behavior{Edit: func(m *dns.Msg) {
+			m.Answer = append(m.Answer, &dns.A{Hdr: dns.RR_Header{Name: "Y.OPTOUT.test.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300}, A: net.IPv4(198, 51, 100, 78)})
+		}})
+	}
+	withEDNS := func(name string, qtype uint16) *dns.Msg {
+		m := newQuery(name, qtype)
+		m.SetEdns0(1232, false)
+		return m
+	}
+	blocked := 0
+	for _, name := range []string{"optout.test", "X.OptOut.Test", "deep.x.optout.test"} {
+		if reply := query(t, "udp", srv.addr, withEDNS(name, dns.TypeA)); !isBlocked(reply, true) {
+			t.Errorf("%s with EDNS: %v", name, reply)
+		}
+		if reply := query(t, "udp", srv.addr, newQuery(name, dns.TypeAAAA)); !isBlocked(reply, false) {
+			t.Errorf("%s without EDNS: %v", name, reply)
+		}
+		if reply := query(t, "tcp", srv.addr, withEDNS(name, dns.TypeTXT)); !isBlocked(reply, true) {
+			t.Errorf("%s over TCP: %v", name, reply)
+		}
+		blocked += 3
+		if n := r.count(name, 0); n != 0 {
+			t.Errorf("%s reached the upstream servers %d times", name, n)
+		}
+		if r.h.s.cache.lookup(strings.ToLower(dns.Fqdn(name)), dns.TypeA, time.Now()) != nil {
+			t.Errorf("the refusal of %s was cached", name)
+		}
+	}
+	// Answers that lead into an opted-out domain: a CNAME target (any letter case), a DNAME target, the
+	// owner of a record. The servers' answers are cached and refused again from the cache.
+	for _, name := range []string{"to-optout.example.test", "mixed.example.test", "a.old.example.test", "owner.example.test"} {
+		for range 2 {
+			if reply := query(t, "udp", srv.addr, withEDNS(name, dns.TypeA)); !isBlocked(reply, true) {
+				t.Errorf("%s: %s %v", name, dns.RcodeToString[reply.Rcode], rrTexts(reply.Answer))
+			}
+			blocked++
+		}
+		if n := r.count(name, dns.TypeA); n != 1 {
+			t.Errorf("%s: %d upstream queries, want one (cached)", name, n)
+		}
+	}
+	// Names outside the opted-out domains resolve; a sibling on a label boundary is the servers' NXDOMAIN.
+	if reply := query(t, "udp", srv.addr, withEDNS("www.example.test", dns.TypeA)); reply.Rcode != dns.RcodeSuccess || len(reply.Answer) != 1 || len(ede(reply)) != 0 {
+		t.Errorf("www: %v", reply)
+	}
+	if reply := query(t, "udp", srv.addr, withEDNS("notoptout.test", dns.TypeA)); reply.Rcode != dns.RcodeNameError || len(reply.Ns) != 1 || len(ede(reply)) != 0 {
+		t.Errorf("notoptout.test: %v", reply)
+	}
+	st := r.h.s.snapshot(time.Now())
+	if st.OptOutDomains != 1 || st.Blocked != int64(blocked) || st.Rcodes.NXDomain != int64(blocked)+1 {
+		t.Errorf("stats: optOutDomains %d blocked %d (want %d) nxDomain %d", st.OptOutDomains, st.Blocked, blocked, st.Rcodes.NXDomain)
+	}
+	var fromState Stats
+	if err := json.Unmarshal(mustMarshal(t, st), &fromState); err != nil || fromState.OptOutDomains != 1 || fromState.Blocked != st.Blocked {
+		t.Errorf("state file stats: %+v %v", fromState, err)
+	}
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The master's hosts and the local domains keep resolving whatever their CNAME targets are: their answers
+// are not checked, also when no host nameserver is usable and they go to the mode's servers.
+func TestOptOutSparesLocalNames(t *testing.T) {
+	records := []string{"s3 300 IN CNAME x.cdn.example.", "other 300 IN CNAME x.cdn.example."}
+	up := fakeDNS(t, rootNS(), resolvertest.MustZone("example.net.", records...), resolvertest.MustZone("corp.example.", "h 300 IN CNAME x.cdn.example."))
+	host := fakeDNS(t, resolvertest.MustZone("example.net.", records...), resolvertest.MustZone("corp.example.", "h 300 IN CNAME x.cdn.example."))
+	n := &resolvertest.Network{}
+	n.Add(netip.MustParseAddr("198.51.100.1"), up)
+	n.Add(netip.MustParseAddr("198.51.100.99"), host)
+	start := func(resolvConf string) string {
+		cfg := testConfig(ModeRecursive, freeAddr(t))
+		cfg.Upstreams = []string{"198.51.100.1:53"}
+		cfg.LocalNames = []string{"s3.example.net"}
+		cfg.LocalDomains = []string{"corp.example"}
+		cfg.OptOutDomains = []string{"cdn.example"}
+		return newHarness(t, cfg, n, withResolvConf(resolvConf)).run().addr
+	}
+	for resolvConf, server := range map[string]*resolvertest.Server{"nameserver 198.51.100.99\n": host, "nameserver fe80::1%eth0\n": up} {
+		addr := start(resolvConf)
+		for _, name := range []string{"s3.example.net", "h.corp.example"} {
+			reply := query(t, "udp", addr, newQuery(name, dns.TypeA))
+			if reply.Rcode != dns.RcodeSuccess || len(reply.Answer) != 1 || reply.Answer[0].(*dns.CNAME).Target != "x.cdn.example." {
+				t.Errorf("%q: %s: %s %v", resolvConf, name, dns.RcodeToString[reply.Rcode], rrTexts(reply.Answer))
+			}
+			if server.Count(name, dns.TypeA) == 0 {
+				t.Errorf("%q: %s did not go to the expected server", resolvConf, name)
+			}
+		}
+		// The same CNAME of another name is refused.
+		if reply := query(t, "udp", addr, newQuery("other.example.net", dns.TypeA)); !isBlocked(reply, false) {
+			t.Errorf("%q: other.example.net: %v", resolvConf, reply)
+		}
+	}
+}
+
+// The EDE option of a blocked reply sits in the reply's only OPT record, which Truncate keeps; a reply
+// that is not blocked gets an OPT without options.
+func TestBlockedReplyEDNS(t *testing.T) {
+	cfg := testConfig(ModeRecursive, "127.0.0.1:53")
+	cfg.Upstreams = []string{"198.51.100.1:53"}
+	h := newHarness(t, cfg, &resolvertest.Network{})
+	req := newQuery("big.optout.test", dns.TypeTXT)
+	req.SetEdns0(512, false)
+	m := new(dns.Msg)
+	m.SetReply(req)
+	for i := range 8 {
+		m.Answer = append(m.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: "big.optout.test.", Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 300},
+			Txt: []string{strings.Repeat(string(rune('a'+i)), 200)}})
+	}
+	w := &fakeWriter{remote: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}}
+	h.s.reply(w, req, m, false, true)
+	if e := ede(w.reply); !w.reply.Truncated || countOPT(w.reply) != 1 || len(e) != 1 || e[0].InfoCode != dns.ExtendedErrorCodeBlocked {
+		t.Errorf("truncated blocked reply: tc=%v opts=%d ede=%v", w.reply.Truncated, countOPT(w.reply), e)
+	}
+	w.reply = nil
+	h.s.reply(w, req, blockedReply(new(dns.Msg).SetReply(req)), false, false)
+	if opt := w.reply.IsEdns0(); opt == nil || len(opt.Option) != 0 || countOPT(w.reply) != 1 {
+		t.Errorf("reply without blocked: %v", w.reply)
+	}
+}

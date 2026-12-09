@@ -2,7 +2,7 @@
 // orchestrator (hello and the instance lease), long-polls the desired worker set, reconciles worker
 // containers on the local Docker engine level-triggered with one actor per worker, reports status
 // snapshots, tails worker logs on request, keeps images and disk tidy, applies the egress deny list and
-// runs the node resolver that its workers resolve names through.
+// the opt-out table, and runs the node resolver that its workers resolve names through.
 //
 // The daemon is stateless: its inputs are its environment (Config), the Docker engine, the
 // orchestrator's desired set and the daemon overrides delivered with it. It rebuilds its state from
@@ -16,14 +16,16 @@
 //   - daemon.go, host.go: start-up, the hello loop and the Docker host facts.
 //   - session.go: one registered instance: its lifecycle (conflict, unauthorized mode, shutdown), the
 //     desired set, Docker events and the worker network.
-//   - loops.go: the assignments long-poll, status reports, on-demand log tails, image GC and the egress
-//     loop.
+//   - loops.go: the assignments long-poll, status reports, on-demand log tails and image GC.
+//   - optout.go: opt-out enforcement: the blocklist descriptor and fetch, the netpol loop (egress deny
+//     list and opt-out table), its report, the worker bridges, the exempt addresses and nameservers, and
+//     the strict-mode wait of worker starts.
 //   - reconcile.go: worker container recognition (LBL-5) and the level-triggered reconcile pass that
 //     maps containers and the desired set onto actors.
 //   - actor.go: the per-worker state machine (pull, create, inject, start, limits, exits, removal).
 //   - spec.go, validate.go, dind.go: the worker container spec, assignment validation and DinD modes.
 //   - resolver.go: the node resolver's manager, container spec, probe and the workers' DNS choice.
-//   - images.go, logs.go, netpol.go, oneshot.go, health.go: pulls and image GC, log tails, the egress
+//   - images.go, logs.go, netpol.go, oneshot.go, health.go: pulls and image GC, log tails, the netpol
 //     helper, one-shot helper containers, the status file, healthcheck and clock offset.
 package node
 
@@ -32,7 +34,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -77,8 +81,12 @@ type Daemon struct {
 	httpClient   *http.Client
 	// workerNetwork overrides the worker network name (integration tests).
 	workerNetwork string
-	// helperNetwork overrides the egress helper's network mode (integration tests).
+	// helperNetwork overrides the netpol helper's network mode (integration tests).
 	helperNetwork string
+	// resolvConf is the daemon container's resolv.conf, whose nameservers the opt-out table accepts DNS to.
+	resolvConf string
+	// lookupNetIP resolves the hosts the opt-out table exempts.
+	lookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	// resolverImage and resolverNetwork override the image (self-inspection) and the network mode
 	// ("host") of the node resolver (integration tests).
 	resolverImage   string
@@ -92,8 +100,22 @@ type Daemon struct {
 	clock      clockEstimate
 	gc         *imageGC
 	egressOK   atomic.Bool
-	// egressFailure is the reason of the last failed egress helper run; a repeat is logged at debug level.
+	// egressFailure is the reason of the last failed egress part of a helper run; a repeat is logged at
+	// debug level.
 	egressFailure atomic.Pointer[string]
+	// Opt-out enforcement (optout.go, docs/nodes.md §9.4); all of it survives sessions. optOutKnown is set
+	// once the daemon knows the current list (R29); optOutWant is the last non-null descriptor; optOutList
+	// the held list; optOutFetchErr the code of a pending fetch failure; optOutReport the published report
+	// (nil: omitted from hello and status); optOutCovered what the last successful apply covered.
+	// optOutMu guards netpol and orders the report's updates.
+	optOutKnown    atomic.Bool
+	optOutWant     atomic.Pointer[api.NodeOptOutDescriptor]
+	optOutList     atomic.Pointer[optOutList]
+	optOutFetchErr atomic.Pointer[string]
+	optOutReport   atomic.Pointer[api.NodeOptOutReport]
+	optOutCovered  atomic.Pointer[optOutCoverage]
+	optOutMu       sync.Mutex
+	netpol         netpolState
 	// networkUnisolated is set while the network the node reports on lets containers reach each other
 	// (session.ensureNetwork); hello and status report it as networkIsolated.
 	networkUnisolated atomic.Bool
@@ -129,8 +151,10 @@ func New(opts Options) (*Daemon, error) {
 		statusFile: StatusFile,
 		diskFree:   func() (int64, error) { return diskFree("/") },
 		mountinfo:  "/proc/self/mountinfo",
+		resolvConf: "/etc/resolv.conf",
 		rm:         newResolverManager(),
 	}
+	d.lookupNetIP = net.DefaultResolver.LookupNetIP
 	d.eff.Store(newEffective(opts.Config.Settings.clone(), 0, nil, nil))
 	if d.level != nil {
 		d.level.Set(opts.Config.Settings.LogLevel)
@@ -284,7 +308,7 @@ func (d *Daemon) connect(ctx context.Context) error {
 		d.log.Error(err.Error())
 	}
 	if self, err := inspectSelf(ctx, d.docker, selfCandidates(d.mountinfo)); err != nil {
-		d.log.Warn("self-inspection failed; the egress helper is disabled", "err", err)
+		d.log.Warn("self-inspection failed; the netpol helper (egress deny list and opt-out table) is disabled", "err", err)
 	} else {
 		d.self = &self
 	}
@@ -395,6 +419,7 @@ func (d *Daemon) helloRequest(found []api.NodeContainer) api.NodeHelloRequest {
 			EgressDenyApplied: d.egressOK.Load(),
 			NetworkIsolated:   !d.networkUnisolated.Load(),
 			Resolver:          d.resolverReportAPI(),
+			OptOut:            d.optOutReportAPI(),
 		},
 		Containers:   found,
 		DaemonConfig: d.daemonConfig(),

@@ -1,6 +1,9 @@
 package api
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 // Wire types of the node API (/api/node/*, docs/api.md §7). Every response carries serverTime (epoch
 // milliseconds); the daemon keeps clockOffsetMs = serverTime + rtt/2 − localNow (see ClockOffset).
@@ -37,6 +40,8 @@ type NodeHelloInfo struct {
 	NetworkIsolated bool `json:"networkIsolated"`
 	// Resolver is the state of the node resolver (docs/nodes.md §6.11); nil before the daemon knows it.
 	Resolver *NodeResolverReport `json:"resolver,omitempty"`
+	// OptOut is the state of the opt-out table (docs/nodes.md §9.4); nil before the first netpol pass.
+	OptOut *NodeOptOutReport `json:"optOut,omitempty"`
 }
 
 // NodeContainer is a managed worker container found at daemon start (for adoption).
@@ -134,6 +139,91 @@ type NodeAssignments struct {
 	// DaemonOverrides is the complete set of daemon overrides of this instance (rev 0 and no values when
 	// there are none); nil from an orchestrator older than daemon overrides.
 	DaemonOverrides *DaemonOverrides `json:"daemonOverrides,omitempty"`
+	// OptOut is the blocklist descriptor (docs/api.md §7.2): null while the blocklist is empty, missing
+	// from an orchestrator older than opt-outs.
+	OptOut OptOutField `json:"optOut"`
+}
+
+// NodeOptOutDescriptor is the blocklist descriptor of an assignments response (docs/api.md §7.2).
+type NodeOptOutDescriptor struct {
+	Revision         int64  `json:"revision"`
+	RequiredRevision *int64 `json:"requiredRevision"`
+	SHA256           string `json:"sha256"`
+	Enforcement      string `json:"enforcement"`
+}
+
+// OptOutField is the optOut key of an assignments response (R29): Present is false when the key is missing
+// (an older orchestrator: keep the installed table), Value nil when it is null (the empty blocklist: remove
+// it).
+type OptOutField struct {
+	Present bool
+	Value   *NodeOptOutDescriptor
+}
+
+// UnmarshalJSON runs only when the key is present (encoding/json calls it also for a JSON null): Present =
+// true, "null" → Value nil, else the decoded descriptor.
+func (f *OptOutField) UnmarshalJSON(b []byte) error {
+	f.Present = true
+	f.Value = nil
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return nil
+	}
+	var v NodeOptOutDescriptor
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	f.Value = &v
+	return nil
+}
+
+// MarshalJSON encodes Value (null when nil), so examples.json round-trips.
+func (f OptOutField) MarshalJSON() ([]byte, error) {
+	return json.Marshal(f.Value)
+}
+
+// NodeOptOutList is the response of GET /api/node/opt-out: the complete blocklist (docs/api.md §7.5).
+// Prefixes are canonical CIDRs with a length, sorted by address; domains are sorted, lowercase and without
+// a trailing dot.
+type NodeOptOutList struct {
+	ServerTime int64    `json:"serverTime"`
+	Revision   int64    `json:"revision"`
+	SHA256     string   `json:"sha256"`
+	V4         []string `json:"v4"`
+	V6         []string `json:"v6"`
+	Domains    []string `json:"domains"`
+}
+
+// Opt-out table states and error codes (docs/nodes.md §9.4; a fixed vocabulary, never log text).
+const (
+	OptOutApplied  = "applied"
+	OptOutFailed   = "failed"
+	OptOutDisabled = "disabled"
+
+	OptOutErrNoNft          = "noNft"
+	OptOutErrNftFailed      = "nftFailed"
+	OptOutErrBridgeNotFound = "bridgeNotFound"
+	OptOutErrNoBridge       = "noBridge"
+	OptOutErrInvalidInput   = "invalidInput"
+	OptOutErrHelperFailed   = "helperFailed"
+	OptOutErrSkipped        = "skipped"
+	OptOutErrFetchFailed    = "fetchFailed"
+	OptOutErrTooLarge       = "tooLarge"
+)
+
+// NodeOptOutReport is the opt-out part of a hello or status report (info.optOut). Revision is the revision
+// the kernel table enforces (nil while unknown); Error next to state applied marks a newer list that could
+// not be fetched (a stale list, R13).
+type NodeOptOutReport struct {
+	State    string  `json:"state"`
+	Revision *int64  `json:"revision"`
+	SHA256   *string `json:"sha256"`
+	V4       int     `json:"v4"`
+	V6       int     `json:"v6"`
+	Domains  int     `json:"domains"`
+	Error    *string `json:"error"`
+	// Networks are the worker networks whose bridges the applied table matches, sorted; never nil ([]).
+	Networks []string `json:"networks"`
+	Since    Time     `json:"since"`
 }
 
 // DaemonOverrides are the daemon overrides an admin set for the running daemon instance
@@ -217,6 +307,8 @@ type NodeStatusInfo struct {
 	NetworkIsolated bool `json:"networkIsolated"`
 	// Resolver is the state of the node resolver (docs/nodes.md §6.11); nil before the daemon knows it.
 	Resolver *NodeResolverReport `json:"resolver,omitempty"`
+	// OptOut is the state of the opt-out table (docs/nodes.md §9.4); nil before the first netpol pass.
+	OptOut *NodeOptOutReport `json:"optOut,omitempty"`
 }
 
 // NodeStatusRequest is the body of POST /api/node/status: a complete snapshot of the node's workers.
@@ -289,6 +381,10 @@ type NodeResolverStats struct {
 	QPS       float64 `json:"qps"`
 	// ConntrackUsed is nf_conntrack_count / nf_conntrack_max of the host (0 when unknown).
 	ConntrackUsed float64 `json:"conntrackUsed"`
+	// OptOutDomains is the number of opted-out names the serving resolver refuses; Blocked the queries it
+	// refused.
+	OptOutDomains int64 `json:"optOutDomains"`
+	Blocked       int64 `json:"blocked"`
 }
 
 // NodeResolverReport is the node resolver part of a hello or status report.

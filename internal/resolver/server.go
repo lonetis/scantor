@@ -189,7 +189,7 @@ func newServer(opts Options) (*server, error) {
 	s.flights = newFlights(st.maxLookups, s.stats)
 	s.guard = newGuard(st)
 	s.limiter = newLimiter(st.upstreamQPS, st.authoritativeQPS, s.t.rateLimitWait)
-	s.router = &router{nodeID: st.nodeID, spec: s.spec, mode: st.mode, localNames: st.localNames, localDomains: st.localDomains}
+	s.router = &router{nodeID: st.nodeID, spec: s.spec, mode: st.mode, localNames: st.localNames, localDomains: st.localDomains, optOut: st.optOut}
 	s.handover = &handover{log: log, addr: st.listen}
 	empty := []netip.AddrPort{}
 	s.hostNS.Store(&empty)
@@ -239,7 +239,7 @@ func (s *server) run(ctx context.Context) error {
 	// steering program a departed resolver may have left in the group (handover.go).
 	s.handover.bound(udp, tcp, s.upstreamOK.Load)
 	s.writeState()
-	s.log.Info("node resolver listening", "listen", s.s.listen.String(), "mode", s.s.mode, "spec", s.spec)
+	s.log.Info("node resolver listening", "listen", s.s.listen.String(), "mode", s.s.mode, "spec", s.spec, "optOutDomains", len(s.s.optOut))
 
 	accept := func(dh dns.Header) dns.MsgAcceptAction {
 		if dh.Bits&(1<<15) != 0 { // QR: never answer a response
@@ -402,8 +402,11 @@ func (s *server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	case *net.TCPAddr:
 		client, tcp = a.AddrPort().Addr().Unmap(), true
 	}
-	m := s.answer(client, req, start)
-	s.reply(w, req, m, tcp)
+	m, blocked := s.answer(client, req, start)
+	if blocked {
+		s.stats.blocked.Add(1)
+	}
+	s.reply(w, req, m, tcp, blocked)
 }
 
 // allowed reports whether client may query: the worker network's subnets and the listen address.
@@ -411,24 +414,25 @@ func (s *server) allowed(client netip.Addr) bool {
 	return client == s.s.listen.Addr() || inPrefixes(client, s.s.clients)
 }
 
-// answer builds the reply to req without the EDNS and size handling of reply.
-func (s *server) answer(client netip.Addr, req *dns.Msg, start time.Time) *dns.Msg {
-	m := new(dns.Msg)
+// answer builds the reply to req without the EDNS and size handling of reply. blocked reports a reply
+// refused for the opt-out list: NXDOMAIN without records, to which reply adds EDE 15.
+func (s *server) answer(client netip.Addr, req *dns.Msg, start time.Time) (m *dns.Msg, blocked bool) {
+	m = new(dns.Msg)
 	m.SetReply(req)
 	switch {
 	case !s.allowed(client):
 		m.Rcode = dns.RcodeRefused
-		return m
+		return m, false
 	case req.Opcode != dns.OpcodeQuery:
 		m.Rcode = dns.RcodeNotImplemented
-		return m
+		return m, false
 	case len(req.Question) != 1 || countOPT(req) > 1:
 		m.Rcode = dns.RcodeFormatError
-		return m
+		return m, false
 	}
 	if opt := req.IsEdns0(); opt != nil && opt.Version() != 0 {
 		m.Rcode = dns.RcodeBadVers
-		return m
+		return m, false
 	}
 	q := req.Question[0]
 	name := strings.ToLower(dns.Fqdn(q.Name))
@@ -436,13 +440,20 @@ func (s *server) answer(client netip.Addr, req *dns.Msg, start time.Time) *dns.M
 	case q.Qclass != dns.ClassINET, q.Qtype == dns.TypeAXFR, q.Qtype == dns.TypeIXFR,
 		name == ".", strings.ContainsRune(name, '\\'), len(name)-1 > maxDomainNameBytes:
 		m.Rcode = dns.RcodeRefused
-		return m
+		return m, false
 	}
 	rt, sp := s.router.route(name, q.Qtype)
-	if rt == routeAnswer {
+	switch rt {
+	case routeAnswer:
 		m.Rcode, m.Answer = sp.rcode, sp.answer
-		return m
+		return m, false
+	case routeBlocked:
+		return blockedReply(m), true
 	}
+	// Only answers of the mode's engine are checked for opted-out names: the local route serves the
+	// master's hosts and the local domains, which must keep resolving whatever their CNAME targets are,
+	// also when they fall back to the mode's servers below.
+	check := rt == routeRecursive || rt == routeIterative
 	if rt == routeLocal && len(*s.hostNS.Load()) == 0 {
 		// No usable host nameserver: local names and local domains go to the mode's servers.
 		rt = s.router.modeRoute()
@@ -453,12 +464,11 @@ func (s *server) answer(client netip.Addr, req *dns.Msg, start time.Time) *dns.M
 			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeHINFO, Class: dns.ClassINET, Ttl: localTTL},
 			Cpu: "RFC8482",
 		}}
-		return m
+		return m, false
 	}
 	if e := s.cache.lookup(name, q.Qtype, time.Now()); e != nil {
 		s.stats.cacheHits.Add(1)
-		fill(m, e, time.Now())
-		return m
+		return s.served(m, e, check)
 	}
 	ctx, cancel := context.WithDeadline(s.runCtx, start.Add(s.t.clientDeadline))
 	defer cancel()
@@ -480,9 +490,26 @@ func (s *server) answer(client netip.Addr, req *dns.Msg, start time.Time) *dns.M
 			s.stats.overloaded.Add(1)
 		}
 		m.Rcode = dns.RcodeServerFailure
-		return m
+		return m, false
 	}
+	return s.served(m, e, check)
+}
+
+// served fills m from the entry e and, with check, refuses an answer that leads into an opted-out domain.
+// The cache keeps the entry as the servers answered it: the check runs at every reply.
+func (s *server) served(m *dns.Msg, e *entry, check bool) (*dns.Msg, bool) {
 	fill(m, e, time.Now())
+	if check && s.router.leadsToOptOut(m.Answer) {
+		return blockedReply(m), true
+	}
+	return m, false
+}
+
+// blockedReply turns m into the reply for an opted-out name: NXDOMAIN without records. It never adds an
+// OPT record, reply does (a second OPT would be a FORMERR), and it is never cached.
+func blockedReply(m *dns.Msg) *dns.Msg {
+	m.Rcode = dns.RcodeNameError
+	m.Answer, m.Ns, m.Extra = nil, nil, nil
 	return m
 }
 
@@ -503,14 +530,20 @@ func fill(m *dns.Msg, e *entry, now time.Time) {
 }
 
 // reply sets the flags every reply carries (RA=1, AA=0, AD=0; CD echoed by SetReply), adds OPT to
-// replies of EDNS queries and truncates UDP replies to the client's size (EDNS, at most 1232, or 512).
-func (s *server) reply(w dns.ResponseWriter, req, m *dns.Msg, tcp bool) {
+// replies of EDNS queries (with EDE 15 for a blocked reply) and truncates UDP replies to the client's size
+// (EDNS, at most 1232, or 512).
+func (s *server) reply(w dns.ResponseWriter, req, m *dns.Msg, tcp, blocked bool) {
 	m.RecursionAvailable = true
 	m.Authoritative = false
 	m.AuthenticatedData = false
 	size := dns.MinMsgSize
 	if opt := req.IsEdns0(); opt != nil {
 		m.SetEdns0(ednsSize, false)
+		if blocked {
+			// SetEdns0 appended the reply's only OPT record; Truncate keeps its options.
+			ropt := m.IsEdns0()
+			ropt.Option = append(ropt.Option, &dns.EDNS0_EDE{InfoCode: dns.ExtendedErrorCodeBlocked, ExtraText: "opted out"})
+		}
 		size = int(min(max(opt.UDPSize(), dns.MinMsgSize), ednsSize))
 	}
 	if tcp {
@@ -549,6 +582,7 @@ func (s *server) snapshot(now time.Time) Stats {
 		st.HostNameservers[i] = ap.Addr().String()
 	}
 	s.stats.fill(&st)
+	st.OptOutDomains = len(s.s.optOut)
 	st.QPS = math.Float64frombits(s.qps.Load())
 	st.CacheBytes = s.cache.bytes.Load()
 	st.CacheEntries = s.cache.entries.Load()
@@ -673,7 +707,7 @@ func (s *server) maintenanceLoop(ctx context.Context) {
 			s.log.Info("node resolver stats",
 				"queries", st.Queries, "cacheHits", st.CacheHits, "lookups", st.Lookups, "inflight", st.Inflight,
 				"qps", math.Round(st.QPS*10)/10, "servFail", st.Rcodes.ServFail, "nxDomain", st.Rcodes.NXDomain,
-				"timeouts", st.Timeouts, "overloaded", st.Overloaded, "rateLimited", st.RateLimited,
+				"timeouts", st.Timeouts, "overloaded", st.Overloaded, "rateLimited", st.RateLimited, "blocked", st.Blocked,
 				"cacheBytes", st.CacheBytes, "cacheEntries", st.CacheEntries, "upstreamOk", st.UpstreamOK, "ipv6", st.IPv6)
 		}
 	}

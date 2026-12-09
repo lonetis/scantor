@@ -34,16 +34,22 @@ func TestNodeResolverServeValidatesItsFlags(t *testing.T) {
 		!strings.Contains(errOut.String(), "--config") || !strings.Contains(errOut.String(), "unknown field") {
 		t.Errorf("unknown field: exit %d, stderr %q", code, errOut.String())
 	}
+	cfg := validResolverConfig(t, "127.0.0.1:53")
+	app, _, errOut = testApp(nil)
+	if code := run(app, "node", "resolver", "serve", "--config", cfg, "--spec-hash", "sha256:x", "--opt-out-domains", "ok.example,a..b"); code != ExitValidation ||
+		!strings.Contains(errOut.String(), "--opt-out-domains") || !strings.Contains(errOut.String(), "a..b") {
+		t.Errorf("invalid opted-out domain: exit %d, stderr %q", code, errOut.String())
+	}
+	app, _, errOut = testApp(nil)
+	if code := run(app, "node", "resolver", "serve", "--config", cfg, "--spec-hash", "sha256:x", "--opt-out-domains", strings.Repeat("x.example,", 6001)); code != ExitValidation ||
+		!strings.Contains(errOut.String(), "--opt-out-domains") {
+		t.Errorf("oversized value: exit %d, stderr %q", code, errOut.String())
+	}
 }
 
-// serve answers until SIGINT/SIGTERM, then drains and exits 0.
-func TestNodeResolverServeStopsOnSignal(t *testing.T) {
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := pc.LocalAddr().String()
-	_ = pc.Close()
+// validResolverConfig is the --config of a recursive resolver on addr.
+func validResolverConfig(t *testing.T, addr string) string {
+	t.Helper()
 	cfg, err := json.Marshal(resolver.Config{
 		NodeID: "2d9e1f6a-0b7c-4c3e-9f1a-5b6c7d8e9f00", Listen: addr, Clients: []string{"127.0.0.0/8"}, Mode: resolver.ModeRecursive,
 		// A closed loopback port: the upstream check fails at once and no query leaves the host.
@@ -53,10 +59,24 @@ func TestNodeResolverServeStopsOnSignal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(cfg)
+}
+
+// serve answers until SIGINT/SIGTERM, then drains and exits 0; it refuses the domains of its repeated
+// --opt-out-domains flags.
+func TestNodeResolverServeStopsOnSignal(t *testing.T) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := pc.LocalAddr().String()
+	_ = pc.Close()
+	cfg := validResolverConfig(t, addr)
 	app, out, errOut := testApp(nil)
 	done := make(chan int, 1)
 	go func() {
-		done <- run(app, "node", "resolver", "serve", "--config", string(cfg), "--spec-hash", "sha256:abc")
+		done <- run(app, "node", "resolver", "serve", "--config", cfg, "--spec-hash", "sha256:abc",
+			"--opt-out-domains", "a.example,Blocked.Example", "--opt-out-domains", "c.example")
 	}()
 	q := new(dns.Msg)
 	q.SetQuestion(resolver.ProbeName, dns.TypeTXT)
@@ -70,6 +90,19 @@ func TestNodeResolverServeStopsOnSignal(t *testing.T) {
 			t.Fatalf("the resolver did not answer: %v (stderr %q)", err, errOut.String())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	for _, name := range []string{"x.blocked.example.", "c.example."} {
+		q := new(dns.Msg)
+		q.SetQuestion(name, dns.TypeA)
+		q.SetEdns0(1232, false)
+		r, _, err := (&dns.Client{Timeout: time.Second}).Exchange(q, addr)
+		if err != nil || r.Rcode != dns.RcodeNameError || r.IsEdns0() == nil || len(r.IsEdns0().Option) != 1 {
+			t.Errorf("%s: %v %v", name, r, err)
+			continue
+		}
+		if e, ok := r.IsEdns0().Option[0].(*dns.EDNS0_EDE); !ok || e.InfoCode != dns.ExtendedErrorCodeBlocked {
+			t.Errorf("%s: option %v, want EDE 15", name, r.IsEdns0().Option[0])
+		}
 	}
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 		t.Fatal(err)

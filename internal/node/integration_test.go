@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -466,23 +467,33 @@ func buildLinuxBinary(t *testing.T, arch string) []byte {
 	return data
 }
 
-// TestEgressHelperAppliesRules runs the real egress helper (an image with the scantor binary and both
-// iptables backends, like the scantor image) against the network namespace of a scratch container in
-// which a DOCKER-USER chain was created, so the host's firewall is never touched.
-func TestEgressHelperAppliesRules(t *testing.T) {
-	docker := integrationClient(t)
+// helperImage builds an image like the scantor image (the scantor binary, both iptables backends and
+// nftables) plus extra Alpine packages, and returns its tag and id.
+func helperImage(t *testing.T, docker *client.Client, extra ...string) (tag, id string) {
+	t.Helper()
 	ctx := t.Context()
 	_, arch, err := container.DaemonPlatform(ctx, docker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag := *namePrefix + "egress:" + uuid.NewString()[:8]
-	buildImage(t, docker, tag, "FROM "+integrationBase+"\nRUN apk add --no-cache iptables iptables-legacy\nCOPY scantor /usr/local/bin/scantor\n",
+	tag = *namePrefix + "netpol:" + uuid.NewString()[:8]
+	packages := strings.Join(append([]string{"iptables", "iptables-legacy", "nftables"}, extra...), " ")
+	buildImage(t, docker, tag, "FROM "+integrationBase+"\nRUN apk add --no-cache "+packages+"\nCOPY scantor /usr/local/bin/scantor\n",
 		map[string][]byte{"scantor": buildLinuxBinary(t, arch)})
 	img, err := docker.ImageInspect(ctx, tag)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return tag, img.ID
+}
+
+// TestEgressHelperAppliesRules runs the real netpol helper (an image with the scantor binary, both
+// iptables backends and nftables, like the scantor image) against the network namespace of a scratch
+// container in which a DOCKER-USER chain was created, so the host's firewall is never touched.
+func TestEgressHelperAppliesRules(t *testing.T) {
+	docker := integrationClient(t)
+	ctx := t.Context()
+	tag, imageID := helperImage(t, docker)
 
 	netns, err := docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: *namePrefix + "netns-" + uuid.NewString()[:8],
@@ -511,16 +522,22 @@ func TestEgressHelperAppliesRules(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = docker.ContainerRemove(context.Background(), helperName, client.ContainerRemoveOptions{Force: true})
 	})
-	h := egressHelper{
-		docker: docker, nodeID: nodeID, imageID: img.ID, deny: prefixes("169.254.0.0/16", "100.100.100.200/32", "fd00:ec2::254/128"),
-		timeout: time.Minute, networkMode: "container:" + netns.ID,
+	h := netpolHelper{docker: docker, nodeID: nodeID, imageID: imageID, timeout: time.Minute, networkMode: "container:" + netns.ID}
+	in := NetpolInput{V: 1, EgressDeny: []string{"169.254.0.0/16", "100.100.100.200/32", "fd00:ec2::254/128"}, OptOutMode: NetpolOptOutKeep}
+	run := func() EgressResult {
+		t.Helper()
+		res, err := h.run(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Egress == nil || res.OptOut.State != "" {
+			t.Fatalf("result = %+v", res)
+		}
+		return *res.Egress
 	}
 
 	// IPv6 has no DOCKER-USER chain yet: IPv4 is applied, the result is not.
-	res, err := h.run(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := run()
 	if res.Applied || res.Families["ipv4"] != "iptables-nft" || res.Families["ipv6"] != "DOCKER-USER chain not found" {
 		t.Errorf("first run = %+v", res)
 	}
@@ -542,11 +559,7 @@ func TestEgressHelperAppliesRules(t *testing.T) {
 	if out, code := execIn(t, docker, netns.ID, "ip6tables-nft", "-w", "-N", "DOCKER-USER"); code != 0 {
 		t.Fatalf("ip6tables-nft -N DOCKER-USER: %s", out)
 	}
-	res, err = h.run(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Applied || res.Families["ipv6"] != "ip6tables-nft" || len(res.Errors) != 0 {
+	if res = run(); !res.Applied || res.Families["ipv6"] != "ip6tables-nft" || len(res.Errors) != 0 {
 		t.Errorf("second run = %+v", res)
 	}
 	rules, _ = execIn(t, docker, netns.ID, "iptables-nft", "-w", "-S")
@@ -565,8 +578,8 @@ func TestEgressHelperAppliesRules(t *testing.T) {
 	if out, code := execIn(t, docker, netns.ID, "iptables-nft", "-w", "-D", "SCANTOR-EGRESS", "-d", "100.100.100.200/32", "-j", "REJECT", "--reject-with", "icmp-admin-prohibited"); code != 0 {
 		t.Fatalf("iptables-nft -D: %s", out)
 	}
-	if res, err = h.run(ctx); err != nil || !res.Applied {
-		t.Fatalf("third run = %+v, %v", res, err)
+	if res = run(); !res.Applied {
+		t.Fatalf("third run = %+v", res)
 	}
 	rules, _ = execIn(t, docker, netns.ID, "iptables-nft", "-w", "-S", "SCANTOR-EGRESS")
 	if !strings.Contains(rules, "-A SCANTOR-EGRESS -d 169.254.0.0/16 -j REJECT --reject-with icmp-admin-prohibited\n-A SCANTOR-EGRESS -d 100.100.100.200/32 -j REJECT --reject-with icmp-admin-prohibited") {
@@ -575,3 +588,225 @@ func TestEgressHelperAppliesRules(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// finProbe sends one TCP FIN to argv[1]:<argv[3], default 80> from argv[2] through a raw socket: a packet
+// without a conntrack entry (ct state invalid), as a task with NET_RAW can send it.
+const finProbe = `import socket, struct, sys
+dst, src = sys.argv[1], sys.argv[2]
+port = int(sys.argv[3]) if len(sys.argv) > 3 else 80
+def csum(b):
+    if len(b) % 2:
+        b += b'\0'
+    s = sum(struct.unpack('!%dH' % (len(b) // 2), b))
+    s = (s >> 16) + (s & 0xffff)
+    s += s >> 16
+    return ~s & 0xffff
+tcp = struct.pack('!HHIIBBHHH', 40000, port, 1, 0, 5 << 4, 0x01, 1024, 0, 0)
+pseudo = socket.inet_aton(src) + socket.inet_aton(dst) + struct.pack('!BBH', 0, socket.IPPROTO_TCP, len(tcp))
+tcp = tcp[:16] + struct.pack('!H', csum(pseudo + tcp)) + tcp[18:]
+socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP).sendto(tcp, (dst, 0))
+`
+
+// TestNetpolHelperAppliesRules runs the real netpol helper against the network namespace of a scratch
+// container that holds a bridge br-test0 with one port, whose peer lives in a nested namespace "probe"
+// routed through the bridge, so the host's firewall is never touched. It checks the opt-out table nft
+// installs, that only a missing primary bridge refuses it, that keep leaves it alone, that 100 000
+// elements apply quickly, that a FIN without a conntrack entry from the bridge is rejected and counted
+// unless it is DNS to a host nameserver, and the removal.
+func TestNetpolHelperAppliesRules(t *testing.T) {
+	docker := integrationClient(t)
+	ctx := t.Context()
+	tag, imageID := helperImage(t, docker, "iproute2", "python3")
+	setup := strings.Join([]string{
+		"set -e",
+		"ip link add br-test0 type bridge", "ip addr add 10.99.0.1/24 dev br-test0", "ip link set br-test0 up",
+		"ip netns add probe", "ip link add vp0 type veth peer name vp1", "ip link set vp1 master br-test0", "ip link set vp1 up",
+		"ip link set vp0 netns probe", "ip netns exec probe ip addr add 10.99.0.2/24 dev vp0", "ip netns exec probe ip link set vp0 up",
+		"ip netns exec probe ip link set lo up", "ip netns exec probe ip route add default via 10.99.0.1",
+		// Forwarded to a neighbour that never answers: the forward hook still sees every packet.
+		"ip route add 192.0.2.0/24 via 10.99.0.3 dev br-test0", "sysctl -w net.ipv4.ip_forward=1",
+		"touch /run/scantor-test-ready", "exec sleep 600",
+	}, "\n")
+	netns, err := docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: *namePrefix + "netns-" + uuid.NewString()[:8],
+		Config: &dcontainer.Config{
+			Image: tag, Entrypoint: []string{"/bin/sh", "-c"}, Cmd: []string{setup}, Labels: map[string]string{"scantor.test": "true"},
+		},
+		// Privileged only to create the nested namespace; the container has its own network namespace.
+		HostConfig: &dcontainer.HostConfig{NetworkMode: "none", Privileged: true, Init: boolPtr(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = docker.ContainerRemove(context.Background(), netns.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+	})
+	if _, err := docker.ContainerStart(ctx, netns.ID, client.ContainerStartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 20*time.Second, "the scratch namespace is set up", func() bool {
+		_, code := execIn(t, docker, netns.ID, "test", "-e", "/run/scantor-test-ready")
+		return code == 0
+	})
+	listTable := func() (string, int) {
+		return execIn(t, docker, netns.ID, "nft", "list", "table", "inet", OptOutTable)
+	}
+
+	nodeID := uuid.NewString()
+	t.Cleanup(func() {
+		_, _ = docker.ContainerRemove(context.Background(), container.Name(container.KindEgressHelper, nodeID), client.ContainerRemoveOptions{Force: true})
+	})
+	h := netpolHelper{docker: docker, nodeID: nodeID, imageID: imageID, timeout: time.Minute, networkMode: "container:" + netns.ID}
+	run := func(in NetpolInput) NetpolOptOutResult {
+		t.Helper()
+		res, err := h.run(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Egress != nil {
+			t.Errorf("egress part without a deny list: %+v", res.Egress)
+		}
+		return res.OptOut
+	}
+	table := &NetpolOptOut{
+		Revision: 7, SHA256: testOptOutSHA, Primary: "br-test0", Interfaces: []string{"br-later0", "br-test0"},
+		Exempt4: []string{"192.0.2.54/32"}, DNS4: []string{"192.0.2.53/32"}, V4: []string{"192.0.2.0/24", "198.51.100.7/32"}, V6: []string{"2001:db8::/32"},
+	}
+	if res := run(NetpolInput{V: 1, OptOutMode: NetpolOptOutApply, OptOut: table}); res.State != api.OptOutApplied || res.Revision != 7 || res.V4 != 2 || res.V6 != 1 {
+		t.Fatalf("apply = %+v", res)
+	}
+	listed, code := listTable()
+	for _, want := range []string{
+		`"br-later0"`, `"br-test0"`, "192.0.2.53", "192.0.2.54", "198.51.100.7", "2001:db8::/32", "hook forward priority filter - 10; policy accept;",
+		"iifname != @ifs accept", "ct direction reply accept", "ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept",
+	} {
+		if code != 0 || !strings.Contains(listed, want) {
+			t.Errorf("table lacks %q (exit %d):\n%s", want, code, listed)
+		}
+	}
+
+	// A FIN without a conntrack entry from the bridge to an opted-out address is rejected and counted, unless it
+	// is DNS to a host nameserver: only port 53 of a nameserver passes.
+	fin := func(dst, port string) {
+		t.Helper()
+		if out, code := execIn(t, docker, netns.ID, "ip", "netns", "exec", "probe", "python3", "-c", finProbe, dst, "10.99.0.2", port); code != 0 {
+			t.Fatalf("FIN probe: %s", out)
+		}
+	}
+	rejected := func() bool {
+		listed, _ := listTable()
+		for line := range strings.Lines(listed) {
+			if strings.Contains(line, "ip daddr @v4") && !strings.Contains(line, "counter packets 0 ") {
+				return true
+			}
+		}
+		return false
+	}
+	fin("192.0.2.53", "53")
+	time.Sleep(time.Second)
+	if rejected() {
+		t.Fatal("DNS to a host nameserver in an opted-out range was rejected")
+	}
+	fin("192.0.2.53", "80")
+	eventually(t, 10*time.Second, "the rejection of another port of the nameserver is counted", rejected)
+
+	// Only a missing primary bridge refuses the table, which stays as it is.
+	other := *table
+	other.Primary, other.Interfaces, other.V4 = "br-missing0", []string{"br-missing0", "br-test0"}, []string{"203.0.113.0/24"}
+	if res := run(NetpolInput{V: 1, OptOutMode: NetpolOptOutApply, OptOut: &other}); res.State != api.OptOutFailed || res.Error != api.OptOutErrBridgeNotFound || res.Detail != "br-missing0" {
+		t.Errorf("missing primary = %+v", res)
+	}
+	if listed, _ := listTable(); !strings.Contains(listed, "198.51.100.7") || strings.Contains(listed, "203.0.113.0") {
+		t.Errorf("the table changed:\n%s", listed)
+	}
+	// keep leaves it alone.
+	if res := run(NetpolInput{V: 1, OptOutMode: NetpolOptOutKeep}); res.State != "" {
+		t.Errorf("keep = %+v", res)
+	}
+	if listed, _ := listTable(); !strings.Contains(listed, "198.51.100.7") {
+		t.Errorf("keep changed the table:\n%s", listed)
+	}
+
+	// 100 000 elements apply well within the helper's timeout.
+	big := *table
+	big.V4 = make([]string, 0, 100_000)
+	for i := range 100_000 {
+		big.V4 = append(big.V4, fmt.Sprintf("%d.%d.%d.0/25", 11+i/65536, (i/256)%256, i%256))
+	}
+	started := time.Now()
+	if res := run(NetpolInput{V: 1, OptOutMode: NetpolOptOutApply, OptOut: &big}); res.State != api.OptOutApplied || res.V4 != 100_000 {
+		t.Fatalf("100 000 elements = %+v", res)
+	}
+	if took, limit := time.Since(started), defaultTimings().helperTimeout/4; took > limit {
+		t.Errorf("100 000 elements took %v, more than %v", took, limit)
+	}
+
+	// The removal deletes the table; a second removal succeeds too.
+	for range 2 {
+		if res := run(NetpolInput{V: 1, OptOutMode: NetpolOptOutRemove}); res.State != api.OptOutDisabled {
+			t.Errorf("remove = %+v", res)
+		}
+	}
+	if _, code := listTable(); code == 0 {
+		t.Error("the table still exists after the removal")
+	}
+}
+
+// TestDockerWritesExtServers checks the format of the comment Docker writes into the resolv.conf of a
+// container on a user-defined network, which the daemon reads for the host nameservers that its embedded
+// DNS dials across the worker bridge.
+func TestDockerWritesExtServers(t *testing.T) {
+	docker := integrationClient(t)
+	ctx := t.Context()
+	name := *namePrefix + "extservers-" + uuid.NewString()[:8]
+	if _, err := docker.NetworkCreate(ctx, name, client.NetworkCreateOptions{Driver: "bridge", Labels: map[string]string{"scantor.test": "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = docker.NetworkRemove(context.Background(), name, client.NetworkRemoveOptions{}) })
+	ctr, err := docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name:       name,
+		Config:     &dcontainer.Config{Image: integrationBase, Cmd: []string{"cat", "/etc/resolv.conf"}, Labels: map[string]string{"scantor.test": "true"}},
+		HostConfig: &dcontainer.HostConfig{NetworkMode: dcontainer.NetworkMode(name)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = docker.ContainerRemove(context.Background(), ctr.ID, client.ContainerRemoveOptions{Force: true})
+	})
+	wait := docker.ContainerWait(ctx, ctr.ID, client.ContainerWaitOptions{Condition: dcontainer.WaitConditionNextExit})
+	if _, err := docker.ContainerStart(ctx, ctr.ID, client.ContainerStartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-wait.Error:
+		t.Fatal(err)
+	case <-wait.Result:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the container did not exit")
+	}
+	conf := containerLogs(t, docker, ctr.ID)
+	var entries []string
+	for line := range strings.Lines(conf) {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "# ExtServers: ["); ok {
+			entries = strings.Fields(strings.TrimSuffix(rest, "]"))
+		}
+	}
+	if len(entries) == 0 {
+		t.Fatalf("no # ExtServers: [...] line:\n%s", conf)
+	}
+	for _, e := range entries {
+		if inner, ok := strings.CutPrefix(e, "host("); ok {
+			e = strings.TrimSuffix(inner, ")")
+		}
+		if _, ok := parseServerAddr(e); !ok {
+			t.Errorf("unexpected ExtServers entry %q:\n%s", e, conf)
+		}
+	}
+	// The nameserver line is Docker's embedded DNS, which the parser drops as loopback.
+	for _, a := range parseDockerResolvConf([]byte(conf)) {
+		if a.IsLoopback() {
+			t.Errorf("parsed a loopback nameserver %s", a)
+		}
+	}
+}

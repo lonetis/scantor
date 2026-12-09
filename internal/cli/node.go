@@ -17,8 +17,8 @@ import (
 )
 
 // `scantor node` runs the node daemon (docs/nodes.md). `scantor node healthcheck` is the container
-// healthcheck of compose and the join snippet; the hidden `scantor node egress-apply` runs inside the
-// egress helper container.
+// healthcheck of compose and the join snippet; the hidden `scantor node netpol-apply` runs inside the
+// netpol helper container.
 
 func init() { registerCommand("", newNodeCommand) }
 
@@ -62,7 +62,7 @@ func newNodeCommand(app *App) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.AddCommand(newNodeHealthcheckCommand(app), newNodeEgressApplyCommand(app), newNodeResolverCommand(app))
+	cmd.AddCommand(newNodeHealthcheckCommand(app), newNodeNetpolApplyCommand(app), newNodeResolverCommand(app))
 	return cmd
 }
 
@@ -84,19 +84,26 @@ func newNodeHealthcheckCommand(app *App) *cobra.Command {
 	}
 }
 
-func newNodeEgressApplyCommand(app *App) *cobra.Command {
-	var deny string
-	cmd := &cobra.Command{
-		Use:    "egress-apply",
-		Short:  "Apply the egress deny list to DOCKER-USER (runs inside the egress helper container)",
+// newNodeNetpolApplyCommand reads one JSON document (node.NetpolInput) from stdin, applies the egress deny
+// list and the opt-out table and prints the result as one JSON line. It exits 0 also when the result
+// reports failures: the daemon reads the result line. Only unreadable stdin is an error.
+func newNodeNetpolApplyCommand(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:    "netpol-apply",
+		Short:  "Apply the egress deny list and the opt-out table (runs inside the netpol helper container)",
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cidrs, err := node.ParseCIDRs(deny)
-			if err != nil {
-				return UsageError(fmt.Errorf("--deny: %w", err))
+			var res node.NetpolResult
+			in, err := node.DecodeNetpolInput(app.Stdin)
+			switch {
+			case err == nil:
+				res = node.NetpolApply(cmd.Context(), in, node.ExecRunner, node.InterfaceExists)
+			case errors.Is(err, node.ErrNetpolInputInvalid):
+				res = node.InvalidNetpolResult(err)
+			default:
+				return UsageError(fmt.Errorf("stdin: %w", err))
 			}
-			res := node.EgressApply(cmd.Context(), cidrs, node.ExecRunner)
 			line, err := json.Marshal(res)
 			if err != nil {
 				return PlatformError(err)
@@ -105,6 +112,4 @@ func newNodeEgressApplyCommand(app *App) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&deny, "deny", "", "comma-separated CIDRs workers must not reach")
-	return cmd
 }

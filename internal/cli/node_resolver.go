@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -36,18 +37,29 @@ func newNodeResolverCommand(app *App) *cobra.Command {
 
 func newNodeResolverServeCommand(app *App) *cobra.Command {
 	var config, specHash string
+	var optOutDomains []string
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve DNS to the node's workers until SIGTERM",
 		Long: "Serve DNS on the worker network's gateway with a cache, resolving through the upstream servers or " +
 			"from the root servers with zdns. Bound next to a serving resolver, it takes no query before its upstream " +
 			"check passes. On SIGTERM new queries go to the other resolver on the same address and the open ones are " +
-			"answered before the sockets close.",
+			"answered before the sockets close. Names in or below an opted-out domain are refused with NXDOMAIN and " +
+			"EDE 15 (Blocked).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := resolver.ParseConfig([]byte(config))
 			if err != nil {
 				return ValidationError(fmt.Errorf("--config: %w", err))
+			}
+			domains, err := resolver.ParseOptOutDomainArgs(optOutDomains)
+			if err != nil {
+				return ValidationError(fmt.Errorf("%s: %w", resolver.OptOutDomainsFlag, err))
+			}
+			cfg.OptOutDomains = domains
+			cfg = cfg.Normalize()
+			if err := cfg.Validate(); err != nil {
+				return ValidationError(fmt.Errorf("%s: %w", resolver.OptOutDomainsFlag, err))
 			}
 			level, _ := redact.ParseLevel(cfg.LogLevel) // validated by ParseConfig; empty means info
 			format := cfg.LogFormat
@@ -68,6 +80,9 @@ func newNodeResolverServeCommand(app *App) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&config, "config", "", "resolver configuration (compact JSON)")
 	cmd.Flags().StringVar(&specHash, "spec-hash", "", "spec hash of the resolver container (sha256:<hex>)")
+	// StringArray, not StringSlice: the values are split at commas by ParseOptOutDomainArgs.
+	cmd.Flags().StringArrayVar(&optOutDomains, strings.TrimPrefix(resolver.OptOutDomainsFlag, "--"), nil,
+		"opted-out domains, comma-separated (repeat the flag for long lists)")
 	_ = cmd.MarkFlagRequired("config")
 	_ = cmd.MarkFlagRequired("spec-hash")
 	return cmd

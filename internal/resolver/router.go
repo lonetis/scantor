@@ -42,6 +42,8 @@ const (
 	// routeRecursive and routeIterative: the mode's engine.
 	routeRecursive
 	routeIterative
+	// routeBlocked: an opted-out name, refused by the resolver itself (NXDOMAIN with EDE 15).
+	routeBlocked
 )
 
 func (r route) String() string {
@@ -54,6 +56,8 @@ func (r route) String() string {
 		return "recursive"
 	case routeIterative:
 		return "iterative"
+	case routeBlocked:
+		return "blocked"
 	}
 	return "unknown"
 }
@@ -63,14 +67,16 @@ const localTTL = 3600
 
 // router decides the route of a question (docs/nodes.md §6.11), in this order: the probe name, the
 // never-forwarded special domains invalid. and onion., the exact name localhost., the master's
-// endpoint hosts (exact), the built-in and configured local domains (suffix), then the mode's
-// engine.
+// endpoint hosts (exact), the opted-out domains (suffix), the built-in and configured local domains
+// (suffix), then the mode's engine. The master's endpoint hosts stay resolvable whatever the opt-out list
+// holds.
 type router struct {
 	nodeID       string
 	spec         string
 	mode         string
 	localNames   map[string]bool
 	localDomains []string
+	optOut       map[string]bool
 }
 
 // special is a locally built answer.
@@ -104,6 +110,8 @@ func (r *router) route(name string, qtype uint16) (route, *special) {
 		return routeAnswer, &special{rcode: dns.RcodeSuccess}
 	case r.localNames[name]:
 		return routeLocal, nil
+	case r.optedOut(name):
+		return routeBlocked, nil
 	}
 	for _, d := range r.localDomains {
 		if inDomain(name, d) {
@@ -120,6 +128,49 @@ func (r *router) modeRoute() route {
 		return routeIterative
 	}
 	return routeRecursive
+}
+
+// optedOut reports whether name (lowercase FQDN) is an opted-out domain or below one, on a label
+// boundary: name itself, then the part after each dot, is looked up in the set.
+func (r *router) optedOut(name string) bool {
+	if len(r.optOut) == 0 {
+		return false
+	}
+	for {
+		if r.optOut[name] {
+			return true
+		}
+		i := strings.IndexByte(name, '.')
+		if i < 0 || i == len(name)-1 {
+			return false
+		}
+		name = name[i+1:]
+	}
+}
+
+// leadsToOptOut reports whether an answer leads into an opted-out domain: the owner of a record, or the
+// target of a CNAME or DNAME, is opted out. Upstream servers may answer in any letter case.
+func (r *router) leadsToOptOut(answer []dns.RR) bool {
+	if len(r.optOut) == 0 {
+		return false
+	}
+	lower := func(n string) string { return strings.ToLower(dns.Fqdn(n)) }
+	for _, rr := range answer {
+		if r.optedOut(lower(rr.Header().Name)) {
+			return true
+		}
+		switch v := rr.(type) {
+		case *dns.CNAME:
+			if r.optedOut(lower(v.Target)) {
+				return true
+			}
+		case *dns.DNAME:
+			if r.optedOut(lower(v.Target)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ProbeAnswer is the TXT string the resolver answers for ProbeName.

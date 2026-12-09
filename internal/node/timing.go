@@ -11,7 +11,7 @@ import (
 type timings struct {
 	// reconcileEvery is the upper bound between two reconcile passes (§6).
 	reconcileEvery time.Duration
-	// egressEvery re-applies the egress deny list (§9).
+	// egressEvery re-applies the egress deny list and the opt-out table (§9).
 	egressEvery time.Duration
 	// gcEvery runs the image GC (§8); emergencyGCEvery bounds the emergency GC.
 	gcEvery          time.Duration
@@ -48,8 +48,12 @@ type timings struct {
 	removedReports int
 	// networkRetry re-checks a missing worker network.
 	networkRetry time.Duration
-	// helperTimeout bounds one egress helper run.
+	// helperTimeout bounds one netpol helper run.
 	helperTimeout time.Duration
+	// optOutFetchMin and optOutFetchMax bound the backoff of a failed fetch of the opt-out list and of a
+	// netpol pass whose opt-out part failed (§9.4).
+	optOutFetchMin time.Duration
+	optOutFetchMax time.Duration
 	// The node resolver manager (§6.11). resolverEvery bounds the time between two passes (the status
 	// interval is the other bound, for fresh stats); resolverPoll is the inspect interval while a started
 	// resolver is not healthy yet, at most resolverHealthWait; resolverSettle is how long new workers wait
@@ -99,6 +103,8 @@ func defaultTimings() timings {
 		removedReports:      3,
 		networkRetry:        30 * time.Second,
 		helperTimeout:       2 * time.Minute,
+		optOutFetchMin:      5 * time.Second,
+		optOutFetchMax:      2 * time.Minute,
 
 		resolverEvery:         30 * time.Second,
 		resolverPoll:          time.Second,

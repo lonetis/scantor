@@ -29,7 +29,9 @@ import (
 //	exited/dead:           record the exit, back off, restart in place
 //	created:               inject (idempotent) → start
 //
-// Before the first desired set (target track) the actor only observes.
+// Before the first desired set (target track) the actor only observes. Under strict opt-out enforcement
+// every start (create, restart, start of a created container) first waits for the opt-out table
+// (optOutStartWait).
 
 // phase is the node-local actor state.
 type phase string
@@ -297,6 +299,9 @@ func (a *actor) stepRun(want api.Assignment, order int64) time.Duration {
 		if wait := a.pendingFailure(want); wait > 0 {
 			return wait
 		}
+		if wait, blocked := a.optOutStartWait(want); blocked {
+			return wait
+		}
 		if wait := a.resolverWait(c); wait > 0 {
 			return wait
 		}
@@ -340,6 +345,9 @@ func (a *actor) create(want api.Assignment, order int64) time.Duration {
 		return time.Millisecond // the next step reports it
 	}
 	a.setPhase(phaseCreating)
+	if wait, blocked := a.optOutStartWait(want); blocked {
+		return wait
+	}
 	// The DNS choice is fixed for the container's life; dnsMu keeps the manager from removing the
 	// resolver between the choice and the create (docs/nodes.md §6.11).
 	a.s.d.dnsMu.RLock()
@@ -556,6 +564,9 @@ func (a *actor) handleExit(c *dcontainer.InspectResponse, want api.Assignment) t
 		}
 		return time.Millisecond
 	}
+	if wait, blocked := a.optOutStartWait(want); blocked {
+		return wait
+	}
 	if wait := a.resolverWait(c); wait > 0 {
 		return wait
 	}
@@ -565,6 +576,26 @@ func (a *actor) handleExit(c *dcontainer.InspectResponse, want api.Assignment) t
 	a.mu.Unlock()
 	a.log.Info("restarting the worker container", "restarts", a.restartCount())
 	return a.startExisting(c.ID, want, false)
+}
+
+// optOutStartWait applies strict opt-out enforcement (R32, docs/nodes.md §9.4) to every start of a worker
+// container: a create, a restart after an exit and the start of a created container. While the opt-out
+// table of this process does not cover the current worker bridges with the required revision, the start
+// waits (at most resolverSettle), then fails with createFailed (optOutNotApplied) and is retried with
+// backoff, at once when the table is applied. A restart matters as much as a create: after a host reboot
+// or a restart of a rootless dockerd the table is gone, and the exited workers would run without it until
+// the new daemon process applied it again. Running containers are never touched. blocked reports that the
+// container must not start now; wait is the delay of the next step then.
+func (a *actor) optOutStartWait(want api.Assignment) (wait time.Duration, blocked bool) {
+	wait, failed := a.s.optOutWait()
+	switch {
+	case failed:
+		return a.failOrWait(newWorkerError(api.NodeWorkerCreateFailed, true,
+			"%s: the opt-out list is not enforced on the worker networks of this node yet (strict enforcement)", optOutNotApplied), want), true
+	case wait > 0:
+		return wait, true
+	}
+	return 0, false
 }
 
 // resolverWait returns how long the start of an existing container that resolves through the node

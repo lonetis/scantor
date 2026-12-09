@@ -29,6 +29,13 @@ type fakeOrchestrator struct {
 	builtIn     bool
 	// overrides are the daemon overrides of the assignments responses (nil: an orchestrator without them).
 	overrides *api.DaemonOverrides
+	// optOutKey makes the assignments responses carry the optOut key with optOut (nil: null); without it the
+	// key is missing, like from an orchestrator older than opt-outs. optOutList is what GET
+	// /api/node/opt-out returns (nil: the empty list).
+	optOutKey   bool
+	optOut      *api.NodeOptOutDescriptor
+	optOutList  *api.NodeOptOutList
+	optOutCalls int
 
 	hellos       []api.NodeHelloRequest
 	helloHeaders []http.Header
@@ -71,6 +78,7 @@ func newFakeOrchestrator(t *testing.T, token string) *fakeOrchestrator {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/node/hello", o.hello)
 	mux.HandleFunc("GET /api/node/assignments", o.assignments)
+	mux.HandleFunc("GET /api/node/opt-out", o.optOutRoute)
 	mux.HandleFunc("POST /api/node/status", o.status)
 	mux.HandleFunc("POST /api/node/workers/{workerId}/logs", o.workerLogs)
 	o.srv = httptest.NewServer(mux)
@@ -196,9 +204,67 @@ func (o *fakeOrchestrator) assignments(w http.ResponseWriter, r *http.Request) {
 	resp := api.NodeAssignments{
 		ServerTime: time.Now().UnixMilli(), Rev: o.rev, Workers: append([]api.Assignment{}, o.workers...),
 		LogRequests: append([]api.LogRequest{}, o.logRequests...), DaemonOverrides: o.overrides,
+		OptOut: api.OptOutField{Present: o.optOutKey, Value: o.optOut},
+	}
+	withKey := o.optOutKey
+	o.mu.Unlock()
+	if withKey {
+		writeJSON(w, resp)
+		return
+	}
+	// An orchestrator older than opt-outs sends no optOut key.
+	data, err := json.Marshal(resp)
+	if err != nil {
+		o.t.Errorf("assignments: %v", err)
+		return
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(data, &body); err != nil {
+		o.t.Errorf("assignments: %v", err)
+		return
+	}
+	delete(body, "optOut")
+	writeJSON(w, body)
+}
+
+// emptyOptOutSHA256 is the sha256 of the empty blocklist (any 64 hex digits do for the daemon).
+const emptyOptOutSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+func (o *fakeOrchestrator) optOutRoute(w http.ResponseWriter, r *http.Request) {
+	if !o.check(w, r, "opt-out") {
+		return
+	}
+	o.mu.Lock()
+	o.optOutCalls++
+	list := api.NodeOptOutList{SHA256: emptyOptOutSHA256, V4: []string{}, V6: []string{}, Domains: []string{}}
+	if o.optOutList != nil {
+		list = *o.optOutList
 	}
 	o.mu.Unlock()
-	writeJSON(w, resp)
+	list.ServerTime = time.Now().UnixMilli()
+	w.Header().Set("ETag", `"`+list.SHA256+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, list)
+}
+
+// setOptOut makes the assignments responses carry desc (nil: null) and GET /api/node/opt-out return list
+// (nil: unchanged), and wakes the long-poll like notifyAllAssignmentsChanged.
+func (o *fakeOrchestrator) setOptOut(desc *api.NodeOptOutDescriptor, list *api.NodeOptOutList) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.optOutKey, o.optOut = true, desc
+	if list != nil {
+		o.optOutList = list
+	}
+	o.rev++
+	o.cond.Broadcast()
+}
+
+// optOutFetches returns how many requests GET /api/node/opt-out got (failed ones included).
+func (o *fakeOrchestrator) optOutFetches() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.optOutCalls + o.failures["opt-out"]
 }
 
 func (o *fakeOrchestrator) status(w http.ResponseWriter, r *http.Request) {

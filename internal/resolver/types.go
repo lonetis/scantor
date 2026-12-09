@@ -4,14 +4,15 @@
 // iteratively from the root servers (docs/nodes.md §6.11). zdns is imported only by this package.
 //
 // This file holds the contract shared with internal/node: the configuration the daemon passes with
-// --config, the stats the resolver writes to its state file and prints as its health output, and the
-// result of the probe container.
+// --config and --opt-out-domains, the stats the resolver writes to its state file and prints as its health
+// output, and the result of the probe container.
 package resolver
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -75,6 +76,11 @@ type Config struct {
 	// LogLevel (debug, info, warn, error) and LogFormat (json, text) of the resolver process.
 	LogLevel  string `json:"logLevel"`
 	LogFormat string `json:"logFormat"`
+	// OptOutDomains are the domains of the opt-out list (suffix on a label boundary): the resolver answers
+	// NXDOMAIN with EDE 15 (Blocked) for them and for answers that lead into them. They never travel inside
+	// --config, whose single argv string they would outgrow, but as the values of the repeated
+	// OptOutDomainsFlag (OptOutDomainArgs).
+	OptOutDomains []string `json:"-"`
 }
 
 // Normalize sorts and deduplicates every list and lowercases names, so the spec hash only changes with
@@ -101,24 +107,81 @@ func (c Config) Normalize() Config {
 	c.LocalDomains = norm(c.LocalDomains, true)
 	c.DenyServers = norm(c.DenyServers, false)
 	c.TrustedServers = norm(c.TrustedServers, false)
+	c.OptOutDomains = norm(c.OptOutDomains, true)
 	return c
 }
 
 // SpecHash is the resolver spec hash ("sha256:<hex>") of an image and a configuration: the label
 // scantor.spec-hash of the resolver container and the suffix source of its name. LogLevel and LogFormat
-// are not part of it.
+// are not part of it. The opted-out domains are hashed next to the configuration and only when there are
+// any, so the hash of a resolver without them is the one it had before they existed.
 func SpecHash(image string, cfg Config) string {
 	cfg = cfg.Normalize()
 	cfg.LogLevel, cfg.LogFormat = "", ""
 	b, err := json.Marshal(struct {
-		Image  string `json:"image"`
-		Config Config `json:"config"`
-	}{image, cfg})
+		Image         string   `json:"image"`
+		Config        Config   `json:"config"`
+		OptOutDomains []string `json:"optOutDomains,omitempty"`
+	}{image, cfg, cfg.OptOutDomains})
 	if err != nil { // cannot happen: only strings, ints and bools
 		panic(err)
 	}
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// OptOutDomainsFlag is the repeated flag of `scantor node resolver serve` whose values carry the opted-out
+// domains, comma-separated.
+const OptOutDomainsFlag = "--opt-out-domains"
+
+// optOutChunkBytes bounds one value of OptOutDomainsFlag, well below the kernel's limit of 128 KiB per
+// argv string (MAX_ARG_STRLEN).
+const optOutChunkBytes = 60000
+
+// OptOutDomainArgs returns the argv that carries domains: repeated OptOutDomainsFlag, "<a,b,…>" pairs whose
+// values are at most optOutChunkBytes long (nil for no domains).
+func OptOutDomainArgs(domains []string) []string {
+	var args []string
+	var chunk strings.Builder
+	for _, d := range domains {
+		if d == "" {
+			continue
+		}
+		if chunk.Len() > 0 && chunk.Len()+1+len(d) > optOutChunkBytes {
+			args = append(args, OptOutDomainsFlag, chunk.String())
+			chunk.Reset()
+		}
+		if chunk.Len() > 0 {
+			chunk.WriteByte(',')
+		}
+		chunk.WriteString(d)
+	}
+	if chunk.Len() > 0 {
+		args = append(args, OptOutDomainsFlag, chunk.String())
+	}
+	return args
+}
+
+// ParseOptOutDomainArgs returns the domains of the values of the repeated OptOutDomainsFlag, split at
+// commas with empty entries dropped. A value longer than optOutChunkBytes or an invalid name is an error;
+// the bounds of the whole list are Validate's.
+func ParseOptOutDomainArgs(chunks []string) ([]string, error) {
+	var out []string
+	for _, chunk := range chunks {
+		if len(chunk) > optOutChunkBytes {
+			return nil, fmt.Errorf("a value of %d bytes: at most %d per value; repeat the flag", len(chunk), optOutChunkBytes)
+		}
+		for d := range strings.SplitSeq(chunk, ",") {
+			if d = strings.TrimSpace(d); d == "" {
+				continue
+			}
+			if err := checkDomainName(d); err != nil {
+				return nil, err
+			}
+			out = append(out, d)
+		}
+	}
+	return out, nil
 }
 
 // Rcodes counts the response codes sent to clients.
@@ -172,6 +235,10 @@ type Stats struct {
 	CacheBytes          int64     `json:"cacheBytes"`
 	CacheEntries        int64     `json:"cacheEntries"`
 	Conntrack           Conntrack `json:"conntrack"`
+	// OptOutDomains is the number of opted-out domains the resolver refuses; Blocked counts the replies it
+	// refused for them (each also counted as nxDomain).
+	OptOutDomains int   `json:"optOutDomains"`
+	Blocked       int64 `json:"blocked"`
 }
 
 // Failures is servFail + timeouts + overloaded (the "failures" of the status report).

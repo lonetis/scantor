@@ -294,7 +294,7 @@ func TestLoadConfigErrors(t *testing.T) {
 }
 
 // Compose passes an unset SCANTOR_NODE_EGRESS_DENY on as an empty one, so empty must keep the shipped
-// deny list like unset; only the explicit value none disables the egress helper.
+// deny list like unset; only the explicit value none disables the egress deny chain.
 func TestLoadConfigEgressDenyOnlyNoneDisables(t *testing.T) {
 	for name, vars := range map[string]map[string]string{
 		"unset":      {"SCANTOR_NODE_TOKEN": testToken},

@@ -94,8 +94,8 @@ func (r *resolverEngine) probeCount() int {
 func statsLine(nodeID, spec string, upstreamOK bool) string {
 	b, _ := json.Marshal(resolver.Stats{
 		V: 1, Ready: true, Node: nodeID, Spec: spec, Mode: "recursive", Listen: testGateway + ":53", UpstreamOK: upstreamOK,
-		Queries: 10, CacheHits: 5, Lookups: 5, Inflight: 1, Timeouts: 2, Rcodes: resolver.Rcodes{NoError: 7, ServFail: 1},
-		QPS: 1.5, Conntrack: resolver.Conntrack{Count: 100, Max: 1000},
+		Queries: 10, CacheHits: 5, Lookups: 5, Inflight: 1, Timeouts: 2, Rcodes: resolver.Rcodes{NoError: 7, ServFail: 1, NXDomain: 2},
+		QPS: 1.5, Conntrack: resolver.Conntrack{Count: 100, Max: 1000}, OptOutDomains: 1, Blocked: 2,
 	})
 	return string(b)
 }
@@ -180,7 +180,7 @@ func TestResolverServesNewWorkers(t *testing.T) {
 	if c.name != resolverName(h.orch.nodeID, spec) || !validSpecHash(spec) || c.state.Status != dcontainer.StateRunning {
 		t.Errorf("resolver container %s spec %s state %s", c.name, spec, c.state.Status)
 	}
-	wantStats := api.NodeResolverStats{Queries: 10, CacheHits: 5, Lookups: 5, Failures: 3, Inflight: 1, QPS: 1.5, ConntrackUsed: 0.1}
+	wantStats := api.NodeResolverStats{Queries: 10, CacheHits: 5, Lookups: 5, Failures: 3, Inflight: 1, QPS: 1.5, ConntrackUsed: 0.1, OptOutDomains: 1, Blocked: 2}
 	if rep.Mode != api.ResolverModeRecursive || rep.Address != testGateway || rep.Spec != spec || rep.Error != nil || rep.Kept ||
 		!rep.UpstreamOK || rep.Stats == nil || *rep.Stats != wantStats {
 		t.Errorf("report = %+v stats %+v", rep, rep.Stats)
@@ -330,6 +330,38 @@ func TestResolverContainerSpec(t *testing.T) {
 	if opts.HostConfig.UsernsMode != "host" || opts.HostConfig.Ulimits[0].Soft != 81024 || opts.Config.Env[0] != "GOMAXPROCS=2" {
 		t.Errorf("userns %q nofile %d env %v", opts.HostConfig.UsernsMode, opts.HostConfig.Ulimits[0].Soft, opts.Config.Env)
 	}
+
+	// The opted-out domains follow --config as repeated flags of at most 60 000 bytes each; the listen
+	// address and the domains are read back from the command line of a running resolver.
+	want.cfg.OptOutDomains = manyDomains(1000)
+	opts, err = resolverCreateOptions(want, testNodeID, hostInfo{cpus: 2}, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := opts.Config.Cmd
+	if len(cmd) != 13 || !slices.Equal(cmd[:6], c.Cmd[:6]) {
+		t.Fatalf("command of %d args: %v", len(cmd), cmd[:6])
+	}
+	for i := 7; i < len(cmd); i += 2 {
+		if cmd[i] != resolver.OptOutDomainsFlag || len(cmd[i+1]) > 60000 {
+			t.Errorf("arg %d: %q with a value of %d bytes", i, cmd[i], len(cmd[i+1]))
+		}
+	}
+	if strings.Contains(cmd[6], "optOut") || listenOf(cmd) != netip.MustParseAddr("10.10.0.1") || !slices.Equal(optOutDomainsOf(cmd), want.cfg.OptOutDomains) {
+		t.Errorf("listen %v, %d domains read back", listenOf(cmd), len(optOutDomainsOf(cmd)))
+	}
+	if optOutDomainsOf(c.Cmd) != nil || optOutDomainsOf([]string{"serve", "--opt-out-domains"}) != nil || optOutDomainsOf([]string{"--opt-out-domains", "a..b"}) != nil {
+		t.Error("domains from a command line without valid ones")
+	}
+}
+
+// manyDomains returns n sorted domains of 127 bytes each.
+func manyDomains(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("n%06d.%s.%s", i, strings.Repeat("a", 63), strings.Repeat("b", 55))
+	}
+	return out
 }
 
 // The probe container: the daemon's image on the worker network with the resolver as DNS server, as
@@ -394,7 +426,7 @@ func TestResolverSpecHash(t *testing.T) {
 		c.Settings.DNS.Upstreams = []string{"host", "1.1.1.1", "172.17.0.1:53"}
 		c.Settings.LogLevel = slog.LevelError
 	}, "b.example", "A.Example.")
-	w1, w2 := s.desiredResolver(), other.desiredResolver()
+	w1, w2 := s.desiredResolver(nil), other.desiredResolver(nil)
 	if w1.hash == "" || w1.hash != w2.hash || w1.name != w2.name {
 		t.Errorf("hashes %s / %s differ for the same content", w1.hash, w2.hash)
 	}
@@ -407,14 +439,14 @@ func TestResolverSpecHash(t *testing.T) {
 	}
 	// An override server is never trusted (the environment's stay), a changed setting changes the hash.
 	s.d.applyOverrides(overrides(1, `{"dns": {"upstreams": ["9.9.9.9"], "maxLookups": 10}}`), s.log)
-	w3 := s.desiredResolver()
+	w3 := s.desiredResolver(nil)
 	if w3.hash == w1.hash || !slices.Equal(w3.cfg.Upstreams, []string{"9.9.9.9:53"}) || w3.cfg.UseHostNameservers ||
 		!slices.Equal(w3.cfg.TrustedServers, []string{"1.1.1.1:53", "172.17.0.1:53"}) || w3.cfg.MaxLookups != 10 {
 		t.Errorf("after the override: hash %s upstreams %v trusted %v", w3.hash, w3.cfg.Upstreams, w3.cfg.TrustedServers)
 	}
 	// An IP literal in SCANTOR_URL is no local name.
 	ip := newTestSession(t, func(c *Config) { c.URL = "http://10.0.0.5:3000" })
-	if names := ip.desiredResolver().cfg.LocalNames; len(names) != 0 {
+	if names := ip.desiredResolver(nil).cfg.LocalNames; len(names) != 0 {
 		t.Errorf("local names = %v", names)
 	}
 }
@@ -428,7 +460,7 @@ func TestResolverTrustsEveryEnvironmentServer(t *testing.T) {
 		c.Settings.DNS.RootServers = []string{"10.0.0.1:1053", "[fd00::53]:53"}
 	})
 	trusted := []string{"10.0.0.1:1053", "127.0.0.53:5353", "169.254.169.253:53", "9.9.9.9:53", "[fd00::53]:53"}
-	cfg := s.resolverConfig(s.d.settings().settings.DNS, s.net.Load())
+	cfg := s.resolverConfig(s.d.settings().settings.DNS, s.net.Load(), nil)
 	if !slices.Equal(cfg.TrustedServers, trusted) || !cfg.UseHostNameservers ||
 		!slices.Equal(cfg.Upstreams, []string{"127.0.0.53:5353", "169.254.169.253:53", "9.9.9.9:53"}) {
 		t.Errorf("upstreams %v trusted %v", cfg.Upstreams, cfg.TrustedServers)
@@ -437,7 +469,7 @@ func TestResolverTrustsEveryEnvironmentServer(t *testing.T) {
 	if e := s.d.settings(); len(e.rejected) != 0 {
 		t.Fatalf("rejected = %v", e.rejected)
 	}
-	cfg = s.resolverConfig(s.d.settings().settings.DNS, s.net.Load())
+	cfg = s.resolverConfig(s.d.settings().settings.DNS, s.net.Load(), nil)
 	if !slices.Equal(cfg.TrustedServers, trusted) || !slices.Equal(cfg.Upstreams, []string{"1.0.0.1:53"}) || !slices.Equal(cfg.RootServers, []string{"192.0.2.53:53"}) {
 		t.Errorf("after the override: upstreams %v roots %v trusted %v", cfg.Upstreams, cfg.RootServers, cfg.TrustedServers)
 	}
@@ -1156,5 +1188,85 @@ func TestHelloReportsTheResolver(t *testing.T) {
 	h.orch.mu.Unlock()
 	if hello.Info.Resolver == nil || hello.Info.Resolver.State != api.ResolverReady || hello.DaemonConfig == nil {
 		t.Errorf("hello resolver %+v daemonConfig %v", hello.Info.Resolver, hello.DaemonConfig != nil)
+	}
+}
+
+// The resolver refuses the domains of the opt-out list the daemon holds; only a change of the domain list
+// changes the spec (a replacement), a change of the addresses does not.
+func TestResolverOptOutDomains(t *testing.T) {
+	s := newTestSession(t, nil)
+	plain := s.desiredResolver(nil)
+	if len(plain.cfg.OptOutDomains) != 0 {
+		t.Fatalf("domains without a list: %v", plain.cfg.OptOutDomains)
+	}
+	s.d.setOptOutListForTesting(&optOutList{Revision: 3, SHA256: "a", V4: []string{"192.0.2.0/24"}, Domains: []string{"example.net", "example.org"}}, true)
+	want := s.desiredResolver(nil)
+	if !slices.Equal(want.cfg.OptOutDomains, []string{"example.net", "example.org"}) || want.hash == plain.hash {
+		t.Errorf("with domains: %v, hash changed %v", want.cfg.OptOutDomains, want.hash != plain.hash)
+	}
+	s.d.setOptOutListForTesting(&optOutList{Revision: 4, SHA256: "b", V4: []string{"198.51.100.0/24"}, V6: []string{"2001:db8::/32"}, Domains: []string{"example.net", "example.org"}}, true)
+	if again := s.desiredResolver(nil); again.hash != want.hash {
+		t.Error("an address change replaces the resolver")
+	}
+	s.d.setOptOutListForTesting(&optOutList{Revision: 5, SHA256: "c", Domains: []string{"example.org"}}, true)
+	if changed := s.desiredResolver(nil); changed.hash == want.hash || !slices.Equal(changed.cfg.OptOutDomains, []string{"example.org"}) {
+		t.Errorf("a domain change: %v", changed.cfg.OptOutDomains)
+	}
+	// A known empty list (optOut: null) removes the domains.
+	s.d.setOptOutListForTesting(nil, true)
+	if none := s.desiredResolver(nil); none.hash != plain.hash {
+		t.Error("the known empty list kept domains")
+	}
+}
+
+// A new daemon process does not know the opt-out list before its first assignments response: the desired
+// resolver keeps the domains of the newest running resolver, so the restarted daemon adopts the resolver
+// of its predecessor instead of replacing it. Without a running resolver it has none.
+func TestResolverKeepsTheOptOutDomainsOfTheRunningResolver(t *testing.T) {
+	s := newTestSession(t, nil)
+	docker := s.d.docker.(*fakeDocker)
+	docker.addImage("sha256:abc")
+	s.d.setOptOutListForTesting(&optOutList{Revision: 3, SHA256: "a", Domains: manyDomains(600)}, true)
+	want := s.desiredResolver(nil)
+	if _, err := s.createResolver(want); err != nil {
+		t.Fatal(err)
+	}
+	// The next process: the list is unknown.
+	s.d.setOptOutListForTesting(nil, false)
+	own, _, err := s.listResolvers()
+	if err != nil || len(own) != 1 {
+		t.Fatalf("own = %v, %v", own, err)
+	}
+	if adopted := s.desiredResolver(own); adopted.hash != want.hash || adopted.name != own[0].name {
+		t.Errorf("the restarted daemon wants %s instead of the running %s", adopted.name, own[0].name)
+	}
+	// Once the list is known, it decides.
+	s.d.setOptOutListForTesting(nil, true)
+	if known := s.desiredResolver(own); known.hash == want.hash || len(known.cfg.OptOutDomains) != 0 {
+		t.Error("the known empty list did not replace the resolver with domains")
+	}
+	s.d.setOptOutListForTesting(nil, false)
+	if none := s.desiredResolver(nil); len(none.cfg.OptOutDomains) != 0 {
+		t.Errorf("domains without a running resolver: %d", len(none.cfg.OptOutDomains))
+	}
+
+	// The newest running resolver decides; stopped ones do not count.
+	at := time.Now()
+	ctr := func(status dcontainer.ContainerState, started time.Duration, domains ...string) *resolverContainer {
+		return &resolverContainer{status: status, startedAt: at.Add(started), optOutDomains: domains}
+	}
+	cases := []struct {
+		own  []*resolverContainer
+		want []string
+	}{
+		{[]*resolverContainer{ctr(dcontainer.StateRunning, 0, "old.example"), ctr(dcontainer.StateRunning, time.Second, "new.example")}, []string{"new.example"}},
+		{[]*resolverContainer{ctr(dcontainer.StateRunning, time.Second, "new.example"), ctr(dcontainer.StateRunning, 0, "old.example")}, []string{"new.example"}},
+		{[]*resolverContainer{ctr(dcontainer.StateExited, time.Minute, "exited.example"), ctr(dcontainer.StateRunning, 0, "old.example")}, []string{"old.example"}},
+		{[]*resolverContainer{ctr(dcontainer.StateExited, 0, "exited.example")}, []string{}},
+	}
+	for i, tc := range cases {
+		if got := s.desiredResolver(tc.own).cfg.OptOutDomains; !slices.Equal(got, tc.want) {
+			t.Errorf("case %d: %v, want %v", i, got, tc.want)
+		}
 	}
 }
