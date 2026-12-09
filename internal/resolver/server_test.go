@@ -577,7 +577,13 @@ func TestOptOutDomainsAreRefused(t *testing.T) {
 	if reply := query(t, "udp", srv.addr, withEDNS("notoptout.test", dns.TypeA)); reply.Rcode != dns.RcodeNameError || len(reply.Ns) != 1 || len(ede(reply)) != 0 {
 		t.Errorf("notoptout.test: %v", reply)
 	}
-	st := r.h.s.snapshot(time.Now())
+	// The server counts a reply's rcode after writing it, so the client may read the stats before the
+	// last reply was counted.
+	var st Stats
+	eventually(t, 2*time.Second, func() bool {
+		st = r.h.s.snapshot(time.Now())
+		return st.Rcodes.NXDomain >= int64(blocked)+1
+	})
 	if st.OptOutDomains != 1 || st.Blocked != int64(blocked) || st.Rcodes.NXDomain != int64(blocked)+1 {
 		t.Errorf("stats: optOutDomains %d blocked %d (want %d) nxDomain %d", st.OptOutDomains, st.Blocked, blocked, st.Rcodes.NXDomain)
 	}
