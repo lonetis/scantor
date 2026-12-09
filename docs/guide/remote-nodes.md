@@ -25,6 +25,8 @@ On the node host:
   their network's gateway on port 53. Without these the node still works, and its workers use Docker's own DNS.
   For a master that only your internal DNS knows, the host also needs a usable nameserver in `/etc/resolv.conf`
   (a cloud's link-local one such as `169.254.169.254` works) or in Docker's `daemon.json` `dns` setting.
+- For the master's [opt-out list](#opt-out-list): a kernel with nf_tables (every current distribution); the daemon
+  image brings `nft`. With rootless Docker, RootlessKit without `--detach-netns` (below).
 - For Docker-in-Docker with `sysbox`: [Sysbox](https://github.com/nestybox/sysbox) installed.
 
 On the master, the public endpoints that nodes and their workers use:
@@ -111,7 +113,8 @@ only the web UI, the API for users and the MCP server, and answers 404 to the re
 
 The daemon needs the Docker socket and runs as root in its container. It manages only the containers it
 created (workers `scantor-w-…`, its DNS resolver `scantor-dns-…` with the probe `scantor-dnsprobe-…`, and the
-firewall helper `scantor-netpol-…`) and the network `scantor-workers`, which it creates with traffic between
+firewall helper `scantor-netpol-…`, which applies the egress deny rules and the opt-out table) and the network
+`scantor-workers`, which it creates with traffic between
 containers disabled. Optional daemon settings (`SCANTOR_NODE_MAX_WORKERS`, `SCANTOR_NODE_DIND`,
 `SCANTOR_NODE_EGRESS_DENY`, the worker container limits such as `SCANTOR_NODE_PIDS_LIMIT`, the DNS resolver's
 `SCANTOR_NODE_DNS_*`, `SCANTOR_NODE_OVERRIDES`, logging) are environment variables of the daemon container;
@@ -126,9 +129,12 @@ containers unless root loads the `br_netfilter` kernel module; without it the da
 network without that isolation: workers of different scans and users on the node can then reach each other,
 and Admin → Nodes shows "Network not isolated" for the node. Current versions of rootless Docker also start
 RootlessKit with `--detach-netns`, which keeps the node's DNS resolver from seeing the worker network: the node
-then shows the resolver as failed (`bindUnavailable`) and its workers use Docker's DNS. Set
+then shows the resolver as failed (`bindUnavailable`) and its workers use Docker's DNS. It also keeps the firewall
+helper from seeing the worker network's bridge, so the node cannot apply the master's [opt-out list](#opt-out-list)
+(`bridgeNotFound`) and, while the master enforces it strictly, gets no new workers once addresses are opted out. Set
 `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` in the environment of the user's `docker.service` and restart it
-to use the resolver.
+to use the resolver and the opt-out table. (On a rootless master, RootlessKit's builtin port driver also hides the
+addresses of the disclaimer page's visitors; [responsible scanning](responsible-scanning.md) explains the remedy.)
 
 ## Tokens
 
@@ -219,7 +225,34 @@ address) and re-applies them every 10 minutes.
 - On cloud VMs, also limit the metadata service to the host (for example AWS IMDSv2 with a hop limit
   of 1).
 - `SCANTOR_NODE_EGRESS_DENY=none` switches the rules off. An empty value keeps the default ranges, so a
-  missing line in `.env` never disables them.
+  missing line in `.env` never disables them. The firewall helper still runs while the master's opt-out list holds
+  addresses ([opt-out list](#opt-out-list)); `none` turns off only the egress rules.
+
+## Opt-out list
+
+The admins of the master keep an opt-out list of addresses, ranges, domains and AS numbers that no worker may reach
+([responsible scanning](responsible-scanning.md)). Every node enforces it without any setting on the node:
+
+- The daemon fetches the compiled list (the blocklist) from the master whenever it changes, and its firewall helper
+  applies the prefixes as an nftables table `inet scantor_optout` on the bridge of `scantor-workers`: connections from
+  workers to opted-out addresses are rejected ("No route to host"). Replies to connections and all traffic that does
+  not come from a worker pass. The master's endpoints are never rejected, and DNS (port 53 only) to the host's
+  nameservers, which Docker's own DNS uses, always passes. The helper
+  re-applies the table every 10 minutes, after a Docker restart and whenever the list or the worker network changes.
+- The node resolver refuses opted-out domains and every name below them (NXDOMAIN with the Extended DNS Error 15
+  "Blocked"); a change of the domains replaces the resolver like a DNS override does.
+- The node reports what it enforces: `scantor nodes get <node>` ("opt-out list"), the node page and **Admin →
+  Opt-outs → Enforcement** show the state (`applied`, `failed`, `disabled`), the revision, the counts and the worker
+  networks the table covers; failures and recoveries are node events (`node.optOutFailed`, `node.optOutApplied`).
+- While the master enforces the list strictly (`SCANTOR_OPT_OUT_ENFORCEMENT` on the master), a node that does not
+  apply the current list gets no new workers once addresses are opted out, and its daemon starts a worker (a new one,
+  a restart after it exited, a created one) only after its table covers the current list. Workers that already run
+  keep running. A daemon reports nothing until it learnt the list after its start, and a daemon older than opt-out
+  enforcement never does; both show "not reported yet" and are treated as not enforcing: wait for the next report,
+  and upgrade the daemon when it stays.
+- The list is not a daemon setting: no variable, override or `SCANTOR_NODE_OVERRIDES` key turns it off. A restarted
+  daemon keeps the table and its resolver's domains until it has the master's list again.
+- A privileged Docker-in-Docker worker (`SCANTOR_NODE_DIND=privileged`) is root on the host and could remove the table.
 
 ## Docker-in-Docker
 
@@ -304,7 +337,8 @@ scantor nodes daemon-overrides reset scan-eu-1
   `shmSizeBytes`, `nofile`, `workerLogMaxSizeBytes`, `workerLogMaxFiles`), `imageRetentionMs`, `pullTimeoutMs`, the
   daemon's `logLevel` and every DNS setting (`dns.mode`, `dns.upstreams`, `dns.rootServers`, `dns.localDomains`,
   `dns.cacheSizeBytes`, `dns.maxLookups`, `dns.upstreamQps`, `dns.authoritativeQps`), within the same bounds as the
-  variables. The URL, the token, Docker-in-Docker, the egress deny list, TLS and network isolation never are.
+  variables. The URL, the token, Docker-in-Docker, the egress deny list, TLS, network isolation and the opt-out list
+  never are.
 - An override lasts until the daemon restarts: a restarted daemon starts again from its environment, and the node's
   events show `node.daemonOverridesCleared`. The admin worker limit of `scantor nodes update --max-workers` is
   separate and persistent.
@@ -339,7 +373,7 @@ replaced on other nodes, and their unfinished analyses are processed again. The 
 replaced workers when it reconnects.
 
 `scantor nodes events <node>` shows the node's history (online, offline, token changes, conflicts, changes of
-daemon overrides, the DNS resolver failing and recovering).
+daemon overrides, the DNS resolver failing and recovering, the opt-out list failing and applying again).
 
 `docker ps` on the node host shows the health of every container: the daemon is `healthy` while it reports
 to the master, a worker (`scantor-w-<id>`) is `healthy` while the master answers its state polls, and the DNS
@@ -358,7 +392,7 @@ its health to decide whether new workers use it and restarts it when it stays un
 | the daemon log shows `nodeInstanceConflict` or says it is standing by | a second daemon runs with the same token, on this host or another: stop one of them |
 | the daemon log says the worker network is not usable | a network named `scantor-workers` exists that scantor did not create as an isolated network (the log names what differs): remove it with `docker network rm scantor-workers` and the daemon creates it again |
 | scans show `imagePullFailed` | the node host's Docker cannot reach or trust the registry or the master's API URL: check DNS and firewall from the host, the CA in `/etc/docker/certs.d/` and the host trust store, or `insecure-registries` |
-| scans show `workersPending` | read the reason: `selectorMismatch` (pool or labels), `archMismatch` (no node with the image's architecture), `insufficientCapacity`, `dindUnavailable`, `diskLow`; `userMaxWorkers` and `groupMaxWorkers` are the worker limits of a user's personal space and of a group, not of a node |
+| scans show `workersPending` | read the reason: `selectorMismatch` (pool or labels), `archMismatch` (no node with the image's architecture), `insufficientCapacity`, `dindUnavailable`, `optOutNotApplied` (the matching nodes do not apply the current opt-out list: see the rows below), `diskLow`; `userMaxWorkers` and `groupMaxWorkers` are the worker limits of a user's personal space and of a group, not of a node |
 | workers cannot reach the broker on port 443 | the broker is routed by TLS server name: the URL must use the hostname `amqp.<domain>`, never an IP address |
 | large uploads from workers fail | a proxy or CDN in front of `s3.<domain>` re-chunks requests (disable proxying for that host), or uploads take longer than Traefik's read timeout (`SCANTOR_TRAEFIK_READ_TIMEOUT` on the master) |
 | the node page warns about the clock | the node's clock is off by more than 2 s: enable NTP on the host |
@@ -373,3 +407,9 @@ its health to decide whether new workers use it and restarts it when it stays un
 | the DNS resolver is `failed` with `createFailed` and a detail starting "resolver config:" | the resolver's configuration from `SCANTOR_NODE_DNS_*`, `SCANTOR_NODE_EGRESS_DENY` and the DNS daemon overrides is invalid (the daemon log names the problem): fix the variable or reset the overrides |
 | workers cannot resolve the master's hostname, and the resolver's log (`docker logs scantor-dns-…`) says "no usable host nameservers" | the host's `/etc/resolv.conf` has no nameserver the resolver can use: set a `dns` server in Docker's `daemon.json` (or use a public hostname for the master) |
 | the node's daemon configuration warns that the report is truncated | the node has more CA certificates or deny-list entries than the report shows; the daemon applies all of them |
+| the opt-out list is `failed` with `bridgeNotFound` | rootless Docker with RootlessKit `--detach-netns`: the helper sees no worker bridge. See **Rootless Docker** under [join a node](#join-a-node) |
+| the opt-out list is `failed` with `nftFailed` | the kernel has no nf_tables, or `nft` refused the table; the daemon log has `nft`'s message |
+| the opt-out list is `failed` with `noNft`, `helperFailed`, `noBridge` or `skipped` | `nft` is missing in a custom daemon image; the helper container could not run (the daemon log says why); the worker network uses another driver than `bridge` or was not inspected yet; the daemon could not inspect its own container |
+| the opt-out list is `applied` with `fetchFailed` or `tooLarge` ("stale") | the daemon could not fetch a newer list from the master, or refused it as too large; the previous list stays enforced and the daemon retries. Check the master's reachability from the host |
+| the node shows "Opt-out enforcement not reported yet" | the daemon restarted moments ago and has not learnt the list yet: wait for its next report; when it stays, the daemon is older than opt-out enforcement: upgrade it |
+| workers fail to start (or a crashed one is not restarted) with `createFailed` and the detail `optOutNotApplied` | strict enforcement: the node's table does not cover the current opt-out list yet; the daemon retries, at once when the table is applied, and the opt-out list's error says why it fails |

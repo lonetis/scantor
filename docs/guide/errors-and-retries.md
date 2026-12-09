@@ -1,11 +1,12 @@
 # Errors and retries
 
-Every failure in scantor, whether your code raised it, an analysis ran out of time, a process crashed or
-the platform had a problem, is recorded as one structured error with a type that decides what happens
-next. This guide explains the error types, how to raise them from your code, how attempts, backoff,
-timeouts and crashes work, what name resolution failures look like in workers, how scans protect themselves
-from failing en masse, how to run failed analyses again, where errors show up in the web UI, the CLI, the API
-and MCP, and how to get a push notification when a scan finishes or runs into trouble.
+Every failure in scantor, whether your code raised it, an analysis ran out of time, a process crashed or the
+platform had a problem, is recorded as one structured error with a type that decides what happens next. This
+guide explains the error types, how to raise them from your code, how attempts, backoff, timeouts and crashes
+work, what name resolution failures look like in workers, what happens to targets an admin opted out, how
+scans protect themselves from failing en masse, how to run failed analyses again, where errors show up in the
+web UI, the CLI, the API and MCP, and how to get a push notification when a scan finishes or runs into
+trouble.
 
 ## The error object
 
@@ -160,6 +161,8 @@ Workers resolve host names through their node's DNS resolver, a cache that every
 - The resolver returns no DNSSEC records (no `AD` flag), refuses zone transfers (AXFR, IXFR), answers `ANY` with
   a minimal reply when it resolves from the root servers, and sends at most 1232 bytes over UDP (larger answers
   come over TCP).
+- Names an admin opted out, every name below them and every answer whose CNAME leads to one are answered as not
+  existing (NXDOMAIN, with the Extended DNS Error 15 "Blocked"), see [opted-out targets](#opted-out-targets).
 - Names under `invalid.` and `onion.` never resolve, and `localhost` is `127.0.0.1` and `::1`. The master's host
   names and private names (`internal`, `home.arpa`, the reverse zones of private addresses and the domains the node
   operator lists) are resolved by the node host's own DNS (by the resolver's upstream or root servers when the host
@@ -171,6 +174,30 @@ Workers resolve host names through their node's DNS resolver, a cache that every
 - **Measuring DNS**: when your task studies DNS itself (resolver behaviour, DNSSEC, TTLs, particular servers), send
   the queries to the servers you study with a DNS library instead of the system resolver, so neither the cache nor
   the node's resolver shapes your data.
+
+## Opted-out targets
+
+The admins of your instance keep an opt-out list: addresses, ranges, domains and AS numbers whose operators asked
+not to be scanned, often through the instance's disclaimer page ([responsible scanning](responsible-scanning.md)).
+Every node rejects its workers' connections to these targets, for every scan:
+
+- A connection to an opted-out address fails at once with "No route to host" (`EHOSTUNREACH`, errno 113: Python
+  `OSError` or httpx `ConnectError`, Node `EHOSTUNREACH`, Go `connect: no route to host`). The kernel rate-limits
+  these rejections, so when a worker sends many of them, further connections time out instead.
+- An opted-out name, and every name below it, does not resolve ("not found", see
+  [name resolution](#name-resolution-in-workers)).
+
+Retries never change this: record such a target as unreachable in the result, as the
+[`origins`](../../tasks/origins) and [`http-status`](../../tasks/http-status) examples do with every unreachable
+origin. If your task raises an error instead, every such attempt counts as a failure, also for the
+[circuit breaker](#circuit-breaker): a scan whose targets are mostly opted out can pause itself. Test runs on the
+master cannot reach opted-out addresses either, but they use Docker's DNS: an opted-out name still resolves there,
+and only its addresses, when they are blocked too, are unreachable.
+
+While a node does not apply the current list, the instance may hold back new workers there (reason
+`optOutNotApplied` of `workersPending`, below), and a test run waits up to 2 minutes for the master's node before it
+fails with a `platform` error "the opt-out list is not enforced on the built-in node (…)". Both are for an admin to
+fix.
 
 ## Errors in `schedule`
 
@@ -212,7 +239,7 @@ Conditions explain why a scan is not progressing. They appear in the scan's heal
 
 | Condition | Meaning | What to do |
 |---|---|---|
-| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` (the worker limit of your personal space is reached), `groupMaxWorkers` (the worker limit of the scan's group is reached; its members' scans share it), `dindUnavailable`, `diskLow`, `pullLimit`) | wait, lower `resources` or `workers`, fix `nodeSelector`, ask an admin for capacity or a higher worker limit |
+| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` (the worker limit of your personal space is reached), `groupMaxWorkers` (the worker limit of the scan's group is reached; its members' scans share it), `dindUnavailable`, `optOutNotApplied` (no matching node enforces the current opt-out list yet), `diskLow`, `pullLimit`) | wait, lower `resources` or `workers`, fix `nodeSelector`, ask an admin for capacity, a higher worker limit or a node that applies the opt-out list |
 | `crashLoop` | a worker container keeps exiting | read the log tail; raise memory if `oomKilled` |
 | `imagePullFailed` | a node cannot pull the task image | admin: registry reachability and TLS on that node ([remote nodes](remote-nodes.md#troubleshooting)) |
 | `workerErrors` | a worker reports platform errors (uploads, publishing, start-up) | usually transient; persistent ones need an admin |
@@ -307,7 +334,8 @@ scantor analyses get <scanId>-<seq>
 ```
 
 Through MCP, error texts, log tails and results are wrapped as `{"untrusted_data": …}`, because they
-come from scanned targets and task code ([MCP](mcp.md)).
+come from scanned targets and task code, and so is the text of opt-out requests, which anonymous visitors of the
+disclaimer page write ([MCP](mcp.md)).
 
 ## Push notifications
 
@@ -326,11 +354,13 @@ notified about, then subscribe to `<server>/<topic>` in the ntfy app. **Send tes
 | `scriptRunCompleted` | a [script run](scripts.md) completed |
 | `scriptRunFailed` | a script run failed: its build, its script or the platform (not when it was cancelled) |
 | `nodeAvailability` | admins only: a node went offline or came back |
+| `optOutRequested` | admins only: someone submitted an opt-out request through the disclaimer page (at most once every 15 minutes, with the number of pending requests) |
 
 Notifications cover your personal space and every group you are a member of: a scan, revision or
 script run of a group notifies every current member by their own settings, and its title starts with the group's
 name. Settings that were never saved notify about `scanFinished`, `scanPaused` and `scanProblem`; select the
-other triggers yourself. Each notification links to the scan, revision, script run or node page. The server is chosen by the instance's
+other triggers yourself. Each notification links to the scan, revision, script run or node page, an opt-out
+request notification to the Requests tab of **Admin → Opt-outs**. The server is chosen by the instance's
 operator; on the public ntfy.sh anyone who knows a topic's name can read it, so pick a hard-to-guess topic
 (**Generate** creates one) or use a protected topic with an access token. When a delivery fails, the
 section shows the ntfy server's answer.

@@ -321,10 +321,27 @@ Without them, a bundle run uses the public sources. Behind an intercepting proxy
 certificates (PEM) for these downloads with `-e SCANTOR_CA_CERT="$(cat proxy-ca.pem)"`. The task's own
 code never sees `SCANTOR_CA_CERT`: it trusts what its image trusts.
 
+### Disclaimer URL
+
+On the platform, a task can put the URL of its instance's disclaimer page into its requests, so the operators of
+the hosts it scans find out who scans them ([responsible scanning](responsible-scanning.md)). A bundle never contains
+that URL. Whoever runs the bundle answers for its scan and passes the URL of their own disclaimer page, if they have
+one:
+
+```sh
+docker run --rm -v "$PWD:/work" -e SCANTOR_DISCLAIMER_URL=https://disclaimer.example.org localhost/scantor/top-sites:4
+```
+
+The task code reads it like on the platform (`ctx.disclaimer_url`, `ctx.disclaimerUrl`, `ctx.DisclaimerURL()`);
+without the variable it reads none, also when the task's Dockerfile sets one (the bundle clears it). The value must
+be an `http` or `https` URL (an invalid value exits with code 3).
+No opt-out list applies to a bundle run: honouring the opt-out requests of the hosts it scans is up to the person who
+runs it.
+
 ### Hardened run
 
-A bundle run is not sandboxed like a worker on the platform: no egress rules apply and the container has
-Docker's default privileges unless you restrict them. This command keeps only what the bundle needs to
+A bundle run is not sandboxed like a worker on the platform: no egress rules and no opt-out list apply, and the
+container has Docker's default privileges unless you restrict them. This command keeps only what the bundle needs to
 write your results, and bounds processes, CPUs and memory:
 
 ```sh

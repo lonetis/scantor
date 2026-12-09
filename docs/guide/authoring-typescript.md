@@ -87,7 +87,8 @@ The runtime starts several connector processes per worker (`processes`), each ha
 time, so module-level state (a cache, a client) is per process and lives for many analyses.
 
 A complete task: the [`http-status`](../../tasks/http-status) example fetches every origin of a CrUX
-top list and compares the status code with the task config's `expectedStatus`.
+top list, with the master's disclaimer URL in its User-Agent ([the context](#the-context)), and compares the status
+code with the task config's `expectedStatus`.
 
 <!-- scantor:include tasks/http-status/main.ts -->
 ```ts
@@ -122,7 +123,10 @@ export default defineTask({
     expectedStatus: z.number().int().min(100).max(599).default(200).describe("Status code every origin should answer with."),
     followRedirects: z.boolean().default(true).describe("Follow redirects and check the status of the final response."),
     timeoutMs: z.number().int().min(1000).max(50_000).default(15_000).describe("Time limit of one request."),
-    userAgent: z.string().default("scantor-http-status/1.0 (+https://github.com/lonetis/scantor)"),
+    userAgent: z
+      .string()
+      .default("scantor-http-status/1.0")
+      .describe("User-Agent of every request; the disclaimer URL, if any, is appended."),
   }),
   scanConfig: crux.ScanConfig,
   analysisConfig: crux.AnalysisConfig,
@@ -140,11 +144,13 @@ export default defineTask({
     const { origin, rank } = analysisConfig;
     const started = performance.now();
     const elapsed = (): number => Math.round(performance.now() - started);
+    // The disclaimer page tells the operators of the scanned hosts who scans them and how to opt out.
+    const userAgent = ctx.disclaimerUrl ? `${taskConfig.userAgent} (+${ctx.disclaimerUrl})` : taskConfig.userAgent;
     let response: Response;
     try {
       response = await fetch(origin, {
         redirect: taskConfig.followRedirects ? "follow" : "manual",
-        headers: { "user-agent": taskConfig.userAgent },
+        headers: { "user-agent": userAgent },
         signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(taskConfig.timeoutMs)]),
       });
     } catch (error) {
@@ -224,6 +230,13 @@ Every call gets a `ctx` (type `Context`):
 | `ctx.log(level, message, fields?)` | log line with structured fields | same |
 | `ctx.progress(fraction, message?)` | progress 0…1 (`null` = unknown), shown for running analyses | ignored |
 | `ctx.files.put(name, data, contentType?)` | file registration | not available |
+| `ctx.disclaimerUrl` | the URL of the master's disclaimer page while it publishes one, else `null`; in a local `scantor dev run` and in bundle runs the `SCANTOR_DISCLAIMER_URL` of the CLI or of `docker run -e` (`null` without it), while `scantor dev run --remote` and `dev run` in the editor are test runs and get the master's | same |
+
+Put `ctx.disclaimerUrl` into the User-Agent of your requests
+(`` ctx.disclaimerUrl ? `${taskConfig.userAgent} (+${ctx.disclaimerUrl})` : taskConfig.userAgent ``, as `http-status`
+does), so the operators of the hosts you scan find out who scans them and how to opt out; never fall back to a URL of
+your own. A target an admin opted out is unreachable for workers: a connection fails with `EHOSTUNREACH` and an
+opted-out name does not resolve ([responsible scanning](responsible-scanning.md)).
 
 Pass `ctx.signal` to `fetch` and every other API that accepts one, and rethrow the abort error: the
 connector reports the call as cancelled. At the deadline the runtime kills the process, so cleanup must

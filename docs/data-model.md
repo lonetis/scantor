@@ -13,14 +13,14 @@ layout, and a summary of the RabbitMQ objects. The REST representation of these 
 |---|---|
 | Database | One MongoDB 9.0 replica set (`rs0`), database `SCANTOR_MONGO_DB`, one `MongoClient` shared by better-auth and scantor. Connection: `SCANTOR_MONGO_URL` (no credentials) with `SCANTOR_MONGO_USER` / `SCANTOR_MONGO_PASSWORD`. User queries run on a second client logged in as the read-only user `scantor_query` ([api](api.md) §5.2). |
 | Collection names | scantor collections: plural camelCase (`tasks`, `testRunAnalyses`). better-auth collections: the singular model names its Mongo adapter creates (`user`, `apikey`, …). No name collides. |
-| Ids | uuid v4 strings (`crypto.randomUUID()` / `uuid.NewString()`) stored as strings in `_id`. Exceptions: `analyses._id = "<scanId>-<seq>"`, `testRunAnalyses._id = "<testRunId>-<seq>"`, `scriptRunLogs._id = "<scriptRunId>-<chunk>"`, `editors._id` and `notificationSettings._id = <userId>`, `locks._id` and `meta._id` are fixed names. better-auth is configured with `advanced.database.generateId: () => crypto.randomUUID()`, so its ids are plain strings too. |
+| Ids | uuid v4 strings (`crypto.randomUUID()` / `uuid.NewString()`) stored as strings in `_id`. Exceptions: `analyses._id = "<scanId>-<seq>"`, `testRunAnalyses._id = "<testRunId>-<seq>"`, `scriptRunLogs._id = "<scriptRunId>-<chunk>"`, `editors._id` and `notificationSettings._id = <userId>`, `locks._id` and `meta._id` are fixed names (`meta`: `schema`, `disclaimer`, `optOutBlocklist`, §4.16). better-auth is configured with `advanced.database.generateId: () => crypto.randomUUID()`, so its ids are plain strings too. |
 | Field and enum casing | camelCase for field names and for enum string values (`taskError`, `workersPending`). Event types are dotted camelCase (`scan.stateChanged`). |
 | Timestamps | BSON `Date` in MongoDB, ISO 8601 UTC strings with milliseconds in the REST API. Every scantor document has `createdAt` and `updatedAt` unless stated otherwise. |
 | Units | Durations are integer milliseconds with suffix `Ms`; memory is integer MiB with suffix `MiB`; byte counts are integers with suffix `Bytes` or the field name `bytes`/`size`. |
 | Spaces and creators | Every task, script, scan, upload and credential lives in one space (§2.1): `spaceId` (*internal*; the user id of a personal space, the group id of a group space) and `groupId` (`spaceId` for a group space, else null). Documents derived from them copy their parent's space and follow it when it moves (§2.2). `userId` (string, the better-auth `user._id`) is the **creator**: the user whose request created the document, set from the principal, or copied from the parent for documents the system derives (analyses, workers, events); it never changes. Access, caps, quotas, job concurrency, notifications and purges key on the space, never on `userId`. A request never supplies `spaceId`, `groupId` or `userId`; it names a target group, which the server resolves. |
 | Representation | The API maps `_id` → `id`, omits fields marked *internal* below (among them `spaceId`), adds `group` (`{id, name}` or null) and `ownerId` (the user of a personal space, else null) next to `groupId` on the representations of documents of a space (§2.2; workers and events carry none, [api](api.md) §2), and masks secrets. |
 | Encrypted values | Format `enc:v1:<base64url(iv, 12 bytes)>:<base64url(ciphertext ‖ tag)>`, AES-256-GCM with an HKDF key ([architecture](architecture.md) §9), AAD = `<collection>:<_id>:<field or JSON pointer>`. Used for git credentials, ntfy access tokens, `writeOnly` config values and script-run secrets. |
-| Index management | The orchestrator creates every index at boot with `createIndexes` (idempotent) and never drops one: a migration that supersedes an index drops it by key pattern (§2.3). TTL durations that come from env are applied with `collMod` when they differ. Boot step 3 creates the indexes better-auth declares (field `unique`/`index` attributes and table indexes of `$context.tables`; unique only for required fields) under better-auth's own index names, because the MongoDB adapter creates only the table-level ones, lazily and by name (§3, [auth](auth.md) §2.1). |
+| Index management | The orchestrator creates every index at boot with `createIndexes` (idempotent) and never drops one: a migration that supersedes an index drops it by key pattern (§2.3), and the index sync drops the TTL index of `optOutRequests` while its retention is 0 (§4.24). TTL durations that come from env are applied with `collMod` when they differ. Boot step 3 creates the indexes better-auth declares (field `unique`/`index` attributes and table indexes of `$context.tables`; unique only for required fields) under better-auth's own index names, because the MongoDB adapter creates only the table-level ones, lazily and by name (§3, [auth](auth.md) §2.1). |
 | Schema version | `meta` document `schema` holds the data-model version (2, §2.3). Migrations run at boot under the `migrations` lock, before the indexes are ensured. |
 | Writes to better-auth data | Only through better-auth (`auth.api.*`, `ctx.internalAdapter`, `ctx.adapter`). Scantor reads `user` and `apikey` directly only for listings. |
 
@@ -50,7 +50,9 @@ layout, and a summary of the RabbitMQ objects. The REST representation of these 
 | `scriptRunLogs` | – (via `scriptRunId`) | log chunks of script runs | deleted with the run |
 | `bundles` | the task's | one bundle per revision: state, image name, platform, archive key, size and hash | TTL `expiresAt` |
 | `groups` | – (admin; it defines a group space) | admin-managed sets of users that share a group space | until group delete |
-| `meta` | – | schema version | permanent |
+| `optOuts` | – (admin) | the opt-out list: one opt-out target per document, with its resolution | until deleted |
+| `optOutRequests` | – (admin) | submissions of the opt-out form with their previews and decision | pending: until decided; decided: TTL `decidedAt` (`SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS`) |
+| `meta` | – | schema version, disclaimer content, compiled blocklist | permanent |
 
 ### 2.1 Spaces and groups
 
@@ -718,7 +720,7 @@ space), `{expiresAt: 1}` with `expireAfterSeconds: 0`.
 | `maxWorkers` | int \| null | ✓ | the **admin worker limit** (persistent, set by `createNode`/`updateNode`); placement capacity = min(`info.maxWorkers`, `maxWorkers`) ([nodes](nodes.md) §12.2) |
 | `cordoned` | boolean | ✓ | no new placements; existing workers stay |
 | `instance` | `{id, version, startedAt, lastSeenAt}` \| null | ✓ | lease holder; the lease is live while `lastSeenAt > now − SCANTOR_NODE_OFFLINE_AFTER` |
-| `info` | object \| null | ✓ | last report: `{version, hostname, os, arch, kernel, dockerVersion, cpus, memoryBytes, diskFreeBytes, dindMode: "disabled"\|"sysbox"\|"privileged", maxWorkers, egressDenyApplied, networkIsolated?, clockOffsetMs, resolver?}`. `dindMode` is the **effective** mode (daemon `SCANTOR_NODE_DIND`, but a node configured for `sysbox` without the `sysbox-runc` runtime reports `disabled`); `maxWorkers` is the daemon's value: `SCANTOR_NODE_MAX_WORKERS` or its `maxWorkers` daemon override (0 → number of CPUs); `resolver` is the node resolver's report `{mode, state, address?, kept, error, detail?, since, spec?, ipv6, upstreamOk, stats}` ([nodes](nodes.md) §6.11.5), absent until a daemon that runs a node resolver reported it (a hello replaces `info`, so a hello without one leaves none) and null when its report failed validation |
+| `info` | object \| null | ✓ | last report: `{version, hostname, os, arch, kernel, dockerVersion, cpus, memoryBytes, diskFreeBytes, dindMode: "disabled"\|"sysbox"\|"privileged", maxWorkers, egressDenyApplied, networkIsolated?, clockOffsetMs, resolver?, optOut?}`. `dindMode` is the **effective** mode (daemon `SCANTOR_NODE_DIND`, but a node configured for `sysbox` without the `sysbox-runc` runtime reports `disabled`); `maxWorkers` is the daemon's value: `SCANTOR_NODE_MAX_WORKERS` or its `maxWorkers` daemon override (0 → number of CPUs); `resolver` is the node resolver's report `{mode, state, address?, kept, error, detail?, since, spec?, ipv6, upstreamOk, stats}` ([nodes](nodes.md) §6.11.5), absent until a daemon that runs a node resolver reported it (a hello replaces `info`, so a hello without one leaves none) and null when its report failed validation; its `stats` carry `optOutDomains` (opted-out names the serving resolver refuses) and `blocked` (queries it refused). `optOut` is the opt-out table's report `{state: "applied"\|"failed"\|"disabled", revision, sha256, v4, v6, domains, error, networks, since}` ([nodes](nodes.md) §9.4): `revision` and `sha256` of the blocklist the kernel table enforces (null before this daemon process applied one), the counts of the held list, `error` a fixed code (with `applied`, `fetchFailed` or `tooLarge` mean a newer list could not be fetched and the previous one is still enforced), `networks` the worker networks whose bridges the applied table matches (sorted; `scantor-egress` gates test runs), `since` the time `state` or `error` last changed. It is parsed apart like `resolver`: absent until a daemon that enforces opt-outs reported it (a previous-minor daemon never does; a new daemon process omits it until its first assignments response), replaced by a hello, merged by a status only when sent, null when invalid (never refused) |
 | `daemonConfig` | `{instanceId, values, sources, warnings, appliedOverridesRev, rejected, reportedAt}` \| null | – | the daemon configuration last reported by the daemon instance `instanceId` ([nodes](nodes.md) §6.12.1); `sources` and `rejected` mirror the structure of `values` (`{dns: {mode: "override"}}`, never dotted keys). Replaced by every hello (null without a report) and by every status of the current instance that carries one; null when the report failed validation. Absent in documents written before daemon overrides existed: absent = null |
 | `daemonOverrides` | `{instanceId, values, rev, updatedAt, updatedBy}` \| null | – | the daemon overrides set for the daemon instance `instanceId` ([nodes](nodes.md) §6.12.3): `values` holds only the overridden keys (`dns` nested), `rev` counts the writes for this instance (from 1), `updatedBy` is the admin's user id. Written only by `updateNodeDaemonOverrides`/`deleteNodeDaemonOverrides` with a conditional update on `rev`; set to null by a hello of a new instance. Absent = null |
 | `resolverFailedState` | `failed`\|`degraded`\|`unreachable` \| null | – | *internal*, never in the API: the failing state the node resolver last entered and has not been reported `ready` after. Written by hello and status in the same update as the report: a failing report sets it, a `ready` report clears it, and `starting`, `disabled`, absent and invalid reports leave it alone; it outlives a hello, which replaces `info`. A `ready` report while it is set records `node.resolverReady` (§4.11, [nodes](nodes.md) §6.11.5). Absent = null |
@@ -843,8 +845,8 @@ Indexes: `{spaceId: 1, sha256: 1}` unique (de-duplication per space); `{spaceId:
 | `at` | Date | ✓ | event time (TTL field) |
 | `type` | string | ✓ | catalog below |
 | `level` | `info`\|`warning`\|`error` | ✓ | |
-| `userId` | uuid \| null | ✓ | creator of the subject (a scan's starter, a revision's publisher, a script run's starter, …); null for node and security events |
-| `spaceId`, `groupId` | uuid \| null, uuid \| null | ✓ | the subject's space at write time; null = admin-only (node and security events). A scan move cascades it to the scan's events; a move event is written into the new space. `spaceId` *internal* |
+| `userId` | uuid \| null | ✓ | creator of the subject (a scan's starter, a revision's publisher, a script run's starter, …); null for node, security and opt-out events |
+| `spaceId`, `groupId` | uuid \| null, uuid \| null | ✓ | the subject's space at write time; null = admin-only (node, security and opt-out events). A scan move cascades it to the scan's events; a move event is written into the new space. `spaceId` *internal* |
 | `scanId`, `taskId`, `revisionId`, `workerId`, `nodeId`, `scriptId`, `scriptRunId` | uuid | – | subject references |
 | `message` | string ≤ 1 KiB | ✓ | human-readable |
 | `data` | object ≤ 8 KiB | – | type-specific |
@@ -874,6 +876,9 @@ Indexes: `{spaceId: 1, sha256: 1}` unique (de-duplication per space); `{spaceId:
 | `node.daemonOverridesCleared` | info | `{instanceId, keys}`: the hello of the new daemon instance `instanceId` ended the overrides that the previous instance held for `keys` |
 | `node.resolverFailed` | warning | `{state, previousState, mode, error, detail?}`: the node resolver's state entered `failed`, `degraded` or `unreachable` from `previousState` (the previous report's state, null without one) ([nodes](nodes.md) §6.11.5) |
 | `node.resolverReady` | info | `{state, previousState, mode}`: the node resolver is `ready` (`state`) again after the failing state `previousState` it last entered (`resolverFailedState`), also when other states, absent reports or a new daemon instance came in between |
+| `node.optOutFailed` | warning | `{state, error, revision}`: the node's `info.optOut.state` became `failed` (from any other state or none); `revision` is the revision its table still enforces, null when none ([nodes](nodes.md) §9.4) |
+| `node.optOutApplied` | info | `{revision, v4, v6, domains}`: the node's `info.optOut.state` became `applied` again after `failed`. Transitions key on `state` only: an `error` next to `applied` (a stale list) records nothing, and a recovery across a daemon restart records nothing |
+| `optOut.requested` | info | `{pending}`: an opt-out request was submitted through the disclaimer page; `pending` counts the pending requests (counts only, never submitter text, targets or ids). No subject reference, `userId` and space null; written through `recordEvents` at most once per 15 min (`optOutBlocklist.lastRequestEventAt`, §4.16), notifies admins (trigger `optOutRequested`) |
 | `security.ingestRejected` | warning | `{reason, routingKey, userIdProperty}` |
 
 ```json
@@ -905,8 +910,8 @@ without a space.
 | `_id` | uuid | ✓ | |
 | `kind` | JobKind | ✓ | below |
 | `userId` | uuid \| null | ✓ | creator: the user whose request created the job (the publisher, the requester of a deletion, export or bundle, the starter of a test run or script run, the admin who deleted a user or group, the recipient of a notification); null for a job the system creates (a `scanDelete` the reconciler recreates) |
-| `spaceId`, `groupId` | uuid \| null, uuid \| null | ✓ | the subject's space (§2.2), copied at create and cascaded by moves of the subject or its parent: `userPurge` lives in the purged user's personal space, `notification` in the recipient's, `groupDelete` in the group's. Visibility and the per-space concurrency key on it; null only for jobs without a space (migrated system jobs), which only admins see. `spaceId` *internal* |
-| `subject` | `{kind: "revision"\|"testRun"\|"scan"\|"export"\|"task"\|"user"\|"notification"\|"scriptRun"\|"script"\|"bundle"\|"group", id}` | ✓ | `notification`: a fresh delivery id per job, so deliveries never meet in the one-active-job index |
+| `spaceId`, `groupId` | uuid \| null, uuid \| null | ✓ | the subject's space (§2.2), copied at create and cascaded by moves of the subject or its parent: `userPurge` lives in the purged user's personal space, `notification` in the recipient's, `groupDelete` in the group's. Visibility and the per-space concurrency key on it; null only for jobs without a space (migrated system jobs, `optOutRefresh`, `optOutPreview`), which only admins see. `spaceId` *internal* |
+| `subject` | `{kind: "revision"\|"testRun"\|"scan"\|"export"\|"task"\|"user"\|"notification"\|"scriptRun"\|"script"\|"bundle"\|"group"\|"optOut", id}` | ✓ | `notification`: a fresh delivery id per job, so deliveries never meet in the one-active-job index; `optOut`: the fixed ids `refresh` and `preview`, so each opt-out job kind has at most one active job |
 | `state` | `queued`\|`running`\|`succeeded`\|`failed`\|`cancelled` | ✓ | §6.8 |
 | `active` | boolean | ✓ | true while `queued` or `running` (partial unique index) |
 | `params` | object | ✓ | kind-specific input |
@@ -922,7 +927,7 @@ without a space.
 | Kind | Component | Subject | `params` | `cursor` | Concurrency |
 |---|---|---|---|---|---|
 | `revisionBuild` | api | revision | `{revisionId}` | `{phase: "build"\|"push"\|"waitRegistry"\|"finalize"}`, set as in [tasks](tasks.md) §9.7; registry GC waits while any job has `phase: "push"` ([deployment](deployment.md) §14.1); restarts from scratch (from the stored snapshot) after a lease expiry | `SCANTOR_BUILD_CONCURRENCY` (shared with test-run builds), FIFO |
-| `testRun` | api | testRun | `{testRunId}` | `{phase}` | `SCANTOR_TEST_RUN_CONCURRENCY` |
+| `testRun` | api | testRun | `{testRunId}` | `{phase, optOutWaitSince?}`; `optOutWaitSince` (ms) is when the job first deferred itself because the built-in node did not enforce the opt-out list in strict mode (deferrals every 5 s, then a `platform` failure after 120 s, [architecture](architecture.md) §11.11) | `SCANTOR_TEST_RUN_CONCURRENCY` |
 | `scanDelete` | reconciler | scan | `{}` | `{phase: "scriptRuns"\|"broker"\|"workers"\|"analyses"\|"files"\|"exports"\|"events"\|"settle"\|"sweep"\|"finish", afterSeq, settleUntil}`; `broker` sets `settleUntil` (ms) to the ingestor's settle delay after the broker objects are gone, and `settle` defers the job until then, so the wait holds no slot; after 10 s of `analyses` batches the job defers itself to now while another `scanDelete` job is due, so the waiting deletions run first and a large scan holds no slot for minutes ahead of them; `finish` first deletes the uploads a user purge kept for the scan (in the personal space of a user who is gone or being deleted, §5 step 90) once no other live scan references them, then writes the tombstone | 2 |
 | `scanRetryFailed` | reconciler | scan | `{round, materialize, cancelledAt?}` (`materialize`: the scan was cancelled, so the job lets the cancelled round settle from `cancelledAt`, then inserts never-run seqs as `cancelled`, [queue](queue.md) §8) | `{phase: "materialize"\|"reset"\|"publish"\|"finish", afterSeq}` | 2 |
 | `export` | reconciler | export | `{exportId}` | `{afterSeq, part}` | `SCANTOR_USER_MAX_CONCURRENT_QUERIES` per space |
@@ -933,6 +938,8 @@ without a space.
 | `groupDelete` | reconciler | group | `{}` | `{phase: "check"\|"editors"\|"workspace"\|"history"\|"group"}`: `check` fails for good (`groupInUse`) when the space holds documents again; `editors` runs the membership hooks of every member (their editors stop when they mount the group); `workspace` purges `groups/<groupId>` with a helper; `history` deletes the space's finished jobs and its events; `group` deletes the document only while `deletingAt` is still set; `maxAttempts` 10, backoff 10 s … 5 min; `onFailed` clears `deletingAt`, so the group reappears | 1 |
 | `notification` | reconciler | notification | `{trigger, event: {id, type, level, message, scanId?, taskId?, revisionId?, nodeId?, data?}}`; `userId` = the recipient, in the recipient's personal space; created by the notifications event sink, one per subscribed recipient: the user of a personal space, or every current member of a group ([architecture](architecture.md) §11.6) | `{}`; delivers to the recipient's current channel or succeeds as skipped (channel disabled, trigger unsubscribed, admin power lost, no access to the subject's current space any more); 408, 429, 5xx and unreachable servers retry with backoff 10 s … 10 min (5 attempts), other answers fail at once with `notificationRejected` | 4 |
 | `bundle` | api | bundle | `{bundleId}` | none: the handler restarts the bundle step from scratch ([tasks](tasks.md) §9.11, §4.21); `maxAttempts` 3, backoff 10 s … 60 s; a content error (exit 2, phase `build`) fails at once with `bundleFailed`, a gone revision or a task being deleted with `revisionUnavailable`; `onFailed` fails the bundle with the job's error, `onRequeued` puts a `running` bundle back to `queued` | `SCANTOR_BUILD_CONCURRENCY` (the job holds one of the build slots shared with revision and test-run builds while the step runs), 1 per space |
+| `optOutRefresh` | reconciler | optOut (`id: "refresh"`) | `{full}`: `true` resolves every domain and AS-number opt-out (daily and `refreshOptOuts`), `false` only those with a `pending` resolution or a `failed` one older than 1 h (after a change) | `{}`; created by the opt-out refresh loop and by every change of an opt-out with `userId`, `spaceId`, `groupId` null; resolves (domains with concurrency 16, AS numbers with 2), compiles the blocklist with a conditional update on its `revision` (a concurrent compile defers the job by 1 s) and wakes every node on a change ([architecture](architecture.md) §11.11); never computes previews; `maxAttempts` 3, backoff 30 s … 5 min | 1 |
+| `optOutPreview` | reconciler | optOut (`id: "preview"`) | `{}` | `{}`; previews of pending requests (oldest first) within a budget per run of 256 domain lookups, 16 AS-number lookups and 60 s, stopping RIPEstat calls at the first 429; targets the budget did not reach get no preview and the loop creates the job again; `maxAttempts` 3, backoff 30 s … 5 min | 1 |
 
 A kind's per-space limit counts the running jobs of each `spaceId` in one orchestrator process, whoever started them
 (a job without a space counts per `userId`).
@@ -971,7 +978,7 @@ kind and subject), `{spaceId: 1, createdAt: -1, _id: -1}` (list, user purge, gro
 
 | Field | Type | Meaning |
 |---|---|---|
-| `_id` | string | lock name: `reconciler`, `gc`, `bootSweep`, `migrations`, `registryGc`, `scriptsGc` |
+| `_id` | string | lock name: `reconciler`, `gc`, `bootSweep`, `migrations`, `registryGc`, `scriptsGc`, `optOutRefresh` (the opt-out refresh loop, which creates the `optOutRefresh` and `optOutPreview` jobs) |
 | `owner` | string | orchestrator instance id |
 | `acquiredAt`, `expiresAt` | Date | lease (30 s, renewed every 10 s) |
 
@@ -1064,7 +1071,81 @@ Indexes: `{state: 1, lastActivityAt: 1}` (idle reaper).
 
 ### 4.16 `meta`
 
-`{_id: "schema", version: 2, updatedAt}` (§2.3). Future singleton documents use other fixed `_id` values.
+Singleton documents with fixed `_id` values. The orchestrator reads them through typed views of the one collection
+(`meta`, `disclaimerMeta`, `blocklistMeta` in `server/utils/mongo.ts`); no migration created them.
+
+**`schema`**: `{_id: "schema", version: 2, updatedAt}` (§2.3).
+
+**`disclaimer`**: the disclaimer content (D29, [architecture](architecture.md) §11.11). Absent until the first save;
+a missing document reads as disabled, `markdown`, empty title and content, revision 0.
+
+| Field | Type | Req | Meaning |
+|---|---|---|---|
+| `_id` | `"disclaimer"` | ✓ | |
+| `enabled` | boolean | ✓ | the admin's switch; the page is **published** while it is true, `SCANTOR_DISCLAIMER_URL` is set and `content` is not empty after trimming (derived on read, never stored) |
+| `format` | `markdown`\|`html` | ✓ | `markdown`: rendered inside the built-in layout with `title`; `html`: served as the complete document |
+| `title` | string ≤ 200 | ✓ | the page title of the Markdown layout |
+| `content` | string ≤ 128 KiB (UTF-8) | ✓ | the disclaimer content with the placeholders `{{optOutForm}}`, `{{disclaimerUrl}}`, `{{visitorIp}}`; the opt-out form is **active** while the page is published and the content contains `{{optOutForm}}` (derived) |
+| `revision` | int ≥ 1 | ✓ | +1 per save; `updateDisclaimer` writes with a conditional update on it (optimistic concurrency) |
+| `createdAt`, `updatedAt` | Date | ✓ | |
+| `updatedBy` | uuid \| null | ✓ | the admin who saved last: a plain id, kept when that user is purged (§5) |
+
+```json
+{
+  "_id": "disclaimer",
+  "enabled": true,
+  "format": "markdown",
+  "title": "Research scans by Example University",
+  "content": "# About these connections\n\nWe scan public services for research.\n\n{{optOutForm}}\n",
+  "revision": 3,
+  "createdAt": { "$date": "2026-10-20T08:00:00.000Z" },
+  "updatedAt": { "$date": "2026-10-21T09:00:00.000Z" },
+  "updatedBy": "2d8b8b2a-5e2a-4c8a-9b2a-7f3b0d2c9e33"
+}
+```
+
+**`optOutBlocklist`**: the compiled blocklist (D30). Written only by the `optOutRefresh` job (lists, revisions,
+counts) and by the mutations of opt-outs (`entriesRev`) and the opt-out form (`lastRequestEventAt`), all upserting the
+defaults first; a missing document reads as revision 0, `requiredRevision` null, the `sha256` of the empty list and no
+entries.
+
+| Field | Type | Req | Meaning |
+|---|---|---|---|
+| `_id` | `"optOutBlocklist"` | ✓ | |
+| `revision` | int ≥ 0 | ✓ | +1 whenever `sha256` changes; 0 before the first compile |
+| `requiredRevision` | int \| null | ✓ | the last revision whose address set (v4 ∪ v6) was not a subset of the previous one: placement in strict mode waits for nodes that enforce at least this revision. Domain-only changes and removals never advance it; null while no address is compiled (also when domains remain) |
+| `sha256` | hex | ✓ | lowercase SHA-256 of `JSON.stringify({v4, v6, domains})` (key order exactly `v4`, `v6`, `domains`); the empty list's is `f157046c146e7b8dc389556c5fcff45f260ecffc419e98b180366d1967ccb1bf` |
+| `v4`, `v6` | string[] | ✓ | canonical CIDRs, always with a length (`/32`, `/128` included), aggregated (adjacent and overlapping prefixes merged), sorted by address, the master hosts' addresses subtracted; together at most 100 000 |
+| `domains` | string[] | ✓ | sorted lowercase domain names without a trailing dot, without a domain another entry covers; at most 10 000 names and 262 144 bytes (Σ length + 1) |
+| `counts` | `{optOuts, v4, v6, domains, ipv4Addresses, excluded}` | ✓ | the opt-outs compiled, the list lengths, the IPv4 addresses `v4` covers, and the domain and AS-number opt-outs a cap excluded |
+| `compiledAt` | Date \| null | ✓ | the last successful compile |
+| `refreshedAt` | Date \| null | ✓ | the last full refresh (daily) |
+| `entriesRev` | int | ✓ | +1 on every change of an opt-out (create, approve, update of `blockAddresses`, delete) |
+| `compiledEntriesRev` | int | ✓ | the `entriesRev` the last compile read (−1 before the first); the loop compiles while it differs from `entriesRev` |
+| `error` | `{code: "tooManyPrefixes"\|"tooManyDomains"\|"domainsTooLarge", message, at}` \| null | ✓ | why the last compile kept the previous lists (`tooManyPrefixes`: ip and cidr opt-outs alone exceed 100 000 prefixes, since domains and AS numbers are excluded instead; the domain caps otherwise); cleared by the next successful compile |
+| `lastRequestEventAt` | Date \| null | ✓ | when `optOut.requested` was last recorded; the form records it only when this is null or at least 15 min old (one conditional update) |
+| `createdAt`, `updatedAt` | Date | ✓ | |
+
+```json
+{
+  "_id": "optOutBlocklist",
+  "revision": 7,
+  "requiredRevision": 6,
+  "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+  "v4": ["192.0.2.0/24", "198.51.100.7/32"],
+  "v6": ["2001:db8::/32"],
+  "domains": ["example.org"],
+  "counts": { "optOuts": 4, "v4": 2, "v6": 1, "domains": 1, "ipv4Addresses": 257, "excluded": 0 },
+  "compiledAt": { "$date": "2026-10-21T09:10:04.000Z" },
+  "refreshedAt": { "$date": "2026-10-21T03:00:00.000Z" },
+  "entriesRev": 12,
+  "compiledEntriesRev": 12,
+  "error": null,
+  "lastRequestEventAt": { "$date": "2026-10-21T09:00:00.000Z" },
+  "createdAt": { "$date": "2026-10-01T08:00:00.000Z" },
+  "updatedAt": { "$date": "2026-10-21T09:10:04.000Z" }
+}
+```
 
 ### 4.17 `notificationSettings`
 
@@ -1079,7 +1160,7 @@ fields with their own shape.
 | `ntfy.enabled` | boolean | ✓ | deliveries happen only while true; true needs a topic |
 | `ntfy.topic` | string \| null | ✓ | `^[A-Za-z0-9_-]{1,64}$` |
 | `ntfy.tokenEnc` | encrypted string \| null | ✓ | *internal*; the ntfy access token (HKDF label `credentials`, AAD `notificationSettings:<userId>:/ntfy/token`) |
-| `ntfy.triggers` | string[] | ✓ | subscribed triggers ([api](api.md) §4.3): `scanFinished`, `scanPaused`, `scanProblem`, `revisionBuilt`, `scriptRunCompleted`, `scriptRunFailed`, `nodeAvailability` (admins only) |
+| `ntfy.triggers` | string[] | ✓ | subscribed triggers ([api](api.md) §4.3): `scanFinished`, `scanPaused`, `scanProblem`, `revisionBuilt`, `scriptRunCompleted`, `scriptRunFailed`, `nodeAvailability` and `optOutRequested` (admins only) |
 | `ntfy.lastDelivery` | `{at, ok, status, message}` \| null | ✓ | outcome of the last delivery or test message; reset when the topic or token changes |
 | `createdAt`, `updatedAt` | Date | ✓ | `updatedAt` changes with saves, not with deliveries |
 
@@ -1099,7 +1180,7 @@ fields with their own shape.
 ```
 
 Indexes: `{"ntfy.triggers": 1}` with `partialFilterExpression: {"ntfy.enabled": true}` (the admins subscribed to
-a trigger without a space, such as node availability).
+a trigger without a space, such as node availability and opt-out requests).
 
 ### 4.18 `scripts`
 
@@ -1347,6 +1428,142 @@ initial members). A removal and a group deletion run the **membership hooks** re
 stops when it mounts the group's workspace ([editor](editor.md) §6.5). The user purge pulls the user from every group
 first (step 5, §5); a user who is being deleted (an active `userPurge` job) cannot join a group.
 
+### 4.23 `optOuts`
+
+One document per opt-out ([architecture](architecture.md) §2.8, §11.11): a target no worker may reach. Admin-only, no
+space (like `nodes`); created by approving an opt-out request or by an admin directly, never by the public form.
+
+| Field | Type | Req | Meaning |
+|---|---|---|---|
+| `_id` | uuid | ✓ | opt-out id |
+| `kind` | `ip`\|`cidr`\|`domain`\|`asn` | ✓ | |
+| `value` | string | ✓ | the canonical target (`shared/utils/opt-out-targets.ts`): an IPv4 address, an IPv6 address in RFC 5952 form (an IPv4-mapped address unmapped), a masked CIDR (a /32 or /128 becomes kind `ip`), a lowercase A-label domain without a trailing dot, or `AS<n>` without leading zeros; unique with `kind` |
+| `blockAddresses` | boolean | ✓ | domains: also block the addresses the domain resolves to (else DNS refusal only); always true for the other kinds |
+| `note` | string ≤ 1000 \| null | ✓ | admin note (the approval note for opt-outs of a request) |
+| `optOutRequestId` | uuid \| null | ✓ | the opt-out request whose approval created it; may dangle after the request was deleted or expired |
+| `createdAt`, `updatedAt` | Date | ✓ | |
+| `createdBy`, `updatedBy` | uuid \| null | ✓ | the admins who created and last changed it: plain ids, kept when those users are purged (§5) |
+| `resolution` | object \| null | ✓ | null for `ip` and `cidr`; for `domain` and `asn` the result of the opt-out refresh (below) |
+
+`resolution`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | `pending`\|`resolved`\|`failed` | `pending` until the first refresh; `failed` keeps the previous data |
+| `at` | Date \| null | the last attempt |
+| `addresses` | string[] \| null | domain: the addresses it resolves to (CNAMEs followed, private and special addresses dropped, at most 64, IPv4 first); kept per family on failure |
+| `prefixes` | string[] \| null | asn: the announced prefixes (private and special ranges and prefixes shorter than /8 or /16 dropped, at most 50 000); kept on failure. *Internal* in lists (projected away); returned by `getOptOut` |
+| `prefixCount` | int \| null | asn: `prefixes.length`; written with every resolution, so no list aggregates prefixes |
+| `ipv4Addresses` | int \| null | domain: its IPv4 addresses (whatever `blockAddresses`); asn: the IPv4 addresses its prefixes cover |
+| `changedAt` | Date \| null | the last time a refresh changed the kept addresses or prefixes (as sets), the first successful resolution included; null until then. Shows automatic changes, since resolved data is compiled without an admin step |
+| `cname` | string[] \| null | domain: the CNAME chain when it leaves the opted-out domain (a hop's target the domain does not cover), else null |
+| `emptySince` | `{v4: Date \| null, v6: Date \| null}` | *internal*: since when an empty answer (NXDOMAIN or NODATA per family; an empty AS-number answer sets both) over non-empty data was observed without being accepted yet (§7, invariant 16) |
+| `error` | string \| null | why the last resolution failed (`state` `failed`; the kept data stays in use), a fixed code: `dnsFailed`, `dnsTimeout`, `asnUnreachable`, `asnTimeout`, `asnHttpError`, `asnRateLimited`, `asnInvalidResponse`, `asnTooManyPrefixes` (RIPEstat announced more than 50 000 prefixes); never upstream text, never a cap of the compile |
+| `excluded` | `tooManyPrefixes`\|`tooManyAddresses` \| null | set and cleared by every successful compile, whatever `state`: the cap that left this domain or AS number out of the blocklist (`tooManyPrefixes`: beyond 100 000 prefixes; `tooManyAddresses`: beyond 67 108 864 IPv4 addresses or 16 IPv6 prefixes shorter than /32 after aggregation), null while it is compiled; absent on documents written before the field (read as null). `counts.excluded` of the blocklist counts the opt-outs where it is set |
+
+```json
+{
+  "_id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d",
+  "kind": "domain",
+  "value": "example.org",
+  "blockAddresses": true,
+  "note": "approved after a mail from the operator",
+  "optOutRequestId": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+  "createdAt": { "$date": "2026-10-21T09:10:00.000Z" },
+  "createdBy": "2d8b8b2a-5e2a-4c8a-9b2a-7f3b0d2c9e33",
+  "updatedAt": { "$date": "2026-10-21T09:10:00.000Z" },
+  "updatedBy": null,
+  "resolution": {
+    "state": "resolved",
+    "at": { "$date": "2026-10-21T09:10:03.000Z" },
+    "addresses": ["192.0.2.10", "2001:db8::10"],
+    "prefixes": null,
+    "prefixCount": null,
+    "ipv4Addresses": 1,
+    "changedAt": { "$date": "2026-10-21T09:10:03.000Z" },
+    "cname": null,
+    "emptySince": { "v4": null, "v6": null },
+    "error": null,
+    "excluded": null
+  }
+}
+```
+
+The API adds `optOutRequestState`, the state of the request `optOutRequestId` names (null without one or once it was
+deleted), with one read of `optOutRequests` per page or document ([api](api.md) §2).
+
+Indexes: `{kind: 1, value: 1}` unique (one opt-out per canonical target; a create of an existing one is 409
+`alreadyExists`, an approval reuses it), `{createdAt: -1, _id: -1}` and `{kind: 1, createdAt: -1, _id: -1}` (list,
+filter by kind).
+
+Every change of an opt-out increments `optOutBlocklist.entriesRev` and creates an `optOutRefresh` job (§4.12); so do
+a create that finds the target already opted out (409) and an update that names `blockAddresses`, so a retry compiles
+a change whose increment failed. An approval upserts its opt-outs before it marks the request approved, so an
+interruption leaves more enforced, never less; an approval that loses the race against another decision deletes
+nothing (the opt-outs it inserted keep its `optOutRequestId`).
+
+### 4.24 `optOutRequests`
+
+One document per submission of the opt-out form ([architecture](architecture.md) §11.11). Admin-only, no space. It
+holds personal data of the submitter (contact data, address, user agent), so decided requests expire.
+
+| Field | Type | Req | Meaning |
+|---|---|---|---|
+| `_id` | uuid | ✓ | the opt-out request id (`optOutRequestId`), shown to the submitter as the reference |
+| `state` | `pending`\|`approved`\|`rejected` | ✓ | §6.15 |
+| `targets` | `[{kind, value, preview?}]` | ✓ | 1–32 canonical targets in submission order (at most 4 `asn`), duplicates dropped |
+| `targets[].preview` | object | – | set by the `optOutPreview` job: `{addresses, prefixCount, ipv4Addresses, shortIpv6Prefixes, cname, masterHost, error, at}`, counts only, never an AS number's prefixes (the job holds them in memory while it computes the counts and the master host); `addresses` (domain, ≤ 64), `prefixCount` (asn, the announced prefixes), `ipv4Addresses` (null for IPv6 ranges), `shortIpv6Prefixes` (asn: its IPv6 prefixes shorter than /32 after aggregation, else null; *internal*, for the short-IPv6 cap check at approval), `cname` (the chain when it leaves the domain), `masterHost` (a master host the target or its addresses or prefixes cover, computed once per value and run; the approval's master-host check of an AS number reads only this field; admins only), `error` (the resolution codes of §4.23; `budgetExhausted` is reserved: a target the per-run budget did not reach keeps no preview until a later run) |
+| `name` | string ≤ 200 \| null | ✓ | optional, as entered |
+| `email` | string ≤ 254 \| null | ✓ | optional, a valid address |
+| `message` | string ≤ 2000 \| null | ✓ | optional |
+| `clientIp` | string | ✓ | the client address (from the socket or the trusted proxies' `X-Forwarded-For`, [auth](auth.md) §4.3) |
+| `clientNet`, `clientBlock` | string | ✓ | the client network (IPv4 /32, IPv6 /64) and block (IPv4 /24, IPv6 /48) as canonical CIDRs; the submission limits count on them, and admins bulk-delete a block's pending requests |
+| `userAgent` | string ≤ 512 \| null | ✓ | the `User-Agent` header without control characters |
+| `createdAt`, `updatedAt` | Date | ✓ | |
+| `decidedAt` | Date \| null | ✓ | set by the approval or rejection; the TTL index keys on it |
+| `decidedBy` | uuid \| null | ✓ | the deciding admin: a plain id, kept when that user is purged (§5) |
+| `note` | string ≤ 1000 \| null | ✓ | the decision note |
+| `optOutIds` | uuid[] | ✓ | the opt-outs the approval created or matched |
+
+The API adds `expiresAt` = `decidedAt + SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS` (null while pending or while the
+retention is 0) and `optOuts` (`{id, kind, value}` of the opt-outs in `optOutIds` that still exist, in that order, one
+read of `optOuts` per page or document), and never returns `targets[].preview.shortIpv6Prefixes` ([api](api.md) §2).
+The preview job reads requests with a projection of `_id`, `createdAt`, `targets.kind`, `targets.value` and
+`targets.preview.at` only.
+
+```json
+{
+  "_id": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+  "state": "pending",
+  "targets": [
+    { "kind": "domain", "value": "example.org", "preview": { "addresses": ["192.0.2.10", "2001:db8::10"], "prefixCount": null, "ipv4Addresses": 1, "shortIpv6Prefixes": null, "cname": null, "masterHost": null, "error": null, "at": { "$date": "2026-10-21T09:00:05.000Z" } } },
+    { "kind": "cidr", "value": "198.51.100.0/24" },
+    { "kind": "asn", "value": "AS64500" }
+  ],
+  "name": "Jane Doe",
+  "email": "noc@example.org",
+  "message": "Please exclude our network.",
+  "clientIp": "203.0.113.7",
+  "clientNet": "203.0.113.7/32",
+  "clientBlock": "203.0.113.0/24",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64)",
+  "createdAt": { "$date": "2026-10-21T09:00:00.000Z" },
+  "updatedAt": { "$date": "2026-10-21T09:00:05.000Z" },
+  "decidedAt": null,
+  "decidedBy": null,
+  "note": null,
+  "optOutIds": []
+}
+```
+
+Indexes: `{state: 1, createdAt: -1, _id: -1}` (list by state, pending count), `{createdAt: -1, _id: -1}` (list),
+`{clientNet: 1, createdAt: 1}` and `{clientBlock: 1, createdAt: 1}` (the hourly submission limits; the bulk delete of
+a block), and, while `SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS` is greater than 0, `{decidedAt: 1}` with
+`expireAfterSeconds = days × 86400` and `partialFilterExpression: {state: {$in: ["approved", "rejected"]}}`. A
+changed retention is applied with `collMod` like the other TTL indexes, so it applies to the requests already decided;
+at 0 the index sync drops this one index (the one exception to "never drops an index", §1) and decided requests are
+kept until an admin deletes them.
+
 ## 5. Ownership rules
 
 "Owner" means the space (§2.1): the user of a personal space, or the current members of a group. Admins (effective
@@ -1360,9 +1577,11 @@ admin power) access every space.
 | `jobs` | the members of the job's space (`listJobs`, `GET /api/jobs/{id}`) and admins (all, including those without a space) | system only |
 | `groups` | members (their own live groups) and admins (every group, also one being deleted) | admins (API); the `groupDelete` job; the user purge (memberships) |
 | `nodes` | admins | admins (API), nodes (their own record through `/api/node/*`) |
+| `optOuts` | admins | admins (API: create, update, delete, approve); the `optOutRefresh` job (`resolution`) |
+| `optOutRequests` | admins | the disclaimer listener (insert only, anonymous, [architecture](architecture.md) §11.11); admins (approve, reject, delete); the `optOutPreview` job (`targets[].preview`); the TTL index |
 | `editors` | the user it belongs to | editor manager |
 | `notificationSettings` | the user it belongs to (`GET /api/account/notifications`; never the token) | the user (`PATCH`), deliveries (`lastDelivery`) |
-| `locks`, `meta` | – | system only |
+| `locks`, `meta` | – (`meta` `disclaimer` and `optOutBlocklist`: admins through their routes) | system only; `meta` `disclaimer`: admins (`updateDisclaimer`) |
 
 - Not accessible → 404, never 403 ([api](api.md) §1.3): a document of another space and a group the caller is not a
   member of look exactly like unknown ones.
@@ -1420,6 +1639,10 @@ workspaces and the jobs and events of group spaces stay. The steps run in order,
 | 100, 105 | deletes the credentials and the notification settings |
 | 110, 120 | deletes the events of the personal space that belong to no scan, and its jobs (never the purge job itself) |
 | last | deletes the better-auth user |
+
+Admin actor ids on admin-only documents (`nodes.createdBy`, `groups.createdBy`, `optOuts.createdBy`/`updatedBy`,
+`optOutRequests.decidedBy`, `meta.disclaimer.updatedBy`, `daemonOverrides.updatedBy`) are plain ids: the purge keeps
+them, so the audit trail of opt-outs and the disclaimer page outlives the admin who made a change.
 
 **Group deletion** (`deleteGroup`, §6.13) is refused with 409 `groupInUse` (counts per kind) while the space holds
 tasks or scripts (also those being deleted or moving out), scans that are not `deleted`, uploads or credentials;
@@ -1653,6 +1876,19 @@ out of it, not even an upload with `force`. A request or GC run that finds the m
 or a GC that took it over) makes the derived documents follow the document's current space and writes no
 `<kind>.moved` event.
 
+### 6.15 Opt-out request state
+
+| From | To | Trigger | Actor |
+|---|---|---|---|
+| – | `pending` | a submission of the opt-out form passed the checks and limits ([architecture](architecture.md) §11.11); the limits are counted before the insert and again after it, and a submission the recount puts over a limit deletes its own request (concurrent submissions may all be refused, never all accepted) | disclaimer listener (anonymous) |
+| `pending` | `approved` | `approveOptOutRequest`: the selected targets' opt-outs are upserted first (an existing one is reused, a DNS-only domain upgraded to address blocking when requested), then one conditional update `{_id, state: "pending"}` sets `state`, `decidedAt`, `decidedBy`, `note` and `optOutIds`; when it matches nothing (a concurrent decision) the call deletes nothing (a concurrent approval may have reused its opt-outs; the ones it inserted keep its `optOutRequestId`) and answers 409 | API (admin) |
+| `pending` | `rejected` | `rejectOptOutRequest`, a conditional update from `pending` | API (admin) |
+| any | (deleted) | `deleteOptOutRequest`, `deleteOptOutRequests` (pending requests of one client block); for `approved` and `rejected` also the TTL index on `decidedAt` | API (admin) / MongoDB |
+
+Decided requests never change state again; their opt-outs are independent documents that stay when the request is
+deleted or expires (`optOuts.optOutRequestId` then dangles). The `optOutPreview` job writes previews only while a
+request is `pending` (conditional on the state).
+
 ## 7. Invariants
 
 1. `analyses._id == scanId + "-" + seq`, with `scanId` taken only from the AMQP `user_id` (`scan-<scanId>`)
@@ -1707,6 +1943,26 @@ or a GC that took it over) makes the derived documents follow the document's cur
 14. A group has at most `GROUP_MAX_MEMBERS` members and a user is a member of at most `USER_MAX_GROUPS` groups, so a
     user's spaces (`[userId, ...groupIds]`) never exceed 101 ids. A group being deleted holds no tasks, scripts,
     scans (other than `deleted` tombstones), uploads or credentials, and nothing is created in or moved into it.
+15. `optOuts` holds one document per canonical `{kind, value}` (unique index). Every channel (the opt-out form, the
+    admin API, the CLI, MCP) parses targets with the one parser of `shared/utils/opt-out-targets.ts`, and every value
+    respects the bounds of §8: no private or special-purpose range, no prefix shorter than /8 (IPv4) or /16 (IPv6),
+    no local or special-use name, no public suffix, no reserved AS number.
+16. The blocklist never shrinks on a failure: a failed lookup keeps the previous data of its address family (domain)
+    or its prefixes (AS number); an empty answer replaces non-empty data only once it persisted (20 h per domain
+    family, 1 h for an AS number, `resolution.emptySince`); a compile that exceeds a domain cap keeps the previous
+    lists (`error`); and the prefix and address caps exclude the largest domain and AS-number contributors instead
+    of failing the compile (`resolution.excluded`). ip and cidr opt-outs are never excluded: when they alone exceed
+    100 000 prefixes, the compile keeps the previous lists (`error` `tooManyPrefixes`).
+17. The compile never blocks a master address: it subtracts the current addresses of the master hosts (the hosts of
+    `SCANTOR_PUBLIC_URL`, `SCANTOR_EDITOR_URL`, `SCANTOR_TUNNEL_URL`, `SCANTOR_DISCLAIMER_URL`, the S3, AMQP and
+    registry public endpoints, and `SCANTOR_INTERNAL_URL` when its host has a dot) from the compiled prefixes,
+    whatever the opt-outs say.
+18. The blocklist's `revision` increases by one with every change of `sha256`; `requiredRevision` is null or at most
+    `revision`, advances only when the compiled address set is not a subset of the previous one, and is null exactly
+    while no address is compiled. A node that enforces revision r therefore enforces every address of
+    `requiredRevision` ≤ r.
+19. An opt-out request is decided at most once (conditional updates from `pending`), and an approval writes its
+    opt-outs before the decision, so an interruption leaves more enforced and the request still `pending`.
 
 ## 8. Limits
 
@@ -1750,7 +2006,7 @@ All limits are enforced at the earliest point listed. Values come from the named
 | groups per user | `USER_MAX_GROUPS` (100); bounds the `$in` of every access filter | `createGroup`, `addGroupMember` (checked before the write and again after it; an add that overflowed is rolled back) |
 | event message / data | 1 KiB / 8 KiB | event writer |
 | node labels | 32 | API |
-| daemon-reported sub-reports (`daemonConfig`, `info.resolver`) | 64 KiB of JSON each (the daemon caps its configuration report below it, [nodes](nodes.md) §6.12.1); larger or invalid ones are stored as null, never a refused heartbeat | node API ([api](api.md) §7.3) |
+| daemon-reported sub-reports (`daemonConfig`, `info.resolver`, `info.optOut`) | 64 KiB of JSON each (the daemon caps its configuration report below it, [nodes](nodes.md) §6.12.1); larger or invalid ones are stored as null, never a refused heartbeat | node API ([api](api.md) §7.3) |
 | daemon overrides | the keys and bounds of `schemas/daemon-overrides.json`; at most 16 upstream servers, 16 root servers, 64 local domains | API (`updateNodeDaemonOverrides`), node daemon |
 | script runs | scans per run 1–20; config `SCANTOR_MAX_SCAN_CONFIG_BYTES`; secrets ≤ 32 of ≤ 8 KiB; `timeoutMs` ≤ `SCANTOR_SCRIPT_RUN_TIMEOUT`, CPUs ≤ `SCANTOR_SCRIPT_RUN_MAX_CPUS`, memory ≤ `SCANTOR_SCRIPT_RUN_MAX_MEMORY` | API, again after the build (manifest defaults) |
 | concurrent script runs | `SCANTOR_SCRIPT_RUN_CONCURRENCY` per orchestrator process, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` per space | jobs runner |
@@ -1758,6 +2014,26 @@ All limits are enforced at the earliest point listed. Values come from the named
 | script-run outputs | `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS` files, `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES` in total; parts 1 B–5 GiB, ≤ 10 000 | script runtime API |
 | script-run checkpoint / result | 1 MiB of JSON / `SCANTOR_MAX_RESULT_BYTES`; nesting ≤ 64 levels | script runtime API |
 | bundles | one per revision; one `bundle` job per space at a time, in the shared build slots (`SCANTOR_BUILD_CONCURRENCY`); the bundle image ≤ `SCANTOR_MAX_IMAGE_BYTES`; the step's wall-clock limit `SCANTOR_BUILD_TIMEOUT` + 30 min; kept `SCANTOR_BUNDLE_RETENTION_DAYS`; not counted toward `SCANTOR_USER_STORAGE_QUOTA_BYTES`; bundle info ≤ 4 MiB | `createRevisionBundle`, `bundle` job, task pipeline |
+| opt-out request | 1–32 targets, at most 4 AS numbers; targets textarea 8192 characters; one target input 300 characters; name 200, email 254, message 2000, user agent 512 characters; form body 64 KiB | disclaimer listener (form), approve body (targets) |
+| decision and opt-out notes | 1000 characters | API |
+| disclaimer content | title 200 characters, content 128 KiB (UTF-8) | API (`updateDisclaimer`, `previewDisclaimer`) |
+| accepted opt-out requests per hour | `SCANTOR_OPT_OUT_SUBMISSION_LIMIT` per client network (IPv4 /32, IPv6 /64), four times as many per client block (IPv4 /24, IPv6 /48); counted before and after the insert, so it holds under concurrency (failing closed) | `submitOptOutRequest` (429) |
+| opt-out form POSTs | `max(10, 2 × SCANTOR_OPT_OUT_SUBMISSION_LIMIT)` per client network per 60 s, before any other work; at most 100 000 tracked networks (a new one evicts the network seen least recently) | disclaimer listener (429) |
+| disclaimer page GET and HEAD | 600 per client network per 60 s; at most 100 000 tracked networks (a new one evicts the network seen least recently) | disclaimer listener (429) |
+| pending opt-out requests | 1000; counted before and after the insert | `submitOptOutRequest` (503) |
+| `optOut.requested` events | at most one per 15 min | `submitOptOutRequest` |
+| opt-out target breadth | IPv4 prefixes at least /8, IPv6 at least /16; private and special-purpose ranges, local and special-use names, single labels, public suffixes and reserved AS numbers refused | parser (every channel), AS-number expansion |
+| compiled IPv4 addresses | 2^26 (67 108 864) | create, approve, update (400); compile (exclusion) |
+| compiled IPv6 prefixes shorter than /32 | 16, counted after aggregation (an AS number at approval: the short prefixes of its preview on top) | create, approve, update (400); compile (exclusion, also for prefixes that only merging makes short) |
+| confirmation (`confirm: true`) | a selection that adds more than 65 536 IPv4 addresses, an IPv6 prefix shorter than /32, or any AS number | approve, create (422 `confirmationRequired`) |
+| addresses per domain / prefixes per AS number / CNAME hops | 64 / 50 000 / 8 | refresh and preview jobs |
+| AS-number answer body | 32 MiB | refresh and preview jobs |
+| preview budget per run | 256 domain lookups, 16 AS-number lookups, 60 s; RIPEstat calls stop at the first 429 | `optOutPreview` job |
+| empty answer accepted over non-empty data | after 20 h (per domain family), after 1 h (AS number) | `optOutRefresh` job |
+| blocklist | 100 000 prefixes (compile: exclusion of domain and AS-number contributions; a compile error that keeps the previous lists when ip and cidr opt-outs alone exceed it, which create and approve do not check), 10 000 domains and 262 144 domain bytes (compile error, create and approve refuse) | compile, API |
+| node-side bounds | the daemon accepts at most 200 000 prefixes, 20 000 domains and 262 144 domain bytes; the netpol helper reads at most 64 MiB of stdin with at most 200 000 prefixes and 1024 exempt entries per family; the node resolver takes at most 20 000 domains and 262 144 bytes, passed as argv chunks of at most 60 000 bytes | node daemon, netpol helper, node resolver |
+| test-run wait for opt-out enforcement | 120 s (strict mode) | `testRun` job |
+| opt-out refresh cadence | a full refresh daily; the loop ticks every 15 s; failed resolutions are retried after 1 h | opt-out refresh loop |
 
 ## 9. S3 layout
 
@@ -1889,6 +2165,17 @@ written. Item 14 records a round-1 ruling.
     references is kept in the deleted user's personal space (admins only) instead of deleted, so the scan keeps running
     and retrying, but it cannot be restarted (404); it is deleted once no live scan references it, and it is never
     handed to another space, whose members could then read the deleted user's file.
+25. **Disclaimer page and opt-outs** ([architecture](architecture.md) D29, D30): two admin-only collections without
+    space fields (`optOuts`, `optOutRequests`), because the opt-out list binds every space and the requests come from
+    anonymous visitors, and two `meta` singletons read through typed views of one collection (`disclaimer`,
+    `optOutBlocklist`) instead of new collections or a migration. Requests and opt-outs are separate documents: an
+    approval may cover some targets only, an opt-out outlives its request (which expires with the submitter's
+    personal data), and admins create opt-outs without a request. Retention is a partial TTL index on `decidedAt`
+    kept current with `collMod` instead of a stored `expiresAt`, so a changed retention applies to the requests
+    already decided; pending requests never expire. The resolved addresses and prefixes are stored on the opt-out
+    with their counts (`prefixCount`, `ipv4Addresses`), so lists never aggregate 50 000 prefixes per AS number, and
+    `emptySince` and `changedAt` make the refresh's never-shrink rule and its automatic changes visible. The compiled
+    blocklist is stored once with its `sha256`, so nodes compare one hash and fetch it only on change.
 
 ## 12. Future extensions
 
@@ -1909,3 +2196,4 @@ written. Item 14 records a round-1 ruling.
 | Scheduled scripts, queue reasons on runs | A schedule document calling the run start service; an optional `scriptRuns.queuedReason` ([scripts](scripts.md) §16). |
 | Bundle list, DELETE route, bundles with configs chosen at creation | Bundle documents already carry ids, space and task indexes; a `bundles` list route and `DELETE` need no data-model change, and configs baked at creation would be a field of the bundle info, not of the document. |
 | Idempotent output part reservations | `outputs[].parts: [{partNumber, bytes}]` replacing the single `reservedBytes` counter. |
+| Per-space opt-outs and verified requests | `optOuts` would gain space fields and the compile a list per space; a `verifiedAt` and a verification token on `optOutRequests` would record a proof of control without changing the state machine. |

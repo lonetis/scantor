@@ -139,6 +139,7 @@ the handshake (`hello`/`welcome`, §7.2).
 | `SCANTOR_SCRIPT_CMD` | base image ENV (only images of a language with scripts) | script | command template that starts a script (`python -m scantor.script {entry}`); missing = exit 2 |
 | `SCANTOR_URL`, `SCANTOR_SCRIPT_TOKEN` | the `scriptRun` job (container env) | script (passed through, never read) | the orchestrator's internal URL and the run's `ssr_` token, read by the script SDK ([scripts](scripts.md) §9.2) |
 | `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` | the recipient of a bundle (`docker run -e`, optional) | bundle | template data-source URLs (`http` or `https`; an invalid value ends the run with exit 3); unset means the compiled-in public URLs of `internal/templates`, never the master's overrides |
+| `SCANTOR_DISCLAIMER_URL` | the recipient of a bundle (`docker run -e`, optional) | bundle | the disclaimer URL handed to connector processes (`Config.DisclaimerURL`; `http` or `https`, an invalid value ends the run with exit 3; §3.4); unset means none. Never baked into a bundle (its Dockerfile sets `ENV SCANTOR_DISCLAIMER_URL=`, clearing a value of the task image's ENV, [tasks](tasks.md) §9.11), and used only in bundle mode: worker and local mode take the URL from bootstrap or the spec (`LoadConfig` still parses it in every mode, so an invalid value in a task image's ENV stops every mode, like the data-source URLs) |
 | `TMPDIR` | image (optional) | all | parent of the work root; default `/tmp` |
 
 Operator-facing variables (`SCANTOR_CA_CERT`, `SCANTOR_ALLOW_INSECURE_TRANSPORT`) are documented only in
@@ -147,9 +148,11 @@ configuration: the node daemon sets `SCANTOR_URL`, `SCANTOR_WORKER_TOKEN` and `S
 ([nodes](nodes.md) §6.3), and the base-image variables belong to the base image contract ([tasks](tasks.md)
 §4.2). Everything else (limits, intervals, credentials, data-source URLs) comes from bootstrap (worker mode)
 or the local spec (local mode). Bundle mode reads its limits and defaults from the bundle info and lets the
-recipient set the data-source URLs and the CA bundle; the data-source variables are documented in the data-source
-section of `.env.example` (where they configure the master) and in the bundles guide. The variables a recipient
-passes reach connector processes like the rest of the environment, except `SCANTOR_CA_CERT` (§3.4).
+recipient set the data-source URLs, the disclaimer URL and the CA bundle; the data-source variables are documented
+in the data-source section of `.env.example` (where they configure the master), `SCANTOR_DISCLAIMER_URL` in its
+"DISCLAIMER PAGE & OPT-OUTS" section (where it is the master's disclaimer URL), and both in the bundles guide. The
+variables a recipient passes reach connector processes like the rest of the environment, except `SCANTOR_CA_CERT`
+and `SCANTOR_DISCLAIMER_URL`, which the runtime controls (§3.4).
 
 ### 3.3 Command templates
 
@@ -177,6 +180,14 @@ these changes:
 | removed | `SCANTOR_WORKER_TOKEN`, `SCANTOR_URL`, `SCANTOR_CA_CERT`, `SCANTOR_ALLOW_INSECURE_TRANSPORT` |
 | set | `TMPDIR=/tmp/scantor/proc-<slot>-<gen>` (deleted when the process is recycled) |
 | set | the protocol variables defined in [protocol](protocol.md) (fd numbers, protocol versions offered) |
+| set or removed | `SCANTOR_DISCLAIMER_URL`: the run's disclaimer URL when it has one (worker: bootstrap `disclaimer.url`; local mode: the spec's `disclaimerUrl`; bundle mode: the recipient's variable through the spec), replacing any value of the image ENV; otherwise every `SCANTOR_DISCLAIMER_URL` entry is removed. Describe always removes it |
+
+The disclaimer URL is the URL of the master's published disclaimer page ([architecture](architecture.md) §11.11);
+the connectors' `ctx` accessors read the variable (`ctx.disclaimer_url`, `ctx.disclaimerUrl`, `ctx.DisclaimerURL()`,
+[tasks](tasks.md) §5.2), so the runtime sets it from the platform and removes it otherwise: an image cannot pose as a
+master's page, and a page an admin unpublished reaches no worker started afterwards. `pool.ConnectorEnv(environ, tmpDir,
+slot, disclaimerURL)` applies both rules; `pool.Launcher.DisclaimerURL` carries the value (worker mode:
+`bootstrap.disclaimer.url` when it is an absolute `http` or `https` URL, else empty with one warning).
 
 So platform credentials are not in the environment of user code: the per-scan AMQP password and presigned URLs
 live only in the runtime's memory, and the worker token is removed from the runtime's own environment at start.
@@ -224,6 +235,7 @@ Bootstrap fields used (exact shapes in [api](api.md) §8.1):
 | `limits.*` (including `maxProcessesPerWorker` and `minFreeTmpBytes`) | §17 |
 | `intervals.*` | §17 |
 | `scheduler.{checkpoint, resolved, uploads, dataSources, restarts}` | §11; `restarts` (the scan's current `scheduling.restarts`) gives the `schedule` ctx `attempt` (§11.1) |
+| `disclaimer.url` (both roles; `disclaimer` is `null` while the master publishes no disclaimer page) | `SCANTOR_DISCLAIMER_URL` of every connector process (§3.4); read once, so a worker keeps the value of its start |
 
 `scheduler.uploads` holds a presigned GET per upload the scan references. The orchestrator loads these uploads by id
 from the scan's `uploadIds`, without an owner or space filter: scan start and restart checked them against the
@@ -1240,6 +1252,7 @@ tar (§3.1). Configs in the spec are already effective (validated with defaults 
   "dataSources": { "tranco": "https://tranco-list.eu", "crux": "https://raw.githubusercontent.com/zakird/crux-top-lists/main", "cruxCache": "https://raw.githubusercontent.com/lonetis/crux-cache/main" },
   "uploads": { "4e3d2c1b-0a9f-4e8d-8c7b-6a5f4e3d2c1b": { "path": "/scantor/in/uploads/4e3d2c1b-0a9f-4e8d-8c7b-6a5f4e3d2c1b", "sha256": "2c26b46b…" } },
   "resolved": {},
+  "disclaimerUrl": "https://disclaimer.example.com",
   "limits": { "maxAnalysisConfigBytes": 65536, "maxResultBytes": 1048576, "maxFileBytes": 1073741824, "maxFilesPerAnalysis": 100, "logTailBytes": 32768, "logTailEarlierBytes": 4096 },
   "outDir": "/scantor/out"
 }
@@ -1258,6 +1271,7 @@ tar (§3.1). Configs in the spec are already effective (validated with defaults 
 | `totalTimeoutMs` | – (none) | wall-clock limit of the whole local run |
 | `debug` | – (false) | §15.5 |
 | `dataSources`, `uploads`, `resolved` | – | as in scheduler bootstrap; uploads are local files, which the runtime serves to templates through a loopback HTTP server inside the container (templates read uploads through URLs) |
+| `disclaimerUrl` | – (none; `null` reads as none) | `SCANTOR_DISCLAIMER_URL` of the connector processes (§3.4): the test run's master URL while its page is published, the CLI's `SCANTOR_DISCLAIMER_URL` for a local `dev run`, the recipient's variable in bundle mode; a value that is not an absolute `http` or `https` URL is an invalid spec (`disclaimerUrl must be an http or https URL`) |
 | `limits` | ✓ | as bootstrap limits |
 | `outDir` | – (`/scantor/out`) | where files and nothing else are written |
 
@@ -1426,10 +1440,10 @@ Sequence:
    runtime runs as uid 0, the owner is the owner of `/work` (or of the nearest existing ancestor of a directory
    outside it), and every directory and file the run creates is chowned to it (best effort); otherwise nothing
    is chowned.
-5. **Run** `local.Run` with the spec `{runId: "bundle", entry: info.entry, configs, limit, settings,
-   totalTimeoutMs, dataSources (the variables, else the compiled-in defaults), uploads, resolved: {}, limits:
-   info.limits, outDir}` and the options `Stream`, `UncappedRetryDelay`, `Events` = the sink (§15.8),
-   `FileOwner` and `Stop` = the sink's failure channel.
+5. **Run** `local.Run` with the spec `{runId: "bundle", entry: info.entry, configs, limit, settings, totalTimeoutMs,
+   dataSources (the variables, else the compiled-in defaults), uploads, resolved: {}, disclaimerUrl
+   (`SCANTOR_DISCLAIMER_URL`, else none), limits: info.limits, outDir}` and the options `Stream`,
+   `UncappedRetryDelay`, `Events` = the sink (§15.8), `FileOwner` and `Stop` = the sink's failure channel.
 
 **Files at upload fields.** A string at a described `uploadPaths` pointer of the task or scan config is the path
 of a file (relative to `/work`, absolute allowed, a regular file). Before validation the runtime hashes it and
@@ -1660,6 +1674,11 @@ Made in this document (item 7 in part and items 14–16 implement lead rulings):
     a message names the space of a scan. The orchestrator decides everything that depends on it per request (the
     upload sources by id, the storage quota at presign), and file keys are per scan, so moving a running scan to
     another space needs no change in its workers.
+22. **The disclaimer URL is an environment variable the runtime owns** (§3.4): every source (bootstrap, the local
+    spec, a bundle recipient's `-e`) ends in `SCANTOR_DISCLAIMER_URL` of the connector processes, which the runtime
+    sets or removes, never inherits from the image. The connectors read the environment, so neither the `ctx`
+    object nor `welcome` changes and no protocol version is bumped ([protocol](protocol.md) §13). Bundles never
+    carry the URL: whoever runs a bundle answers for its scan with their own page ([security](security.md) BDL-1).
 
 ## 19. Future extensions
 

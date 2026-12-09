@@ -206,6 +206,13 @@ Every call gets a `ctx`:
 | `ctx.log(level, message, fields?)` | log line with structured fields | same |
 | `ctx.progress(fraction, message?)` | progress 0…1 (`null` = unknown), shown for running analyses | ignored |
 | `ctx.files.put(name, data, contentType?)` | file registration | not available |
+| `ctx.disclaimerUrl` | the URL of the master's disclaimer page while it publishes one, else `null`; in a local `scantor dev run` and in bundle runs the `SCANTOR_DISCLAIMER_URL` of the CLI or of `docker run -e` (`null` without it), while `scantor dev run --remote` and `dev run` in the editor are test runs and get the master's | same |
+
+Put `ctx.disclaimerUrl` into the User-Agent of your requests
+(`` ctx.disclaimerUrl ? `${taskConfig.userAgent} (+${ctx.disclaimerUrl})` : taskConfig.userAgent ``), so the
+operators of the hosts you scan find out who scans them and how to opt out; never fall back to a URL of your own. A
+target an admin opted out is unreachable for workers: a connection fails with `EHOSTUNREACH` and an opted-out name
+does not resolve ([responsible scanning](responsible-scanning.md)).
 
 Pass `ctx.signal` to `fetch` and every other API that accepts one, and rethrow the abort error: the
 connector reports the call as cancelled. At the deadline the runtime kills the process, so cleanup must

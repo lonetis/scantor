@@ -231,6 +231,12 @@ worker drains or stops.
 | `Log(level, msg, kv...)` | log line with key/value fields | same |
 | `Progress(fraction, message)` | progress 0…1 (negative = unknown), shown for running analyses | ignored |
 | `Files()` | file registration | not available |
+| `DisclaimerURL()` | the URL of the master's disclaimer page while it publishes one, else `""`; in a local `scantor dev run` and in bundle runs the `SCANTOR_DISCLAIMER_URL` of the CLI or of `docker run -e` (`""` without it), while `scantor dev run --remote` and `dev run` in the editor are test runs and get the master's | same |
+
+Put `ctx.DisclaimerURL()` into the User-Agent of your requests (`tc.UserAgent + " (+" + url + ")"` when it is not
+empty), so the operators of the hosts you scan find out who scans them and how to opt out; never fall back to a URL
+of your own. A target an admin opted out is unreachable for workers: a connection fails with `connect: no route to
+host` and an opted-out name does not resolve ([responsible scanning](responsible-scanning.md)).
 
 At the deadline the runtime kills the process, so cleanup must not rely on running afterwards: budget
 your work with `ctx.Deadline()`. Log levels are `scantor.LevelDebug`, `LevelInfo`, `LevelWarning` and

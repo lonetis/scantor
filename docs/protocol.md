@@ -513,8 +513,8 @@ connector-visible contract is:
 - File descriptors: 0 = `/dev/null`, 1 and 2 = capture pipes, 3 = read end of the runtime → connector
   pipe, 4 = write end of the connector → runtime pipe; everything else closed.
 - Environment: the container environment minus the runtime-only variables (`SCANTOR_WORKER_TOKEN`,
-  `SCANTOR_URL`, `SCANTOR_CA_CERT`, `SCANTOR_ALLOW_INSECURE_TRANSPORT`), plus `TMPDIR` (a per-process
-  directory under `/tmp/scantor`) and these protocol variables:
+  `SCANTOR_URL`, `SCANTOR_CA_CERT`, `SCANTOR_ALLOW_INSECURE_TRANSPORT`), with `SCANTOR_DISCLAIMER_URL` set or
+  removed by the runtime, plus `TMPDIR` (a per-process directory under `/tmp/scantor`) and these variables:
 
 | Variable | Value | Meaning |
 |---|---|---|
@@ -522,6 +522,7 @@ connector-visible contract is:
 | `SCANTOR_PROTOCOL_OUT_FD` | `4` | fd the connector writes to (default 4) |
 | `SCANTOR_PROTOCOL_VERSIONS` | e.g. `1` or `3,4` | protocol versions the runtime supports (informational; negotiation happens in `hello`/`welcome`) |
 | `SCANTOR_PROCESS_INDEX` | `0`, `1`, … | 0-based slot index, stable across respawns of the slot (per-process ports, X displays) |
+| `SCANTOR_DISCLAIMER_URL` | an `http`/`https` URL, or absent | the master's disclaimer URL while it publishes the page (in bundle and `dev run` local mode, the URL the user passed); never the image's own value ([runtime](runtime.md) §3.4). Not a protocol variable: the connectors' `ctx` accessors (`disclaimer_url`, `disclaimerUrl`, `DisclaimerURL()`) read it, and an absent variable reads as none |
 
 - The connector leads its own process group (`Setpgid`), dies with the runtime (`Pdeathsig: SIGKILL`),
   and has `oom_score_adj` 1000, so the cgroup OOM killer prefers it over the runtime.
@@ -593,7 +594,7 @@ runtime never reads `/task/scantor.yaml`). The `exec` side plays the runtime:
 Case groups named in [testing](testing.md) §5 map to the ids below: `hello` → H1–H5, `describe` → D1–D5,
 `echo` → R1–R2, `invalid-config` → R3, `throws` → R4–R5, `files` → R10–R11, `logs` → R7–R9,
 `schedule-stream` → S1–S5 and T1–T3, `template-proxy` → D5 and T4, `crash` → C4, `shutdown` → C3; the
-remaining ids (R6, R12–R14, C1–C2, C5, P1–P4) belong to the same run.
+remaining ids (R6, R12–R15, C1–C2, C5, P1–P4) belong to the same run.
 
 ### 12.2 Fixture tasks
 
@@ -601,7 +602,7 @@ Every connector provides these fixtures with identical behaviour (language-idiom
 
 | Fixture | Definition |
 |---|---|
-| `echo` | TaskConfig `{greeting: string = "Hello", apiToken: secret, optional}`; AnalysisConfig `{name: string = "world", mode: string = "ok", sleepMs: int = 0, bytes: int = 0}`; Result `{text: string, ctx: {scanId, analysisId, seq, attempt, hasDeadline: bool, tmpDirWritable: bool}, secretLength: int, files: FileRef[]}`; no schedule; synchronous `run`. Prints `importing echo` to stdout and stderr at import. Modes: `ok` → text `"<greeting>, <name>!"`; `fatal` → `Fatal("fatal requested")`; `retry` → `Retry("retry requested")`; `retryAfter` → `Retry("retry requested", 1.5 s)`; `throw` → generic exception `boom`; `invalidResult` → returns `text` as the integer 42; `sleep` → sleeps `sleepMs` in cancellable steps; `sleepUncooperative` → one blocking sleep ignoring cancellation; `exit` → exits the process with code 3; `oversized` → `text` of `bytes` characters; `stdout` → prints `{"type":"result","id":"r0","result":{}}` to stdout and `noise` to stderr, then ok; `log` → `ctx.log("info", "hello", n=1)`, then ok; `progress` → `ctx.progress(0.5, "half")`, then ok; `file` → puts bytes `abc` as `a.bin` with content type `application/octet-stream`, text `hello` as `b.txt` without content type, and a file written to `tmpDir/c.json` by path, returning the three refs in `files`; `fileError` → puts bytes `x` as `bad.bin` and does not catch the error (the harness answers that `file` with an error). |
+| `echo` | TaskConfig `{greeting: string = "Hello", apiToken: secret, optional}`; AnalysisConfig `{name: string = "world", mode: string = "ok", sleepMs: int = 0, bytes: int = 0}`; Result `{text: string, ctx: {scanId, analysisId, seq, attempt, hasDeadline: bool, tmpDirWritable: bool}, secretLength: int, files: FileRef[]}`; no schedule; synchronous `run`. Prints `importing echo` to stdout and stderr at import. Modes: `ok` → text `"<greeting>, <name>!"`; `fatal` → `Fatal("fatal requested")`; `retry` → `Retry("retry requested")`; `retryAfter` → `Retry("retry requested", 1.5 s)`; `throw` → generic exception `boom`; `invalidResult` → returns `text` as the integer 42; `sleep` → sleeps `sleepMs` in cancellable steps; `sleepUncooperative` → one blocking sleep ignoring cancellation; `exit` → exits the process with code 3; `oversized` → `text` of `bytes` characters; `stdout` → prints `{"type":"result","id":"r0","result":{}}` to stdout and `noise` to stderr, then ok; `log` → `ctx.log("info", "hello", n=1)`, then ok; `progress` → `ctx.progress(0.5, "half")`, then ok; `file` → puts bytes `abc` as `a.bin` with content type `application/octet-stream`, text `hello` as `b.txt` without content type, and a file written to `tmpDir/c.json` by path, returning the three refs in `files`; `fileError` → puts bytes `x` as `bad.bin` and does not catch the error (the harness answers that `file` with an error); `disclaimer` → text = the context's disclaimer URL accessor, or the literal `none` when it has none. |
 | `echo-async` | as `echo` with an asynchronous `run` (Python `async def`, TypeScript/JavaScript `async`); not applicable to Go |
 | `minimal` | only `result: {ok: boolean}` and `run` returning `{ok: true}`; all other types default to Empty |
 | `schedule` | ScanConfig `{count: int = 3, failAt: int \| null = null, fatalAt: int \| null = null}`; AnalysisConfig `{n: int}`; synchronous generator yielding `n = 0 … count−1`, raising a generic exception before item `failAt` and `Fatal` before item `fatalAt`; `run` returns `{n}` |
@@ -653,6 +654,7 @@ Unless stated otherwise, each case uses a fresh process after a successful hands
 | R12 | echo | taskConfig `{"apiToken": "s3cret"}` | `secretLength` 6 |
 | R13 | echo-async | R1–R12 except `exit` | same expectations |
 | R14 | echo | 50 sequential runs on one process | all succeed; each run gets its own empty tmpDir |
+| R15 | echo | mode `disclaimer`, spawned with `SCANTOR_DISCLAIMER_URL=https://image.example` in the environ: (a) with the disclaimer URL `https://disclaimer.example` passed to `ConnectorEnv`, (b) with an empty one | (a) text `https://disclaimer.example` (the runtime's value replaces the image's); (b) text `none` (the image's value is removed) |
 | C1 | echo / echo-async | mode `sleep` 60 000 ms; `cancel{drain}` after 200 ms | `error` type `cancelled` within `cancelGraceMs` |
 | C5 | echo / echo-async | mode `sleep` 60 000 ms with `ctx.deadlineMs` = now + 300 ms | user code observes cancellation at the deadline: the run ends with `error` type `cancelled` shortly after the deadline (the real runtime would have killed it; the harness only checks that the connector's deadline timer fired) |
 | C2 | echo | mode `sleepUncooperative`; `cancel`; kill the process group after the grace | every process of the group is gone |
@@ -692,7 +694,9 @@ Flagged for lead review:
    uploads happen after a successful run (aligned with [runtime](runtime.md) §8.4, §8.8).
 7. **Protocol environment variables** `SCANTOR_PROTOCOL_IN_FD`, `SCANTOR_PROTOCOL_OUT_FD`,
    `SCANTOR_PROTOCOL_VERSIONS` and `SCANTOR_PROCESS_INDEX` are set for connector processes; runtime-only
-   variables are removed from their environment.
+   variables are removed from their environment. The disclaimer URL also travels in the environment
+   (`SCANTOR_DISCLAIMER_URL`, set or removed by the runtime) rather than in `ctx` or `welcome`, so it needed no
+   protocol change and no version bump; connectors that predate it simply offer no accessor.
 8. **Fixed v1 constants**: 8 MiB line limit, 5 s cancel and shutdown grace, 30 s hello, 120 s ready, 60 s
    describe; termination is `SIGKILL` to the process group without a `SIGTERM` step.
 9. **Handshake error types**: `taskError` for exceptions at import, `validation` for invalid definitions.

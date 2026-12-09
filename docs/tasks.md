@@ -329,6 +329,7 @@ Every task defines up to four types and two functions:
 | progress | `ctx.progress(fraction=None, message=None)` | `ctx.progress(fraction, message?)` | `ctx.Progress(fraction float64, message string)` (fraction < 0 = unknown) | ignored |
 | files | `ctx.files.put(name, data, content_type=None) -> FileRef`; `await ctx.files.aput(…)` | `await ctx.files.put(name, data, contentType?)` | `ctx.Files().Put(name, data, contentType)`, `ctx.Files().PutFile(name, path, contentType)` | not allowed (raises `validation`) |
 | scratch directory | `ctx.tmp_dir: pathlib.Path` | `ctx.tmpDir: string` | `ctx.TmpDir() string` | yes |
+| disclaimer URL | `ctx.disclaimer_url: str \| None` | `ctx.disclaimerUrl: string \| null` | `ctx.DisclaimerURL() string` (`""` without one) | same |
 
 - Log levels: `debug`, `info`, `warning`, `error` (Go constants `scantor.LevelDebug`, `LevelInfo`,
   `LevelWarning`, `LevelError`). Log lines and captured stdout/stderr form the analysis log tail
@@ -349,6 +350,14 @@ Every task defines up to four types and two functions:
   ([protocol](protocol.md) §5.6; connectors may check them early).
 - `tmp_dir` is empty at the start of each call, private to it, under the runtime's work root
   `/tmp/scantor` (disk-backed, not a tmpfs), and deleted afterwards.
+- The disclaimer URL is the URL of the master's disclaimer page while it publishes one
+  ([architecture](architecture.md) §11.11), for task code to put into its User-Agent so the operators of scanned
+  hosts find who scans them and how to opt out; none otherwise. A local `scantor dev run` hands on the CLI's
+  `SCANTOR_DISCLAIMER_URL` and a bundle run the recipient's (none without it); `scantor dev run --remote` and the
+  editor's `dev run` are test runs and get the master's. A scan's worker reads the URL once from its bootstrap when it starts, so a change of the page reaches the workers started after it. Each accessor reads the environment variable `SCANTOR_DISCLAIMER_URL` of its process
+  (Python `os.environ.get(...) or None`, TypeScript and JavaScript `process.env.… || null`, Go `os.Getenv`), which
+  the runtime sets from bootstrap or the local spec and removes otherwise ([runtime](runtime.md) §3.4); no protocol
+  message carries it. The examples `tasks/origins` and `tasks/http-status` append `(+<url>)` to their User-Agent.
 
 ### 5.3 `FileRef`
 
@@ -422,6 +431,7 @@ class Files:
 class Context:
     scan_id: str; analysis_id: str | None; seq: int | None; attempt: int
     deadline: float | None; tmp_dir: pathlib.Path; files: Files
+    disclaimer_url: str | None                # SCANTOR_DISCLAIMER_URL, None without one
     @property
     def cancelled(self) -> bool: ...
     def remaining(self) -> float | None: ...
@@ -573,6 +583,7 @@ export interface Context {
   readonly deadline: number | null;                        // epoch ms
   readonly signal: AbortSignal;
   readonly tmpDir: string;
+  readonly disclaimerUrl: string | null;                   // SCANTOR_DISCLAIMER_URL, null without one
   readonly files: { put(name: string, data: Uint8Array | string | { path: string }, contentType?: string): Promise<FileRef> };
   log(level: LogLevel, message: string, fields?: Record<string, unknown>): void;
   progress(fraction: number | null, message?: string): void;
@@ -751,6 +762,7 @@ type Context interface {
 	Seq() int64                              // -1 in schedule
 	Attempt() int
 	TmpDir() string
+	DisclaimerURL() string                   // SCANTOR_DISCLAIMER_URL, "" without one
 	Log(level Level, msg string, kv ...any)
 	Progress(fraction float64, message string) // fraction < 0 = unknown
 	Files() Files
@@ -1183,7 +1195,7 @@ Hidden commands of the binary (omitted from `--help` and from the generated CLI 
 `docs/guide/cli.md`): `scantor task pack | check-static | build | bundle` (this section), `scantor script build`
 ([scripts](scripts.md) §4), `scantor workspace …`
 (the workspace helpers, [editor](editor.md) §9), `scantor runtime …` ([runtime](runtime.md)), `scantor
-node egress-apply` (run inside the egress helper container, [nodes](nodes.md) §9), `scantor conformance
+node netpol-apply` (run inside the netpol helper container, [nodes](nodes.md) §9), `scantor conformance
 --language <language>` and `scantor conformance exec --case <id> --fixture <fixture> --entry <entry>
 --language <language>` (the connector conformance harness, [protocol](protocol.md) §12, [testing](testing.md)
 §5), and `scantor docs cli` (writes the cobra-generated CLI reference; run by `just docs`,
@@ -1419,6 +1431,7 @@ Steps:
    FROM scantor-bundle/<uuid>:src
    COPY scantor/scantor scantor/bundle.json /scantor/
    WORKDIR /work
+   ENV SCANTOR_DISCLAIMER_URL=
    ENTRYPOINT ["/scantor/scantor", "runtime", "bundle"]
    CMD []
    HEALTHCHECK --interval=30s --timeout=10s --start-period=2m --start-interval=5s --retries=3 CMD ["/scantor/scantor", "runtime", "healthcheck"]
@@ -1427,6 +1440,9 @@ Steps:
    ```
 
    `STOPSIGNAL SIGTERM` overrides a task Dockerfile's `STOPSIGNAL`, which the policy ignores for workers (W1).
+   `ENV SCANTOR_DISCLAIMER_URL=` clears a value the task's Dockerfile or its base image set (W2 only warns about one):
+   bundle mode reads the variable from its environment and an empty value counts as unset, so only the recipient's
+   `docker run -e SCANTOR_DISCLAIMER_URL=…` gives task code a disclaimer URL ([runtime](runtime.md) §3.4).
    The build shares the code of task builds (§9.4): BuildKit trace decoding into `build` log events, the
    `SCANTOR_BUILD_TIMEOUT` cancel, the post-build `ImageInspect` (size ≤ `SCANTOR_MAX_IMAGE_BYTES`, no
    forbidden label key, [security](security.md) LBL-3) and the cache prune to `SCANTOR_BUILD_CACHE_MAX_BYTES`.
@@ -1553,6 +1569,15 @@ files in `/scantor/out`. Template data sources (Tranco, CrUX, crux-cache) are fe
 inside this container, never by the orchestrator. The container resolves names through Docker's DNS on the
 master (the master's nameservers), not through a node resolver as scan workers do ([nodes](nodes.md) §6.11), so a
 task can resolve a name differently in a test run than in a scan ([errors and retries](guide/errors-and-retries.md)).
+The opt-out table of the built-in node covers `scantor-egress` ([nodes](nodes.md) §9.3), so a test run cannot reach
+opted-out addresses either; names an admin opted out without their addresses still resolve through Docker's DNS. In
+strict enforcement the `testRun` job waits, before it opens anything, until the built-in node reports the required
+revision of the blocklist as applied on `scantor-egress` (deferring up to 120 s). It trusts only a built-in node that
+is `online` and whose report is newer than `SCANTOR_NODE_OFFLINE_AFTER` and than this orchestrator process's start
+(a stale report of an offline node or of a master before its reboot does not count). Right before the container
+starts, and before the run turns `running`, it checks again, every 5 s for up to another 120 s (at most the run's
+remaining time) inside the job, without building again; otherwise it fails the run with a `platform` error
+([architecture](architecture.md) §11.11).
 A job attempt first removes a leftover of that name (from an earlier attempt) and at its end removes the container
 it created by its id, never by its name: after a lost lease another runner may already run the test run in a new
 container of the same name.
@@ -1575,6 +1600,7 @@ events and exit codes are defined in [runtime](runtime.md) §15. The consumers f
 | `dataSources` | orchestrator `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` | the same variables if set, else compiled-in defaults |
 | `uploads` | referenced uploads of the task's space (§11.1 step 3), copied from S3 into the injection tar | not supported: a config referencing an upload fails with a clear message |
 | `resolved` | `{}` | `{}` |
+| `disclaimerUrl` | the master's disclaimer URL while its page is published (`publishedDisclaimerUrl()`), else null (also for `scantor dev run --remote` and the editor's `dev run`, which are test runs) | the CLI's `SCANTOR_DISCLAIMER_URL` if set, else none; a value that is set but invalid refuses the local run (exit 2) |
 | `limits` | instance limits | compiled-in defaults |
 
 The `testRun` job maps the events to `testRunAnalyses`, the S3 log and the SSE stream; template
@@ -1590,8 +1616,14 @@ resolutions are reported as `resolved` events. A scheduling failure becomes a Bu
   Docker daemon, describe, validate and fill configs (`internal/schema`), run the local-mode container
   with no bind mounts (spec copied in, `/scantor/out` copied out), stream events, write files to
   `.scantor/out/<timestamp>/files/…` as the invoking user. Data sources default to the compiled-in URLs,
-  overridable with `SCANTOR_TRANCO_URL`/`SCANTOR_CRUX_URL`/`SCANTOR_CRUX_CACHE_URL`.
-- remote (`--remote` or `SCANTOR_DEV_MODE=remote`): a test run always executes the task's workspace, so
+  overridable with `SCANTOR_TRANCO_URL`/`SCANTOR_CRUX_URL`/`SCANTOR_CRUX_CACHE_URL`; `SCANTOR_DISCLAIMER_URL` (an
+  `http` or `https` URL) becomes the task's disclaimer URL (`scantor.sh` passes it on). A value that is set but no
+  such URL refuses the run before the build with exit 2 (`dev run` and `dev debug`; the value is not repeated, the
+  configuration warning names the reason), because task code would otherwise send its requests without it. No
+  opt-out list applies to a local run.
+- remote (`--remote` or `SCANTOR_DEV_MODE=remote`, which the editor sets): a test run, so the master's disclaimer URL
+  and the built-in node's opt-out table apply to it (the CLI's `SCANTOR_DISCLAIMER_URL` only warns when invalid). A
+  test run always executes the task's workspace, so
   remote mode first syncs the folder into it with `uploadTask?publish=false` (same 409 `workspaceDirty`
   rule, `--force` to override; `--group <g>` syncs into that group's space; skipped inside the editor, where the
   folder is the workspace), then calls `testTask` on the uploaded task **by its id** (so a same-named task of

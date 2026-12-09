@@ -20,22 +20,25 @@ volumes and variables. Variables are only *named* here and documented with their
                                │                                (public services)        (admin GUIs, databases)
 ┌──────────────────────────────┼───────────── network: scantor ───────────────────────────────────────────┐
 │ traefik ──► orchestrator :3000 (dashboard, API, MCP)  :3001 (editor origin)   ◄── :SCANTOR_PORT / :SCANTOR_EDITOR_PORT
+│             orchestrator :3002 (disclaimer page)                              ◄── :SCANTOR_DISCLAIMER_PORT
 │         ──► registry :5000                                                    ◄── :SCANTOR_REGISTRY_PORT (host daemon pushes/pulls via localhost)
 │         ──► rustfs :9000 (S3)  :9001 (console)                                ◄── :SCANTOR_S3_PORT / admin :SCANTOR_RUSTFS_CONSOLE_PORT
 │         ──► rabbitmq :15672 (mgmt)  TCP :5672 (AMQP)                          ◄── admin :SCANTOR_RABBITMQ_MANAGEMENT_PORT / :SCANTOR_AMQP_PORT
 │         ──► mongo-express :8081                                               ◄── admin :SCANTOR_MONGO_EXPRESS_PORT
 │         ──► mongo TCP :27017 (only SCANTOR_EXPOSE_MONGO=true)                 ◄── admin :SCANTOR_MONGO_PORT
-│ node (built-in daemon, Docker socket)                                                                    │
+│ node (built-in daemon, Docker socket)    orchestrator attachment: gw_priority 1 (its default route)      │
 └───────┬───────────────────────┬──────────┬─────────────────────────────────────────────────────────────┘
         │ orchestrator          │ rabbitmq │ rustfs           (also attached)
 ┌───────▼───────────────────────▼──────────▼──── network: scantor-sandbox ────────────────────────────────┐
 │ master workers scantor-w-* (built-in node)      editors scantor-editor-* (orchestrator)                 │
+│ bridge in the built-in node's opt-out table (inet scantor_optout); so is scantor-egress's                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  network: scantor-egress (created by the orchestrator at boot): git helpers scantor-h-*, test runs scantor-t-*
  network: scantor-scripts (compose, internal: true): orchestrator, rustfs, script runs scantor-s-*
  network: scantor-tunnel (compose): orchestrator and cloudflared (profile cloudflare-tunnel; outbound to Cloudflare
-   on port 7844, no host port) ──► orchestrator :3000
- host network: node resolver scantor-dns-* of the built-in node, bound only to the scantor-sandbox gateway :53
+   on port 7844, no host port) ──► orchestrator :3000 (tunnel URL) and :3002 (disclaimer host, a second route)
+ host network: node resolver scantor-dns-* of the built-in node, bound only to the scantor-sandbox gateway :53;
+   netpol helper scantor-netpol-* (one-shot: egress deny chain and opt-out table)
  host Docker daemon: builds (BuildKit), helpers, editors, test runs, script runs, master workers, node resolver
 ```
 
@@ -47,6 +50,7 @@ Host ports and the address variable they bind to. Only Traefik's and the registr
 |---|---|---|---|---|
 | orchestrator | 3000 | `SCANTOR_PORT` | `SCANTOR_BIND_ADDRESS` | dashboard, `/api`, `/mcp` |
 | orchestrator | 3001 | `SCANTOR_EDITOR_PORT` | `SCANTOR_BIND_ADDRESS` | editor origin ([editor](editor.md)) |
+| orchestrator | 3002 | `SCANTOR_DISCLAIMER_PORT` | `SCANTOR_BIND_ADDRESS` | disclaimer page (§10.3); the listener runs only while `SCANTOR_DISCLAIMER_URL` is set |
 | rabbitmq | 5672 | `SCANTOR_AMQP_PORT` | `SCANTOR_BIND_ADDRESS` | AMQP for remote workers without Traefik |
 | rustfs | 9000 | `SCANTOR_S3_PORT` | `SCANTOR_BIND_ADDRESS` | S3 (presigned URLs) |
 | registry | 5000 | `SCANTOR_REGISTRY_PORT` | `SCANTOR_BIND_ADDRESS` | registry; **the master's host daemon uses `localhost:${SCANTOR_REGISTRY_PORT}`** |
@@ -57,8 +61,8 @@ Host ports and the address variable they bind to. Only Traefik's and the registr
 | traefik | 80, 443 | `SCANTOR_HTTP_PORT`, `SCANTOR_HTTPS_PORT` | `SCANTOR_TRAEFIK_BIND_ADDRESS` | public entry (profile `traefik`) |
 
 cloudflared (profile `cloudflare-tunnel`, §4.10) publishes no port: it connects outbound to Cloudflare and
-forwards the requests of the tunnel URL to `orchestrator:3000`, the only service on its network `scantor-tunnel`
-(§10.2).
+forwards the requests of the tunnel URL to `orchestrator:3000` and those of the disclaimer host to
+`orchestrator:3002`, the only service on its network `scantor-tunnel` (§10.2, §10.3).
 
 `SCANTOR_BIND_ADDRESS` must include loopback: use `127.0.0.1`, `0.0.0.0` or `::`. The master's
 host Docker daemon pushes to and pulls from the registry at `localhost:${SCANTOR_REGISTRY_PORT}`, so
@@ -116,7 +120,7 @@ through an SSH tunnel to `SCANTOR_ADMIN_BIND_ADDRESS`, for example
 | traefik | `traefik:v3.7` | same | Docker Hub |
 | cloudflared | `cloudflare/cloudflared:2026.11.1` | same | Docker Hub |
 | (spawned) editor | `${SCANTOR_IMAGE_PREFIX}scantor-editor:${SCANTOR_IMAGE_TAG}` | `scantor-editor:dev` | `editor/Dockerfile` target `editor` |
-| (spawned) helpers, egress helper, node resolver and its probe | `${SCANTOR_IMAGE_PREFIX}scantor:${SCANTOR_IMAGE_TAG}` (the node daemon's own image for the last three) | `scantor:dev` | root `Dockerfile` |
+| (spawned) helpers, netpol helper, node resolver and its probe | `${SCANTOR_IMAGE_PREFIX}scantor:${SCANTOR_IMAGE_TAG}` (the node daemon's own image for the last three) | `scantor:dev` | root `Dockerfile` |
 | (build base) | `${SCANTOR_IMAGE_PREFIX}scantor-base-{python,js,go}:${SCANTOR_IMAGE_TAG}` | `scantor-base-{python,js,go}:dev` | `connectors/<lang>/Dockerfile` |
 
 - In production `SCANTOR_IMAGE_PREFIX` points at GHCR (`ghcr.io/lonetis/`) and `SCANTOR_IMAGE_TAG`
@@ -153,8 +157,8 @@ through an SSH tunnel to `SCANTOR_ADMIN_BIND_ADDRESS`, for example
 | depends_on | `mongo`, `rabbitmq` and `rustfs` with `condition: service_healthy`. Not `registry`: the registry waits for the orchestrator (§4.5). |
 | healthcheck | `wget -qO- http://127.0.0.1:3000/api/health` every 10 s, timeout 5 s, 6 retries, `start_period` 60 s (dev 180 s). `/api/health` is 503 only when MongoDB is down. |
 | other | `container_name: scantor-orchestrator`, `mem_limit: ${SCANTOR_ORCHESTRATOR_MEMORY_LIMIT}`, `stop_grace_period: 30s` (components stop at the signal and requeue their jobs, waits and long-polls answer at once, Nitro drains the open requests, then the AMQP and MongoDB clients close; [architecture](architecture.md) §4.1) |
-| networks | `scantor`, `scantor-sandbox`, `scantor-scripts`, `scantor-tunnel` (the service name `orchestrator` is its DNS alias on all four) |
-| ports | 3000 and 3001 (§1; overlay §6.4) |
+| networks | `scantor` (with `gw_priority: 1`), `scantor-sandbox`, `scantor-scripts`, `scantor-tunnel` (the service name `orchestrator` is its DNS alias on all four). The gateway priority makes `scantor` its default route, so its own outbound traffic (RIPEstat, the DNS lookups of the opt-out refresh, ntfy) never leaves through `scantor-sandbox`, whose bridge carries the built-in node's opt-out table; it needs Compose 2.33 or newer (`lint-compose` checks the setting, [testing](testing.md) §11) |
+| ports | 3000 (dashboard), 3001 (editor origin) and 3002 (disclaimer page, only while `SCANTOR_DISCLAIMER_URL` is set) (§1; overlay §6.4) |
 | volumes | the host's Docker socket `${SCANTOR_DOCKER_SOCKET}` at `/var/run/docker.sock` (builds, helpers, editors, test runs, script runs, registry GC exec); `scantor-editor-sockets:/run/scantor/editor-sockets`; `scantor-registry-auth:/run/scantor/registry-auth`. **Never `scantor-workspaces`.** |
 | env | `env_file: .env` and `COMPOSE_PROFILES=${COMPOSE_PROFILES}`, so the profiles reach the orchestrator also when the shell exports them (the startup guard and the tunnel check read them, §8.2; profiles given with `--profile` stay unknown to it). Dev adds `SCANTOR_IMAGE_PREFIX=`, `SCANTOR_IMAGE_TAG=dev`, `SCANTOR_BUILD_CACHE_MAX_BYTES=0` because the dev stack shares the developer's Docker daemon and its build cache with other projects, and `NODE_ENV=development` |
 | process | runs as root inside its container (Docker socket; connects to the editors' 0600 sockets) |
@@ -365,7 +369,8 @@ refused. Keep such a directory below a parent that other host users cannot enter
 ### 4.10 cloudflared (profile `cloudflare-tunnel`)
 
 The connector of the optional Cloudflare Tunnel (§10.2): it serves the tunnel URL (`SCANTOR_TUNNEL_URL`) by
-forwarding its requests to `orchestrator:3000`.
+forwarding its requests to `orchestrator:3000`, and the disclaimer page by forwarding the requests of the disclaimer
+host to `orchestrator:3002` (a second route, §10.3).
 
 | Aspect | Value |
 |---|---|
@@ -373,7 +378,7 @@ forwarding its requests to `orchestrator:3000`.
 | depends_on | `orchestrator` (`service_healthy`) |
 | healthcheck | `["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:20241", "ready"]` in exec form (the image is distroless, without a shell), interval 10 s, timeout 5 s, 6 retries, `start_period` 30 s; `ready` succeeds once a connection to Cloudflare's edge is up |
 | other | `container_name: scantor-cloudflared`, `profiles: [cloudflare-tunnel]` |
-| networks | `scantor-tunnel` only, which no service but the orchestrator joins (§5): cloudflared reaches `orchestrator:3000` and nothing else, so a route that someone adds in the Cloudflare account cannot reach MongoDB, RabbitMQ, the registry, the admin GUIs or the built-in node. Never `scantor`, `scantor-sandbox` or `scantor-scripts`. `lint-compose` enforces this ([testing](testing.md) §11). |
+| networks | `scantor-tunnel` only, which no service but the orchestrator joins (§5): cloudflared reaches the orchestrator's listeners and nothing else, so a route that someone adds in the Cloudflare account cannot reach MongoDB, RabbitMQ, the registry, the admin GUIs or the built-in node. Never `scantor`, `scantor-sandbox` or `scantor-scripts`. `lint-compose` enforces this ([testing](testing.md) §11). |
 | ports | none inbound: it connects outbound to Cloudflare's edge on port 7844 (UDP for QUIC, TCP for the http2 fallback; §10.2) |
 | volumes | none: a remotely managed tunnel keeps its routes at Cloudflare |
 | env | `TUNNEL_TOKEN=${SCANTOR_CLOUDFLARE_TUNNEL_TOKEN}` only (no `env_file`, so it sees no other secret) |
@@ -390,7 +395,8 @@ forwarding its requests to `orchestrator:3000`.
   `cloudflared` must not become the tunnel's peer. The service name is fixed, so no variable names it.
 - An empty or wrong token makes cloudflared exit, and compose restarts it in a loop while the container stays
   unhealthy; nothing restarts a container because of its health. The orchestrator refuses to start while
-  `COMPOSE_PROFILES` contains `cloudflare-tunnel` and `SCANTOR_TUNNEL_URL` is empty (§8.2). It knows the profiles only
+  `COMPOSE_PROFILES` contains `cloudflare-tunnel` and both `SCANTOR_TUNNEL_URL` and `SCANTOR_DISCLAIMER_URL` are
+  empty (§8.2). It knows the profiles only
   from `COMPOSE_PROFILES` (in `.env` or exported in the shell): enable the profile there, never with
   `docker compose --profile cloudflare-tunnel`, which starts cloudflared past that check.
 
@@ -398,9 +404,9 @@ forwarding its requests to `orchestrator:3000`.
 
 | Network | Created by | Members | Properties |
 |---|---|---|---|
-| `scantor` | compose | all master services except cloudflared | bridge |
-| `scantor-sandbox` | compose (used by orchestrator, rabbitmq, rustfs) | + master workers, editors | bridge, inter-container traffic on (workers must reach the three services). Never attach mongo, mongo-express, registry, traefik, cloudflared or the node daemon. |
-| `scantor-egress` | orchestrator boot (`NetworkCreate`, idempotent) | git workspace helpers, test-run containers | bridge, `com.docker.network.bridge.enable_icc=false`, managed labels, no services |
+| `scantor` | compose | all master services except cloudflared | bridge; the orchestrator's attachment has `gw_priority: 1`, so it is the orchestrator's default route (§4.1) |
+| `scantor-sandbox` | compose (used by orchestrator, rabbitmq, rustfs) | + master workers, editors | bridge, inter-container traffic on (workers must reach the three services). Never attach mongo, mongo-express, registry, traefik, cloudflared or the node daemon. Its bridge is in the built-in node's opt-out table ([nodes](nodes.md) §9.3), and the disclaimer listener refuses form submissions from its subnets |
+| `scantor-egress` | orchestrator boot (`NetworkCreate`, idempotent) | git workspace helpers, test-run containers | bridge, `com.docker.network.bridge.enable_icc=false`, managed labels, no services; its bridge is in the built-in node's opt-out table |
 | `scantor-scripts` | compose (`name: scantor-scripts`, `internal: true`; used by orchestrator and rustfs) | + script-run containers | bridge without a route off the host: script runs reach only `orchestrator:3000` (`SCANTOR_INTERNAL_URL`) and `rustfs:9000` (`SCANTOR_S3_INTERNAL_URL`). Never attach other services (cloudflared included). The orchestrator reads its subnets at boot for the peer check of `/api/script-runtime/*` |
 | `scantor-tunnel` | compose (`name: scantor-tunnel`; used by the orchestrator) | + cloudflared (profile `cloudflare-tunnel`) | plain bridge, not internal (cloudflared needs egress to Cloudflare's edge). Exactly the orchestrator and cloudflared (in the test stack the stand-in tunnel, [testing](testing.md) §7.3): the routes of a remotely managed tunnel live in the Cloudflare account, which scantor cannot check, so the network keeps any route from reaching more than the orchestrator's listeners, which refuse foreign hosts with 421 (`lint-compose`) |
 | `scantor-workers` | remote node daemon | remote workers | bridge, `enable_icc=false` ([nodes](nodes.md) §6.8) |
@@ -510,11 +516,16 @@ services:
       - traefik.http.routers.scantor-editor.rule=Host(`editor.${SCANTOR_DOMAIN}`)
       - traefik.http.routers.scantor-editor.service=scantor-editor
       - traefik.http.services.scantor-editor.loadbalancer.server.port=3001
+      - traefik.http.routers.scantor-disclaimer.rule=Host(`disclaimer.${SCANTOR_DOMAIN}`)
+      - traefik.http.routers.scantor-disclaimer.service=scantor-disclaimer
+      - traefik.http.services.scantor-disclaimer.loadbalancer.server.port=3002
     networks:
-      - scantor
-      - scantor-sandbox
-      - scantor-scripts
-      - scantor-tunnel
+      # gw_priority: the default route uses `scantor`, never scantor-sandbox, whose bridge carries the opt-out table
+      scantor:
+        gw_priority: 1
+      scantor-sandbox:
+      scantor-scripts:
+      scantor-tunnel:
     volumes:
       - ${SCANTOR_DOCKER_SOCKET}:/var/run/docker.sock
       - scantor-editor-sockets:/run/scantor/editor-sockets
@@ -1017,11 +1028,16 @@ services:
       - traefik.http.routers.scantor-editor.rule=Host(`editor.${SCANTOR_DOMAIN}`)
       - traefik.http.routers.scantor-editor.service=scantor-editor
       - traefik.http.services.scantor-editor.loadbalancer.server.port=3001
+      - traefik.http.routers.scantor-disclaimer.rule=Host(`disclaimer.${SCANTOR_DOMAIN}`)
+      - traefik.http.routers.scantor-disclaimer.service=scantor-disclaimer
+      - traefik.http.services.scantor-disclaimer.loadbalancer.server.port=3002
     networks:
-      - scantor
-      - scantor-sandbox
-      - scantor-scripts
-      - scantor-tunnel
+      # gw_priority: the default route uses `scantor`, never scantor-sandbox, whose bridge carries the opt-out table
+      scantor:
+        gw_priority: 1
+      scantor-sandbox:
+      scantor-scripts:
+      scantor-tunnel:
     volumes:
       - .:/app
       - scantor-orchestrator-node-modules:/app/orchestrator/node_modules
@@ -1142,6 +1158,7 @@ services:
     ports:
       - "${SCANTOR_BIND_ADDRESS}:${SCANTOR_PORT}:3000"
       - "${SCANTOR_BIND_ADDRESS}:${SCANTOR_EDITOR_PORT}:3001"
+      - "${SCANTOR_BIND_ADDRESS}:${SCANTOR_DISCLAIMER_PORT}:3002"
 
   mongo:
     ports:
@@ -1194,6 +1211,7 @@ settings, such as an operator-provided default certificate (§7.4). Routers are 
 | `scantor` | HTTP | `Host(${SCANTOR_DASHBOARD_SUBDOMAIN:+${SCANTOR_DASHBOARD_SUBDOMAIN}.}${SCANTOR_DOMAIN})`: `<domain>`, or `<subdomain>.<domain>` when `SCANTOR_DASHBOARD_SUBDOMAIN` is set | orchestrator:3000 | – (the app authenticates; security headers come from Nitro) |
 | `scantor-root` | HTTP | `Host(${SCANTOR_DOMAIN})`, `priority=1` | orchestrator:3000 | `scantor-root-redirect` (redirectregex to `${SCANTOR_PUBLIC_URL}` with the path and query kept). Without a dashboard subdomain its rule equals that of `scantor`, whose default priority (the rule length) wins, so it never matches. |
 | `scantor-editor` | HTTP | `Host(editor.${SCANTOR_DOMAIN})` | orchestrator:3001 | – (editor cookie, [editor](editor.md)) |
+| `scantor-disclaimer` | HTTP | `Host(disclaimer.${SCANTOR_DOMAIN})` | orchestrator:3002 | – (anonymous; the disclaimer listener checks the host name itself and serves only the page, §10.3). Without `SCANTOR_DISCLAIMER_URL` the port is closed and Traefik answers 502 |
 | `registry` | HTTP | `Host(registry.${SCANTOR_DOMAIN})` | registry:5000 | – (token auth) |
 | `s3` | HTTP | `Host(s3.${SCANTOR_DOMAIN})` | rustfs:9000 | – (SigV4; Host preserved) |
 | `rustfs` | HTTP | `Host(rustfs.${SCANTOR_DOMAIN})` | rustfs:9001 | `scantor-tools-auth`, `rustfs-console-root` |
@@ -1203,9 +1221,10 @@ settings, such as an operator-provided default certificate (§7.4). Routers are 
 | `amqp` | TCP | `HostSNI(amqp.${SCANTOR_DOMAIN})`, `tls=true` (terminated) | rabbitmq:5672 | – |
 | `mongo` | TCP | `HostSNI(mongo.${SCANTOR_DOMAIN})`, `tls=true` | mongo:27017 | – (only with `SCANTOR_EXPOSE_MONGO=true`) |
 
-- The subdomains are fixed, not configurable, except the dashboard's (`SCANTOR_DASHBOARD_SUBDOMAIN`, empty by
-  default: the bare domain). Its value must be one DNS label and none of the fixed hosts, or the orchestrator
-  refuses to start. The four admin-tool hosts (`traefik.`, `rabbitmq.`,
+- The subdomains are fixed, not configurable, except the dashboard's (`SCANTOR_DASHBOARD_SUBDOMAIN`; empty means
+  the bare domain). Its value must be one DNS label and none of the fixed hosts (`disclaimer` included), or the
+  orchestrator refuses to start. With Traefik the disclaimer page is served only at `disclaimer.<domain>`; a tunnel
+  route may give it any other host name (§10.3). The four admin-tool hosts (`traefik.`, `rabbitmq.`,
   `mongo-express.`, `rustfs.`) are also the redirect targets of `createToolsSession` and the
   `X-Forwarded-Host` allowlist of `toolsForwardAuth` ([auth](auth.md) §11, [api](api.md) §4.18).
 
@@ -1305,6 +1324,7 @@ orchestrator logs a warning at boot when a URL host does not match its fixed Tra
 | `SCANTOR_TRAEFIK_CERT_RESOLVER` | `acme` |
 | `SCANTOR_TRUST_PROXY` | `true` (`X-Forwarded-For` counts only on connections from `SCANTOR_TRUSTED_PROXIES`, which names the `traefik` service; direct and `scantor-sandbox` peers keep their own address, [auth](auth.md) §4.3) |
 | `SCANTOR_BIND_ADDRESS` | `127.0.0.1` (keep: only Traefik is public) |
+| `SCANTOR_DISCLAIMER_URL` | `https://disclaimer.scantor.example.com` (optional: the disclaimer page, §10.3) |
 
 DNS needs records for `scantor.example.com` and `*.scantor.example.com` pointing at the master. For S3,
 disable CDN proxying ("grey cloud" on Cloudflare), because proxies that re-chunk bodies break large
@@ -1312,7 +1332,7 @@ uploads.
 
 A Cloudflare Tunnel changes none of these values: `SCANTOR_TUNNEL_URL` is a second origin on a host of its own
 (§10.2), and `SCANTOR_TRUST_PROXY` and `SCANTOR_TRUSTED_PROXIES` concern only Traefik, because the orchestrator
-trusts cloudflared's `X-Forwarded-For` whenever the tunnel URL is set.
+trusts cloudflared's `X-Forwarded-For` whenever the tunnel URL or the disclaimer URL is set.
 
 ## 8. Secrets and configuration
 
@@ -1349,8 +1369,9 @@ At boot the orchestrator exits with code 1 and logs the offending variable names
 
 1. the deployment is **public**: the host of `SCANTOR_PUBLIC_URL` or of `SCANTOR_EDITOR_URL` is not
    loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), **or** `COMPOSE_PROFILES` contains
-   `traefik` or `cloudflare-tunnel`, **or** `SCANTOR_TUNNEL_URL` is set, **or** `SCANTOR_BIND_ADDRESS` or
-   `SCANTOR_ADMIN_BIND_ADDRESS` is not a loopback address;
+   `traefik` or `cloudflare-tunnel`, **or** `SCANTOR_TUNNEL_URL` is set, **or** `SCANTOR_DISCLAIMER_URL` is set
+   with a host that is not loopback, **or** `SCANTOR_BIND_ADDRESS` or `SCANTOR_ADMIN_BIND_ADDRESS` is not a
+   loopback address;
 2. there are offenders: **any** environment value ending in `-insecure-dev` (the orchestrator receives the
    whole `.env` through `env_file`, so this covers the infrastructure secrets it does not use itself), a
    core secret (`SCANTOR_SECRET`, `SCANTOR_MONGO_PASSWORD`, `SCANTOR_RABBITMQ_PASSWORD`,
@@ -1360,8 +1381,10 @@ At boot the orchestrator exits with code 1 and logs the offending variable names
 
 With `SCANTOR_ALLOW_INSECURE_DEFAULTS=true` it warns once per name and continues. It always exits with
 code 1 when `SCANTOR_EDITOR_URL` has the same origin as `SCANTOR_PUBLIC_URL` ([editor](editor.md)), when
-`SCANTOR_TUNNEL_URL` breaks one of its rules (§10.2), and when `COMPOSE_PROFILES` contains `cloudflare-tunnel`
-while `SCANTOR_TUNNEL_URL` is empty; a tunnel URL without that profile only logs a warning. The orchestrator knows
+`SCANTOR_TUNNEL_URL` breaks one of its rules (§10.2) or `SCANTOR_DISCLAIMER_URL` one of its rules (§10.3), and when
+`COMPOSE_PROFILES` contains `cloudflare-tunnel` while both `SCANTOR_TUNNEL_URL` and `SCANTOR_DISCLAIMER_URL` are
+empty; a tunnel URL without that profile only logs a warning, and so does a disclaimer URL with the `traefik` profile
+but `SCANTOR_TRUST_PROXY=false` (§10.3). The orchestrator knows
 the profiles only from `COMPOSE_PROFILES`, which it gets from `.env` (`env_file`) and from the shell
 (`COMPOSE_PROFILES=${COMPOSE_PROFILES}`, §4.1): set the `traefik` and `cloudflare-tunnel` profiles there. A profile
 given with `docker compose --profile` starts its services without the orchestrator knowing, so it bypasses both this
@@ -1435,7 +1458,7 @@ the build cache and RustFS.
 
 ## 10. Production setup
 
-Requirements: a Linux host (amd64 or arm64), Docker Engine ≥ 29, the Compose plugin ≥ 2.24, DNS records
+Requirements: a Linux host (amd64 or arm64), Docker Engine ≥ 29, the Compose plugin ≥ 2.33 (the orchestrator's `gw_priority`, §4.1), DNS records
 for `<domain>` and `*.<domain>` (Traefik mode), and a DNS provider token for ACME.
 
 ```sh
@@ -1506,17 +1529,18 @@ configure:
 | daemon lifetime | `loginctl enable-linger <user>` (root) and `systemctl --user enable --now docker`, so the daemon runs without a login session and starts at boot |
 | ports below 1024 | rootless Docker cannot bind them unless root lowers `net.ipv4.ip_unprivileged_port_start`; use ports of at least 1024 instead |
 | network isolation | rootless Docker can disable traffic between containers only when root has loaded `br_netfilter` (`modprobe br_netfilter`, persisted in `/etc/modules-load.d/`). Without it the orchestrator refuses `scantor-egress` until `SCANTOR_ALLOW_UNISOLATED_NETWORKS=true` accepts plain networks, and test runs and git helpers of different users can then reach each other ([nodes](nodes.md) §6.8, [security](security.md) R21) |
-| client addresses | the default port driver (`builtin`) of RootlessKit makes every connection come from one internal address, so all users share the per-IP authentication rate limits and logs show no client IP. The `slirp4netns` port driver (or the `pasta` network driver) keeps source addresses: `DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns` in the environment of the user's `docker.service` |
-| egress deny list | the egress helper finds no `DOCKER-USER` chain in the daemon's network namespace, so `egressDenyApplied` stays `false` ([nodes](nodes.md) §9); block the cloud metadata ranges in the host's firewall |
+| client addresses | the default port driver (`builtin`) of RootlessKit makes every connection come from one internal address, so all users share the per-IP authentication rate limits and logs show no client IP, and every visitor of the disclaimer page shares one submission limit. The `slirp4netns` port driver (or the `pasta` network driver) keeps source addresses: `DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns` in the environment of the user's `docker.service`; or serve the disclaimer page through the tunnel, which carries the client address in `X-Forwarded-For` (§10.3) |
+| egress deny list | the netpol helper finds no `DOCKER-USER` chain in the daemon's network namespace, so `egressDenyApplied` stays `false` ([nodes](nodes.md) §9.2); block the cloud metadata ranges in the host's firewall |
+| opt-out table | with `--detach-netns` the netpol helper does not see the worker bridges either, so the built-in node reports `info.optOut` `failed` with `bridgeNotFound` while an address is opted out ([nodes](nodes.md) §9.4): `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` (as for the node resolver below) fixes it. Until then, with `SCANTOR_OPT_OUT_ENFORCEMENT=strict`, placement skips the node and test runs fail after their wait; `bestEffort` keeps scanning without the table (§10.3) |
 | node resolver | current `dockerd-rootless.sh` starts RootlessKit with `--detach-netns`: host-network containers then join dockerd's own namespace, which does not hold the worker bridges, so the built-in node's resolver cannot bind the `scantor-sandbox` gateway (`failed`, `bindUnavailable`) and workers keep Docker's DNS. To use the resolver, set `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` in the environment of the user's `docker.service` (as for the port driver above) and restart it; host-network containers then share RootlessKit's namespace with the bridges. Otherwise set `SCANTOR_NODE_DNS_MODE=disabled` to skip it ([nodes](nodes.md) §6.11.1) |
 | data on NFS | the network filesystem refuses `chown` from rootless containers: `data-init` (§4.9) makes the MongoDB, RabbitMQ and RustFS directories world-writable, and the `prepare` helper does the same for the roots of workspaces and editor homes, whose user and group directories then get mode 0755 ([editor](editor.md) §9.4). Keep every such directory below a parent that only the deploying user can enter (`chmod 700`), or keep the data in named volumes, which live in the user's Docker data root (`~/.local/share/docker`). MongoDB and RabbitMQ are not meant for network filesystems anyway (§5.1). |
 
 ### 10.2 Cloudflare Tunnel
 
 The optional Cloudflare Tunnel serves the dashboard, the REST API and the MCP server at a second https origin,
-the tunnel URL `SCANTOR_TUNNEL_URL`. The service `cloudflared` (§4.10) connects outbound to Cloudflare, so the
-master needs no open port, and forwards every request of the tunnel URL to `orchestrator:3000`, the only service it
-shares a network with (`scantor-tunnel`, §5). It needs outbound TCP and UDP port 7844 to Cloudflare's tunnel edge
+the tunnel URL `SCANTOR_TUNNEL_URL`, and, with a second route, the disclaimer page (§10.3). The service `cloudflared`
+(§4.10) connects outbound to Cloudflare, so the master needs no open port, and forwards every request of the tunnel
+URL to `orchestrator:3000`, the only service it shares a network with (`scantor-tunnel`, §5). It needs outbound TCP and UDP port 7844 to Cloudflare's tunnel edge
 (`region1.v2.argotunnel.com` and `region2.v2.argotunnel.com`; UDP for QUIC, TCP for the http2 fallback) and DNS for
 those names, including the SRV lookup of `_v2-origintunneld._tcp.argotunnel.com`; port 443 is not enough, and
 cloudflared uses no HTTP proxy for these connections, so an egress firewall that allows only HTTPS keeps the tunnel
@@ -1528,9 +1552,11 @@ setup link and notification links stay on it, unchanged. The tunnel works with a
    For an existing tunnel, "Add a replica" shows it again.
 2. Give the tunnel a published application route: the tunnel URL's host (a hostname in one of the account's zones,
    no path) to the service URL `http://orchestrator:3000`. Never route it to `traefik` or to https, and set no
-   "HTTP Host Header" override: the orchestrator checks the `Host` of every tunnel request. Add no other route and no
-   private-network (CIDR or WARP) route: scantor cannot see the tunnel's routes, which live in the Cloudflare account,
-   and only the network `scantor-tunnel` keeps a stray one from reaching more than the orchestrator. Whoever can edit
+   "HTTP Host Header" override: the orchestrator checks the `Host` of every tunnel request. The only other route is
+   the optional one of the disclaimer page (its host to `http://orchestrator:3002`, §10.3); add no private-network
+   (CIDR or WARP) route: scantor cannot see the tunnel's routes, which live in the Cloudflare account, and only the
+   network `scantor-tunnel` keeps a stray one from reaching more than the orchestrator, whose listeners refuse foreign
+   hosts with 421. Whoever can edit
    the tunnel in the account can publish what cloudflared reaches, so keep those rights as narrow as the token.
 3. Set in `.env` (`COMPOSE_PROFILES` belongs there, or exported in the shell, never `--profile`: the orchestrator
    checks the profile against the tunnel URL only through that variable, §8.2):
@@ -1572,8 +1598,8 @@ gets 421 ([auth](auth.md) §4.5).
   the consent, which is allowed only when `SCANTOR_MCP_ALLOWED_REDIRECT_ORIGINS` lists `https://claude.ai`
   ([mcp](mcp.md) §3.4).
 - **Client addresses**: the orchestrator trusts cloudflared's `X-Forwarded-For` (its rightmost entry, the
-  address Cloudflare's edge saw) whenever the tunnel URL is set, independently of `SCANTOR_TRUST_PROXY`; the
-  per-IP rate limits and the logs use it.
+  address Cloudflare's edge saw) whenever the tunnel URL or the disclaimer URL is set, independently of
+  `SCANTOR_TRUST_PROXY`; the per-IP rate limits and the logs use it.
 - **Certificates**: Cloudflare terminates TLS at its edge with its own certificate; the master needs none for the
   tunnel. The Free plan's Universal SSL covers the zone and one level of subdomains (`scantor.example.org`, not
   `scantor.lab.example.org`); a deeper host needs Advanced Certificate Manager.
@@ -1593,6 +1619,63 @@ gets 421 ([auth](auth.md) §4.5).
 - **Nodes never use the tunnel URL**: remote nodes and their workers keep the public endpoints of §11.
 - **A leaked token**: rotating it in Cloudflare stops only new connections, so also delete the tunnel's existing
   connections before setting the new token; the procedure is [security](security.md) §10.
+
+### 10.3 Disclaimer page and opt-outs
+
+The disclaimer page tells the operators of scanned hosts who scans them, and its opt-out form takes their opt-out
+requests; approved opt-outs are enforced by every node ([architecture](architecture.md) §11.11, the
+[responsible scanning guide](guide/responsible-scanning.md)). The opt-out list is enforced whether or not the page
+exists; the page itself is opt-in. Checklist:
+
+1. **Choose the host name.** It must differ from every other host name of the master: the public, editor and tunnel
+   URLs and the S3, AMQP and registry public endpoints (ports do not count, because the dashboard listener answers
+   421 for the disclaimer host name on every port; the startup checks, both listeners and the 421 rule compare host
+   names lowercase, without brackets and without one trailing dot, so `disclaimer.example.org.` is
+   `disclaimer.example.org`). With Traefik it is `disclaimer.<SCANTOR_DOMAIN>`, a fixed
+   subdomain like `editor.`; through the tunnel any host of the account's zones. In development use
+   `http://disclaimer.localhost:3002`, never `localhost`, whose host name is the dashboard's.
+2. **Route it** (one or more of):
+   - **Traefik**: the router `scantor-disclaimer` (`Host(disclaimer.${SCANTOR_DOMAIN})` → `orchestrator:3002`, §7.3)
+     exists in the compose files; the wildcard record and certificate cover it. Set `SCANTOR_TRUST_PROXY=true` (as
+     for the dashboard, §7.7), or every visitor has Traefik's address and the submission limits apply to all of them
+     together; the orchestrator warns at boot when it is false.
+   - **Cloudflare Tunnel**: a second published application route in the same tunnel: the disclaimer host to
+     `http://orchestrator:3002`, never `:3000` (the dashboard listener answers 421 for it) and never Traefik. The
+     tunnel may serve the page alone: with `COMPOSE_PROFILES` containing `cloudflare-tunnel`, `SCANTOR_TUNNEL_URL`
+     may stay empty while `SCANTOR_DISCLAIMER_URL` is set; every cloudflared request on `:3000` is then 421
+     ([auth](auth.md) §4.5).
+   - **Direct port**: `SCANTOR_DISCLAIMER_PORT` of the ports overlay (§6.4) on `SCANTOR_BIND_ADDRESS`. Behind a proxy
+     of your own, set `SCANTOR_TRUST_PROXY=true` and add the proxy to `SCANTOR_TRUSTED_PROXIES` (keep `traefik` there
+     when Traefik routes the master too; `SCANTOR_TRUSTED_PROXIES` counts only while `SCANTOR_TRUST_PROXY` is true),
+     or every visitor has the proxy's address and all share one submission limit; rootless Docker's builtin port
+     driver hides client addresses (§10.1).
+3. **Set `SCANTOR_DISCLAIMER_URL`** to the page's origin (`https://<host>`, no path) and recreate the orchestrator
+   (`docker compose up -d`). The listener on container port 3002 starts only while it is set; a non-loopback URL makes
+   the deployment public for the startup guard (§8.2).
+4. **Write and enable the page** in the dashboard (Admin → Disclaimer), with `scantor disclaimer set` or through MCP:
+   who scans, why, a contact, and `{{optOutForm}}` where the form belongs. Check `curl -fsS https://<host>/` and
+   submit a test request (then delete it under Admin → Opt-outs). Task code gets the URL as `SCANTOR_DISCLAIMER_URL`
+   from now on; the example tasks put it into their user agent.
+5. **Choose the enforcement mode.** `SCANTOR_OPT_OUT_ENFORCEMENT=strict` keeps workers off nodes that do not enforce
+   the current list (pending reason `optOutNotApplied`) and lets test runs wait for the built-in node; with nodes
+   that cannot apply nftables (rootless Docker with RootlessKit's detached network namespace, a kernel without
+   `nf_tables`) either fix them (§10.1, [remote nodes guide](guide/remote-nodes.md)) or set `bestEffort`, which only
+   warns. Check `scantor opt-outs blocklist` after the first approved address.
+6. **Opt-out refresh sources.** Domains are resolved through the orchestrator's system resolver or
+   `SCANTOR_OPT_OUT_DNS_SERVERS`; AS numbers are expanded through the RIPEstat Data API at `SCANTOR_OPT_OUT_ASN_URL`.
+   Both are outbound requests of the orchestrator (through `scantor`, never through the opt-out table).
+7. **Retention and limits.** Decided requests, with the submitter's contact data and address, are deleted after
+   `SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS` (the form says so); `SCANTOR_OPT_OUT_SUBMISSION_LIMIT` bounds the accepted
+   requests per client network and hour. Admins get the push notification `optOutRequested` when they subscribe.
+8. **Cloudflare settings** for a page served through Cloudflare (tunnel or proxied DNS): exempt the disclaimer host
+   from Cloudflare Access (operators of scanned hosts have no account), keep Bot Fight Mode off for the zone (it
+   challenges visitors with a page; the form has its own limits), never cache it (the listener answers
+   `no-store`, so keep "cache everything" rules off that host), and optionally add a WAF rate-limiting rule for
+   `POST /opt-out` on that host as an outer layer.
+
+The page uses no scripts and no cookies; its own CSP forbids both, and admin HTML is not sanitized but cannot run
+scripts ([security](security.md) §6.26). Images in admin HTML from other hosts tell those hosts the visitors'
+addresses; keep images on the page's own host or as `data:` URLs.
 
 ## 11. Remote node deployment
 
@@ -1630,7 +1713,7 @@ Plaintext is accepted automatically only for loopback, RFC 1918, CGNAT and ULA a
 | Data | Required | How |
 |---|---|---|
 | `.env` | **critical**: without `SCANTOR_SECRET`, encrypted git credentials and config secrets cannot be recovered and every derived credential changes | keep an encrypted copy off the host |
-| MongoDB | **yes** | `(umask 077; docker exec scantor-mongo sh -c 'exec mongodump --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --oplog --archive --gzip' > mongo-$(date +%F).archive.gz)` (consistent while running; the credentials are the container's own environment, which compose sets from `SCANTOR_MONGO_USER`/`SCANTOR_MONGO_PASSWORD`: the host shell does not have them) |
+| MongoDB (also the disclaimer content, the opt-out list and the opt-out requests, which hold the personal data of their submitters: name, email, message, client address and user agent; decided ones expire after `SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS`, but a backup keeps them as long as the backup lives) | **yes** | `(umask 077; docker exec scantor-mongo sh -c 'exec mongodump --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --oplog --archive --gzip' > mongo-$(date +%F).archive.gz)` (consistent while running; the credentials are the container's own environment, which compose sets from `SCANTOR_MONGO_USER`/`SCANTOR_MONGO_PASSWORD`: the host shell does not have them) |
 | RustFS (`scantor-rustfs-data`, or the directory of `SCANTOR_RUSTFS_DATA`, §5.1; includes script-run sources and outputs, and bundles, which can be created again) | **yes** | stop `rustfs`, then `docker run --rm -v scantor-rustfs-data:/data:ro -v "$PWD:/backup" alpine:3.24 tar -czf /backup/rustfs.tgz -C /data .` (with a host directory, mount it instead of the volume) (the justfile's pinned `alpine_image`, [development](development.md) §3), then start it again; or mirror the bucket to external S3 with `rustfs/rc` (`rc mirror`) while it runs |
 | registry (`scantor-registry-data`) | **yes**: without it, ready revisions cannot be pulled again and must be republished | volume tar while no build is pushing (stop the orchestrator briefly, or accept a crash-consistent copy) |
 | workspaces (`scantor-workspaces`: personal workspaces `<userId>/` and group workspaces `groups/<groupId>/`, including the script folders under `.scripts/`), editor homes (`scantor-editor-home`) | **yes** / optional | volume tar; stop editors first for consistency (`DELETE /api/editor` per user, or stop all editor containers): every member's editor writes into its groups' workspaces |
@@ -1676,6 +1759,10 @@ table is the complete metric catalogue; other documents ([queue](queue.md) §6.1
 | `scantor_node_resolver_ready` | gauge | `node` | 1 while the node resolver is `ready`, else 0 ([nodes](nodes.md) §6.11.5) |
 | `scantor_node_resolver_qps` | gauge | `node` | queries per second the node resolver answers, as last reported |
 | `scantor_node_resolver_cache_hit_ratio` | gauge | `node` | cache hits / queries of the node resolver since it started |
+| `scantor_node_opt_out_applied` | gauge | `node` | 1 while an online node enforces the current opt-out list (its `info.optOut` is `applied` with a revision at least the required one, or nothing is required), whatever `SCANTOR_OPT_OUT_ENFORCEMENT` says, else 0 ([nodes](nodes.md) §9.4) |
+| `scantor_opt_out_requests` | gauge | `state` (`pending`, `approved`, `rejected`) | opt-out requests by state |
+| `scantor_opt_outs` | gauge | `kind` (`ip`, `cidr`, `domain`, `asn`) | opt-outs by kind |
+| `scantor_opt_out_submissions_total` | counter | `outcome` (`accepted`, `invalid`, `rateLimited`, `unavailable`, `refused`, `honeypot`, `inactive`) | `POST /opt-out` answers of the disclaimer listener ([api](api.md) §9) |
 | `scantor_rabbitmq_alarm` | gauge | `type` (`memory`, `disk`) | 1 while active |
 | `scantor_jobs` | gauge | `kind`, `state` | background jobs |
 | `scantor_editors` | gauge | `state` | editor containers |
@@ -1826,6 +1913,14 @@ API keys and remote node tokens survive, because they are stored as hashes.
 | workers of a node cannot resolve the master's hosts; the node's resolver logs "no usable host nameservers" | the node host's resolv.conf has no nameserver the resolver can use, so local names go to the upstream or root servers | give Docker a `dns` setting in `daemon.json` (§11) |
 | the node page says the node "has not reported a valid daemon configuration"; daemon overrides answer 409 `notReported` | an older daemon, a daemon still connecting, or a report the orchestrator stored as null (its log says "node sent an invalid sub-report") | upgrade the daemon or wait for its first status; an invalid report names its issues in the orchestrator log |
 | a `dns.upstreams` or `dns.rootServers` daemon override is refused with "private and special-purpose servers can only be configured in the node environment" | the server is in a private or special-purpose range, or (rejected by the daemon) inside the node's `SCANTOR_NODE_EGRESS_DENY` | set it in `SCANTOR_NODE_DNS_UPSTREAMS` or `SCANTOR_NODE_DNS_ROOT_SERVERS` on the node, which the resolver trusts ([nodes](nodes.md) §6.12.2) |
+| `https://disclaimer.<domain>` answers Traefik's 502 | `SCANTOR_DISCLAIMER_URL` is empty, so the disclaimer listener (container port 3002) does not run | set it and recreate the orchestrator (§10.3) |
+| the disclaimer page answers 421 `Misdirected Request: this listener serves only the disclaimer page.` | the request's host name is not that of `SCANTOR_DISCLAIMER_URL` (a tunnel route or a DNS name for another host) | make the route's host and `SCANTOR_DISCLAIMER_URL` agree (§10.3) |
+| the disclaimer host answers 421 `Misdirected Request: the disclaimer page is served by its own listener.` | the route targets the dashboard listener (`:3000`) instead of `:3002` | point the Traefik, tunnel or proxy route at `orchestrator:3002` (§10.3) |
+| a tunnel host answers 421 `Misdirected Request: without a tunnel URL the Cloudflare Tunnel serves only the disclaimer page.` | `SCANTOR_TUNNEL_URL` is empty, so the dashboard listener refuses every request from cloudflared (the orchestrator logs "misdirected tunnel request refused with 421" with `kind` `tunnel request without a tunnel URL`); the tunnel route targets `:3000` | point the disclaimer route at `http://orchestrator:3002` (§10.3), or set `SCANTOR_TUNNEL_URL` to serve the dashboard through the tunnel (§10.2) |
+| the disclaimer page answers 404 | the page is not published: disabled, or its content is empty | enable it and save content under Admin → Disclaimer, or `scantor disclaimer set --enable` |
+| the orchestrator exits: `SCANTOR_DISCLAIMER_URL must have another host name than …` | the disclaimer host name equals another host name of the master (often `localhost` in development) | use a host name of its own, in development `http://disclaimer.localhost:3002` (§10.3) |
+| every visitor hits the submission limit; the orchestrator warned about `SCANTOR_TRUST_PROXY=false` | behind Traefik the page sees Traefik's address for every visitor (or rootless Docker's builtin port driver hides addresses) | set `SCANTOR_TRUST_PROXY=true`, or serve the page through the tunnel (§10.1, §10.3) |
+| scans stay pending with `optOutNotApplied`, test runs fail with "the opt-out list is not enforced on the built-in node" | `SCANTOR_OPT_OUT_ENFORCEMENT=strict` and the nodes do not report the required revision (`scantor opt-outs blocklist`): rootless Docker with a detached network namespace (`bridgeNotFound`), no `nf_tables` (`nftFailed`), or daemons of the previous minor version | fix the nodes ([nodes](nodes.md) §9.4, §13), upgrade them, or set `bestEffort` (§10.3) |
 | workers see lookup timeouts and SERVFAIL at high query rates, the kernel log says `nf_conntrack: table full, dropping packet`, or `info.resolver.stats.conntrackUsed` approaches 1 | Docker's embedded DNS opens a new socket for every forwarded query, so every lookup of a worker creates a connection-tracking entry on the host that lives about 30 s (UDP); with a table of 262144 entries that is about 8700 new lookups per second for the whole host, A and AAAA counting twice, next to the workers' own connections | raise the table: `sysctl -w net.netfilter.nf_conntrack_max=1048576` (persist it in `/etc/sysctl.d/`; about 300 bytes of kernel memory per entry), optionally `net.netfilter.nf_conntrack_udp_timeout=10`; raise `net.core.rmem_max` (the resolver asks for up to 4 MiB of receive buffer) for bursts; lower `processes` or spread the scan over more nodes |
 
 ## 16. Decisions made in this document
@@ -1865,7 +1960,7 @@ fixed subdomains of 14, are flagged for lead review:
     into `.env` and reach Traefik through `env_file`.
 13. **`SCANTOR_RABBITMQ_DISK_FREE_LIMIT`** ships with a development-friendly value in `.env.example`.
     Production operators should raise it to at least `5GiB`.
-14. **Fixed Traefik subdomains** (`editor`, `registry`, `s3`, `amqp`, `mongo`, `rabbitmq`,
+14. **Fixed Traefik subdomains** (`editor`, `disclaimer`, `registry`, `s3`, `amqp`, `mongo`, `rabbitmq`,
     `mongo-express`, `rustfs`, `traefik`) instead of per-router subdomain variables, so the admin-tool
     hosts always match [auth](auth.md) §11. A Traefik file provider on `./traefik/dynamic` carries
     optional TLS settings (default certificate, lead ruling).
@@ -1887,6 +1982,15 @@ fixed subdomains of 14, are flagged for lead review:
     subpath mounts of editors and helpers work unchanged, and moving a task or script between spaces is one
     `rename` inside one volume, done by the `move` helper, which mounts the whole volume ([editor](editor.md) §9.4).
     Groups have no editor home: the editor and its home stay per user.
+19. **The disclaimer page is a third listener of the orchestrator** (container port 3002, [architecture](architecture.md)
+    D29) reached through a fixed Traefik subdomain `disclaimer.<domain>` (router `scantor-disclaimer`), an optional
+    second tunnel route of any host, or the direct port `SCANTOR_DISCLAIMER_PORT` of the ports overlay, instead of a
+    path on the dashboard: an anonymous public page shares no origin, cookie or route table with the dashboard, and
+    one host name per listener keeps the 421 rules simple. A tunnel may serve the page alone (the profile then needs
+    only `SCANTOR_DISCLAIMER_URL`). The orchestrator's `scantor` attachment gets `gw_priority: 1`, because it is also
+    attached to `scantor-sandbox`, whose bridge carries the built-in node's opt-out table, and its own outbound
+    traffic must never depend on the order in which Docker picks a default route. The netpol helper needs
+    `nftables` in the scantor image; no service, volume or data-location variable is added.
 
 ## 17. Backbone change requests (written here as if applied)
 

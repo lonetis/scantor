@@ -80,7 +80,7 @@ state filter is one comma-separated string.
 
 | Condition | Action |
 |---|---|
-| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `insufficientCapacity`, `selectorMismatch`, `userMaxWorkers`, `groupMaxWorkers`, `dindUnavailable`, …): wait, lower `workers` or `resources`, or fix `nodeSelector` |
+| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `insufficientCapacity`, `selectorMismatch`, `userMaxWorkers`, `groupMaxWorkers`, `dindUnavailable`, `optOutNotApplied`, …): wait, lower `workers` or `resources`, or fix `nodeSelector`; `optOutNotApplied` means the matching nodes do not apply the instance's opt-out list yet, which an admin fixes |
 | `crashLoop` | a worker container keeps exiting: read the log tail; raise memory if `oomKilled` |
 | `breakerTripped` | almost every recent attempt failed: find the cause (section 5), then `resume_scan` |
 | `schedulerRestarting`, `schedulingFailed` | the schedule failed: read the error; fix the scan config or the task and start a new scan |
@@ -118,6 +118,7 @@ in `details`.
 | a bug in the task, a wrong `Fatal`, missing handling of an expected outcome | fix the task, publish a new revision, start a new scan (retry and restart reuse the old revision) |
 | `crash` with `oomKilled` | start a new scan with more `resources.memoryMiB` per process or fewer `processes` |
 | `validation` | the result or an analysis config breaks the schema: fix the task |
+| some targets fail with "No route to host" (`EHOSTUNREACH`, errno 113) or names that do not resolve | the targets may be on the instance's opt-out list, which every node enforces: never retry them; record such targets as unreachable in the task's result. An admin checks a target with `check_opt_out {"target": "…"}` |
 
 `retry_failed_analyses` re-runs `failed` and `lost` analyses that have a stored config in a new round of
 the same scan. It is allowed once scheduling has finished (`running`, `completed`, `failed`,

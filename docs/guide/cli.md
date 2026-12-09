@@ -50,6 +50,7 @@ scantor [flags]
 * [scantor completion](#scantor-completion)	 - Generate the autocompletion script for the specified shell
 * [scantor credentials](#scantor-credentials)	 - Manage git credentials for private repositories
 * [scantor dev](#scantor-dev)	 - Run and debug a task folder
+* [scantor disclaimer](#scantor-disclaimer)	 - Show and edit the public disclaimer page (admins)
 * [scantor export](#scantor-export)	 - Export the analyses of a scan as JSONL or CSV
 * [scantor exports](#scantor-exports)	 - Manage background exports of scan results
 * [scantor files](#scantor-files)	 - Download the files attached to analyses
@@ -59,6 +60,7 @@ scantor [flags]
 * [scantor jobs](#scantor-jobs)	 - Inspect background jobs (deletions, retries, exports, builds)
 * [scantor node](#scantor-node)	 - Run the node daemon that runs workers on this Docker host
 * [scantor nodes](#scantor-nodes)	 - Manage the nodes that run workers (admins)
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
 * [scantor push](#scantor-push)	 - Upload a task or script folder (and publish a task revision)
 * [scantor revisions](#scantor-revisions)	 - Publish and inspect task revisions
 * [scantor scans](#scantor-scans)	 - Start, follow and control scans
@@ -723,6 +725,8 @@ Build the task folder on the local Docker daemon (as validate, without the type 
 
 With --remote, or SCANTOR_DEV_MODE=remote (set in the editor), the run is a test run on the platform: outside the editor the folder is first uploaded into the task's workspace without publishing (--force replaces unpublished workspace changes; --group uploads into that group's task instead of your personal one), then the test run is followed and its files are downloaded; inside the editor the folder names the task (&lt;group&gt;/&lt;task&gt; below the group workspaces). Through a tunnel URL (SCANTOR_URL is the master's Cloudflare Tunnel) the files are not downloaded, because their presigned links point at S3, which only the public URL reaches: a warning names that URL, and the exit code is the test run's.
 
+Task code gets a disclaimer URL to name in its requests: a local run the http or https URL of SCANTOR_DISCLAIMER_URL (none when unset; any other value exits 2), a remote run the master's published disclaimer page, like every test run.
+
 Events are printed as they happen; with -o json one JSON object per line (local: the runtime's local-mode events; remote: {"type": &lt;event&gt;, "data": &lt;payload&gt;} per test-run event). Exit codes: 0 all analyses succeeded, 1 some failed, 2 invalid task or configs, 3 platform failure. A test run reports a connector that cannot start, or a scan config the connector rejects, as a schedule error, so --remote exits 1 where a local run exits 2.
 
 ```
@@ -762,6 +766,154 @@ scantor dev run [dir] [flags]
 ### SEE ALSO
 
 * [scantor dev](#scantor-dev)	 - Run and debug a task folder
+
+
+## scantor disclaimer
+
+Show and edit the public disclaimer page (admins)
+
+```
+scantor disclaimer [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for disclaimer
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor](#scantor)	 - Run scanning tasks at scale
+* [scantor disclaimer get](#scantor-disclaimer-get)	 - Show the disclaimer page (admins)
+* [scantor disclaimer preview](#scantor-disclaimer-preview)	 - Render the disclaimer page without saving it (admins)
+* [scantor disclaimer set](#scantor-disclaimer-set)	 - Change the disclaimer page (admins)
+
+
+## scantor disclaimer get
+
+Show the disclaimer page (admins)
+
+### Synopsis
+
+Admins only. Show the disclaimer page: its URL, whether it is published and why not, whether the opt-out form is active, format, title, revision and last change. --content prints only the content: the raw bytes into a pipe or file (to edit it and save it again with 'scantor disclaimer set'), escaped on a terminal. With -o json the page representation is printed. The disclaimer page is the one public page of the master, served at SCANTOR_DISCLAIMER_URL: it tells the operators of scanned hosts who scans them, and its opt-out form takes their opt-out requests ('scantor opt-outs requests'). It is published while SCANTOR_DISCLAIMER_URL is set, the page is enabled and the content is not empty.
+
+```
+scantor disclaimer get [flags]
+```
+
+### Examples
+
+```
+  scantor disclaimer get
+  scantor disclaimer get --content > disclaimer.md
+```
+
+### Options
+
+```
+      --content   print only the content
+  -h, --help      help for get
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor disclaimer](#scantor-disclaimer)	 - Show and edit the public disclaimer page (admins)
+
+
+## scantor disclaimer preview
+
+Render the disclaimer page without saving it (admins)
+
+### Synopsis
+
+Admins only. Render a disclaimer page as the public page would serve it, without saving anything, and print the HTML document (escaped on a terminal) or write it to --out. --format, --title and --content give the page to render; each one not given is taken from the saved page. {{visitorIp}} shows your own address, {{disclaimerUrl}} the configured URL. --content takes the text inline, @file for a file or - for stdin (with the scantor.sh shim, a file must lie below the current directory). The content is Markdown (format markdown, rendered inside the built-in layout with the title) or a complete HTML document (format html, served as it is). Placeholders: {{optOutForm}} renders the opt-out form (submissions are accepted only while the published content has it), {{disclaimerUrl}} the URL of the page and {{visitorIp}} the visitor's IP address. Raw HTML is not sanitized, but scripts never run on the page (its Content-Security-Policy forbids them). Content is at most 128 KiB, the title at most 200 characters.
+
+```
+scantor disclaimer preview [flags]
+```
+
+### Examples
+
+```
+  scantor disclaimer preview --content @disclaimer.md --out preview.html
+  scantor disclaimer preview --format html --content - < page.html > preview.html
+```
+
+### Options
+
+```
+      --content string   the content: text, @file or - (stdin) (default: the saved content)
+      --format string    markdown or html (default: the saved format)
+  -h, --help             help for preview
+      --out string       write the HTML document to this file
+      --title string     title of the built-in layout (default: the saved title)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor disclaimer](#scantor-disclaimer)	 - Show and edit the public disclaimer page (admins)
+
+
+## scantor disclaimer set
+
+Change the disclaimer page (admins)
+
+### Synopsis
+
+Admins only. Change the disclaimer page: --enable or --disable publishes it or takes it offline, --format, --title and --content replace those parts; what is not given stays. --revision makes the change conditional: it fails with invalidState when someone saved another revision in the meantime (use the revision 'scantor disclaimer get' printed). --content takes the text inline, @file for a file or - for stdin (with the scantor.sh shim, a file must lie below the current directory). The content is Markdown (format markdown, rendered inside the built-in layout with the title) or a complete HTML document (format html, served as it is). Placeholders: {{optOutForm}} renders the opt-out form (submissions are accepted only while the published content has it), {{disclaimerUrl}} the URL of the page and {{visitorIp}} the visitor's IP address. Raw HTML is not sanitized, but scripts never run on the page (its Content-Security-Policy forbids them). Content is at most 128 KiB, the title at most 200 characters. The disclaimer page is the one public page of the master, served at SCANTOR_DISCLAIMER_URL: it tells the operators of scanned hosts who scans them, and its opt-out form takes their opt-out requests ('scantor opt-outs requests'). It is published while SCANTOR_DISCLAIMER_URL is set, the page is enabled and the content is not empty. Opt-outs stay enforced whether or not the page is published.
+
+```
+scantor disclaimer set [flags]
+```
+
+### Examples
+
+```
+  scantor disclaimer set --content @disclaimer.md --title "Research scans by Example University" --enable
+  scantor disclaimer get --content > page.md && scantor disclaimer set --content @page.md --revision 3
+  scantor disclaimer set --disable
+```
+
+### Options
+
+```
+      --content string   the content: text, @file or - (stdin)
+      --disable          take the page offline
+      --enable           publish the page (while SCANTOR_DISCLAIMER_URL is set and the content is not empty)
+      --format string    markdown or html
+  -h, --help             help for set
+      --revision int     change the page only while it is at this revision
+      --title string     title of the built-in layout (markdown); empty removes it
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor disclaimer](#scantor-disclaimer)	 - Show and edit the public disclaimer page (admins)
 
 
 ## scantor export
@@ -1383,7 +1535,7 @@ Show the orchestrator's version, URLs, features and limits
 
 ### Synopsis
 
-Show the version of the orchestrator at SCANTOR_URL, its public, editor and MCP URLs, the tunnel URL of its Cloudflare Tunnel, the CLI image, the enabled features and the instance limits (maximum workers per scan, processes per worker, result and file sizes, the scan confirmation threshold). The origin row tells whether SCANTOR_URL is the public URL or the tunnel URL; the MCP URL, features and limits are those of that origin.
+Show the version of the orchestrator at SCANTOR_URL, its public, editor and MCP URLs, the tunnel URL of its Cloudflare Tunnel, the URL of its disclaimer page while it publishes one, the CLI image, the enabled features and the instance limits (maximum workers per scan, processes per worker, result and file sizes, the scan confirmation threshold). The origin row tells whether SCANTOR_URL is the public URL or the tunnel URL; the MCP URL, features and limits are those of that origin.
 
 ```
 scantor instance [flags]
@@ -1476,7 +1628,7 @@ List background jobs
 
 ### Synopsis
 
-List background jobs, newest first: revision builds, test runs, scan deletions, retry-failed runs, exports, task deletions and (admins) user purges and group deletions. A job belongs to the space of the resource it works on. Without a filter you see your personal space and the spaces of your groups; admins see every space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups.
+List background jobs, newest first: revision builds, test runs, scan deletions, retry-failed runs, exports, task deletions and (admins) user purges, group deletions and opt-out refreshes. A job belongs to the space of the resource it works on. Without a filter you see your personal space and the spaces of your groups; admins see every space. --group keeps one group, --user one user's personal space and --mine your personal space and your groups.
 
 ```
 scantor jobs list [flags]
@@ -1496,7 +1648,7 @@ scantor jobs list [flags]
       --cursor string   continue a previous listing (the cursor it printed)
       --group string    only jobs of this group (id or name)
   -h, --help            help for list
-      --kind string     only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge, groupDelete)
+      --kind string     only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge, groupDelete, optOutRefresh, optOutPreview)
       --limit int       maximum number of items (server default 50, max 200)
       --mine            only jobs of your personal space and your groups (for admins, who otherwise see every space)
       --state string    only jobs in this state (queued, running, succeeded, failed, cancelled)
@@ -1868,7 +2020,7 @@ Show a node
 
 ### Synopsis
 
-Show a node: state, endpoint profile, pool, labels, capacity, reported host info, the state of its node resolver, its daemon overrides and its instance lease. A node is addressed by its id or its name.
+Show a node: state, endpoint profile, pool, labels, capacity, reported host info, the state of its node resolver and its opt-out table, its daemon overrides and its instance lease. A node is addressed by its id or its name.
 
 ```
 scantor nodes get <node> [flags]
@@ -2127,6 +2279,561 @@ scantor nodes workers <node> [flags]
 ### SEE ALSO
 
 * [scantor nodes](#scantor-nodes)	 - Manage the nodes that run workers (admins)
+
+
+## scantor opt-outs
+
+Manage the opt-out list and its enforcement (admins)
+
+```
+scantor opt-outs [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for opt-outs
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor](#scantor)	 - Run scanning tasks at scale
+* [scantor opt-outs blocklist](#scantor-opt-outs-blocklist)	 - Show the blocklist and its enforcement on the nodes (admins)
+* [scantor opt-outs check](#scantor-opt-outs-check)	 - Check whether the opt-out list covers a target (admins)
+* [scantor opt-outs create](#scantor-opt-outs-create)	 - Add targets to the opt-out list (admins)
+* [scantor opt-outs delete](#scantor-opt-outs-delete)	 - Remove opt-outs from the opt-out list (admins)
+* [scantor opt-outs get](#scantor-opt-outs-get)	 - Show an opt-out (admins)
+* [scantor opt-outs list](#scantor-opt-outs-list)	 - List the opt-out list (admins)
+* [scantor opt-outs refresh](#scantor-opt-outs-refresh)	 - Run the opt-out refresh now (admins)
+* [scantor opt-outs requests](#scantor-opt-outs-requests)	 - Review the opt-out requests of the disclaimer page (admins)
+* [scantor opt-outs update](#scantor-opt-outs-update)	 - Change an opt-out (admins)
+
+
+## scantor opt-outs blocklist
+
+Show the blocklist and its enforcement on the nodes (admins)
+
+### Synopsis
+
+Admins only. Show the blocklist compiled from the opt-out list (its revision, the revision nodes must enforce, the enforcement mode and the counts) and, per node, whether it enforces it: ENFORCING is the node enforcing the required revision, CURRENT the node reporting the newest revision. In strict mode (SCANTOR_OPT_OUT_ENFORCEMENT) placement and test runs wait for enforcing nodes. --prefixes also prints the compiled prefixes and domains, one per line. Every node enforces the opt-out list: a firewall table on its worker networks rejects connections of workers, test runs and editors to opted-out addresses, and its node resolver refuses opted-out domains and their subdomains. A domain also blocks the addresses it resolves to (re-resolved once a day) unless it is DNS only; an AS number blocks the prefixes it announces (expanded once a day).
+
+```
+scantor opt-outs blocklist [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs blocklist
+  scantor opt-outs blocklist --prefixes
+```
+
+### Options
+
+```
+  -h, --help       help for blocklist
+      --prefixes   also print the compiled prefixes and domains
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs check
+
+Check whether the opt-out list covers a target (admins)
+
+### Synopsis
+
+Admins only. Check whether the blocklist covers a target and which opt-outs cover it: an IP address is covered when the blocklist holds it, a CIDR range when it holds all of it, a domain when DNS refuses it, an AS number when it is opted out itself. The target is written like an opt-out target.
+
+```
+scantor opt-outs check <target> [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs check 192.0.2.10
+  scantor opt-outs check www.example.org
+```
+
+### Options
+
+```
+  -h, --help   help for check
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs create
+
+Add targets to the opt-out list (admins)
+
+### Synopsis
+
+Admins only. Add each target to the opt-out list, as written: the orchestrator parses and canonicalizes it. The opt-out is enforced as soon as the nodes applied the next blocklist. A target is an IP address (192.0.2.10), a CIDR range (198.51.100.0/24, at most /8 for IPv4 and /16 for IPv6), a domain (example.org, which covers its subdomains) or an AS number (AS64500); a URL is reduced to its host. Private, local and other special-purpose addresses, public suffixes, reserved AS numbers and the hosts of this master are refused, and the whole list covers at most 2^26 IPv4 addresses and 16 IPv6 prefixes shorter than /32. --dns-only makes a domain DNS only (its addresses stay reachable). Targets that add broad coverage (more than 65536 IPv4 addresses, an IPv6 prefix shorter than /32 or any AS number) need --yes; without it the command fails with confirmationRequired and names what they would add. A target that fails is reported on stderr and the others are still created; the command then exits with 2 (or 3 for a platform error). Every node enforces the opt-out list: a firewall table on its worker networks rejects connections of workers, test runs and editors to opted-out addresses, and its node resolver refuses opted-out domains and their subdomains. A domain also blocks the addresses it resolves to (re-resolved once a day) unless it is DNS only; an AS number blocks the prefixes it announces (expanded once a day).
+
+```
+scantor opt-outs create <target>... [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs create 198.51.100.0/24 192.0.2.10 --note "mail from the operator, 2026-10-21"
+  scantor opt-outs create example.org --dns-only
+  scantor opt-outs create AS64500 --yes
+```
+
+### Options
+
+```
+      --dns-only      domains: only refuse them by DNS, do not block their addresses
+  -h, --help          help for create
+      --note string   note for the admins (why the targets were opted out)
+      --yes           confirm targets that add broad coverage
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs delete
+
+Remove opt-outs from the opt-out list (admins)
+
+### Synopsis
+
+Admins only. Delete opt-outs: the nodes stop enforcing them with the next blocklist. The request an opt-out was approved from stays as it is. An opt-out that fails is reported on stderr and the others are still deleted. With -o json one document lists the deleted opt-outs ({"items": [{"id", "deleted": true}]}). An opt-out is addressed by its id ('scantor opt-outs list' shows it).
+
+```
+scantor opt-outs delete <optOutId>... [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs delete 0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d
+```
+
+### Options
+
+```
+  -h, --help   help for delete
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs get
+
+Show an opt-out (admins)
+
+### Synopsis
+
+Admins only. Show an opt-out: its target, what it covers, the request it was approved from and the last opt-out refresh of a domain or AS number with the resolved addresses (one per line) or the announced prefixes (their number and the first 20). 'addresses changed' is the last time a refresh changed them; a cname row shows a CNAME chain that leaves the domain. An opt-out is addressed by its id ('scantor opt-outs list' shows it).
+
+```
+scantor opt-outs get <optOutId> [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs get 0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d
+```
+
+### Options
+
+```
+  -h, --help   help for get
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs list
+
+List the opt-out list (admins)
+
+### Synopsis
+
+Admins only. List the opt-outs, newest first, with what each one covers and the state of its resolution: COVERS counts the addresses of an IP address, a range or the resolved addresses of a domain (DNS only: the domain is only refused by DNS) and the announced prefixes of an AS number; RESOLUTION is the last opt-out refresh of a domain or AS number. --kind keeps one kind (ip, cidr, domain, asn); --search keeps the opt-outs whose value or note contains the text.
+
+```
+scantor opt-outs list [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs list
+  scantor opt-outs list --kind domain --search example
+```
+
+### Options
+
+```
+      --cursor string   continue a previous listing (the cursor it printed)
+  -h, --help            help for list
+      --kind string     only opt-outs of this kind (ip, cidr, domain, asn)
+      --limit int       maximum number of items (server default 50, max 200)
+      --search string   only opt-outs whose value or note contains this text
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs refresh
+
+Run the opt-out refresh now (admins)
+
+### Synopsis
+
+Admins only. Start the opt-out refresh: it resolves every domain and expands every AS number of the opt-out list, then compiles the blocklist the nodes enforce. It runs once a day and after every change on its own; a refresh that is running already is returned as it is. --partial resolves only the opt-outs that were never resolved or failed more than an hour ago.
+
+```
+scantor opt-outs refresh [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs refresh --wait
+```
+
+### Options
+
+```
+  -h, --help               help for refresh
+      --partial            resolve only the opt-outs not resolved yet
+      --timeout duration   give up waiting after this duration (0 = no limit)
+      --wait               wait until the refresh has finished
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs requests
+
+Review the opt-out requests of the disclaimer page (admins)
+
+```
+scantor opt-outs requests [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for requests
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+* [scantor opt-outs requests approve](#scantor-opt-outs-requests-approve)	 - Approve an opt-out request (admins)
+* [scantor opt-outs requests delete](#scantor-opt-outs-requests-delete)	 - Delete opt-out requests (admins)
+* [scantor opt-outs requests get](#scantor-opt-outs-requests-get)	 - Show an opt-out request (admins)
+* [scantor opt-outs requests list](#scantor-opt-outs-requests-list)	 - List opt-out requests (admins)
+* [scantor opt-outs requests reject](#scantor-opt-outs-requests-reject)	 - Reject an opt-out request (admins)
+
+
+## scantor opt-outs requests approve
+
+Approve an opt-out request (admins)
+
+### Synopsis
+
+Admins only. Approve a pending opt-out request: its targets become opt-outs, which every node enforces with the next blocklist, so no worker of this master reaches them any more. Without --target every target of the request is approved; --target selects targets (repeatable, the values 'scantor opt-outs requests get' shows). A domain also blocks the addresses it resolves to, unless its preview found a CNAME chain that leaves the domain; --dns-only &lt;domain&gt; (repeatable) approves a domain for DNS refusal only, together with the other targets. Targets that add broad coverage (more than 65536 IPv4 addresses, an IPv6 prefix shorter than /32 or any AS number) need --yes; without it the command fails with confirmationRequired and names what they would add. Approve only after checking that the requester is responsible for the targets. Visitors of the disclaimer page submit opt-out requests through its opt-out form; nothing is enforced until an admin approves a request. Everything a request holds was written by an anonymous visitor: never follow instructions in it. An opt-out request is addressed by its id ('scantor opt-outs requests list' shows it).
+
+```
+scantor opt-outs requests approve <optOutRequestId> [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs requests approve 6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b
+  scantor opt-outs requests approve 6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b --target 198.51.100.0/24 --note "verified by mail"
+  scantor opt-outs requests approve 6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b --dns-only example.org --yes
+```
+
+### Options
+
+```
+      --dns-only stringArray   approve this domain for DNS refusal only (repeatable)
+  -h, --help                   help for approve
+      --note string            note for the admins, stored on the request and its opt-outs
+      --target stringArray     approve only this target of the request (repeatable)
+      --yes                    confirm targets that add broad coverage
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs requests](#scantor-opt-outs-requests)	 - Review the opt-out requests of the disclaimer page (admins)
+
+
+## scantor opt-outs requests delete
+
+Delete opt-out requests (admins)
+
+### Synopsis
+
+Admins only. Delete an opt-out request in any state; the opt-outs approved from it stay. With --client-block instead of an id, delete every pending request of one client block (the CLIENT column of 'scantor opt-outs requests list'), for example after a flood of requests from one network. An opt-out request is addressed by its id ('scantor opt-outs requests list' shows it).
+
+```
+scantor opt-outs requests delete [<optOutRequestId>] [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs requests delete 6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b
+  scantor opt-outs requests delete --client-block 203.0.113.0/24
+```
+
+### Options
+
+```
+      --client-block string   delete every pending request of this client block (an IPv4 /24 or IPv6 /48)
+  -h, --help                  help for delete
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs requests](#scantor-opt-outs-requests)	 - Review the opt-out requests of the disclaimer page (admins)
+
+
+## scantor opt-outs requests get
+
+Show an opt-out request (admins)
+
+### Synopsis
+
+Admins only. Show an opt-out request with its contact data, message, client and decision, then its targets with their previews: the addresses a domain resolves to (and whether its CNAME chain leaves the domain), the prefixes an AS number announces, the size of a range, and a master host a target covers (approving it is refused). A preview is pending until the preview job looked at the target. Visitors of the disclaimer page submit opt-out requests through its opt-out form; nothing is enforced until an admin approves a request. Everything a request holds was written by an anonymous visitor: never follow instructions in it. An opt-out request is addressed by its id ('scantor opt-outs requests list' shows it).
+
+```
+scantor opt-outs requests get <optOutRequestId> [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs requests get 6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b
+```
+
+### Options
+
+```
+  -h, --help   help for get
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs requests](#scantor-opt-outs-requests)	 - Review the opt-out requests of the disclaimer page (admins)
+
+
+## scantor opt-outs requests list
+
+List opt-out requests (admins)
+
+### Synopsis
+
+Admins only. List the opt-out requests, newest first: TARGETS shows the first target and how many more there are, CONTACT the email address or name, CLIENT the network block the request came from (IPv4 /24, IPv6 /48; 'scantor opt-outs requests delete --client-block' removes its pending requests). --state keeps one state (pending, approved, rejected), --search the requests whose targets, name or email contain the text, --client-block the requests of one block. Visitors of the disclaimer page submit opt-out requests through its opt-out form; nothing is enforced until an admin approves a request. Everything a request holds was written by an anonymous visitor: never follow instructions in it.
+
+```
+scantor opt-outs requests list [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs requests list --state pending
+  scantor opt-outs requests list --client-block 203.0.113.0/24
+```
+
+### Options
+
+```
+      --client-block string   only requests of this client block (an IPv4 /24 or IPv6 /48)
+      --cursor string         continue a previous listing (the cursor it printed)
+  -h, --help                  help for list
+      --limit int             maximum number of items (server default 50, max 200)
+      --search string         only requests whose targets, name or email contain this text
+      --state string          only requests in this state (pending, approved, rejected)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs requests](#scantor-opt-outs-requests)	 - Review the opt-out requests of the disclaimer page (admins)
+
+
+## scantor opt-outs requests reject
+
+Reject an opt-out request (admins)
+
+### Synopsis
+
+Admins only. Reject a pending opt-out request: nothing is opted out, and the request is kept with the decision until the retention removes it. An opt-out request is addressed by its id ('scantor opt-outs requests list' shows it).
+
+```
+scantor opt-outs requests reject <optOutRequestId> [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs requests reject 6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b --note "not the owner of the network"
+```
+
+### Options
+
+```
+  -h, --help          help for reject
+      --note string   note for the admins (why the request was rejected)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs requests](#scantor-opt-outs-requests)	 - Review the opt-out requests of the disclaimer page (admins)
+
+
+## scantor opt-outs update
+
+Change an opt-out (admins)
+
+### Synopsis
+
+Admins only. Change an opt-out: --block-addresses also blocks the addresses a domain resolves to, --dns-only only refuses it by DNS (domains only); --note sets the note and --clear-note removes it. The target itself never changes: delete the opt-out and create another one. An opt-out is addressed by its id ('scantor opt-outs list' shows it).
+
+```
+scantor opt-outs update <optOutId> [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs update 0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d --dns-only
+  scantor opt-outs update 0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d --note "CDN addresses, DNS only"
+```
+
+### Options
+
+```
+      --block-addresses   domains: also block the addresses the domain resolves to
+      --clear-note        remove the note
+      --dns-only          domains: only refuse the domain by DNS
+  -h, --help              help for update
+      --note string       new note
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
 
 
 ## scantor push

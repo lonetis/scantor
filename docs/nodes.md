@@ -20,6 +20,7 @@ system context is in [architecture](architecture.md). The worker process itself 
    │ reconciler: placement ──► workers{assigned, nodeId}           │
    │             nodes.assignmentsRev++                            │
    │ /api/node/hello · /api/node/assignments · /api/node/status    │
+   │ /api/node/opt-out (the blocklist, §9.4)                       │
    │ /api/registry/token (pull grants for assigned repositories)   │
    └──────────────▲───────────────────────────────▲────────────────┘
                   │ HTTPS, outbound only          │ HTTPS (token realm, called by dockerd)
@@ -32,21 +33,24 @@ system context is in [architecture](architecture.md). The worker process itself 
    │          ── create scantor-w-<workerId> ── CopyToContainer      │
    │             /scantor/scantor ── start                            │
    │          ── node resolver scantor-dns-* (host network, §6.11)   │
+   │          ── netpol helper scantor-netpol-* (opt-out table, §9)  │
    │   workers: task image + injected runtime + connector processes  │
    │            DNS: 127.0.0.11 ─► <worker network gateway>:53       │
    └──────────────────────────────────────────────────────────────────┘
 ```
 
 - The node daemon is **stateless**. Its only inputs are its environment, the Docker engine, the
-  orchestrator's desired set and the daemon overrides that arrive with it (§6.12). It rebuilds its state
-  from container labels whenever it starts, and a new daemon instance starts without overrides.
+  orchestrator's desired set, the daemon overrides and the blocklist descriptor that arrive with it (§6.12, §9.4),
+  and the blocklist it fetches. It rebuilds its state from container labels whenever it starts, and a new daemon
+  instance starts without overrides; it leaves the installed opt-out table and the resolver's opted-out domains in
+  place until its first assignments response tells it the current list.
 - The daemon only ever makes outbound HTTP(S) requests to `SCANTOR_URL`. It listens on no port. The node
   resolver it runs listens only on port 53 of the worker network's gateway address and answers only the
   node's own workers (§6.11).
 - The daemon manages only containers it created itself. It identifies them by the managed labels it set
   (`scantor.managed=true`, `scantor.kind`, `scantor.node=<nodeId>`) plus the name prefix of the kind:
   `scantor-w-` for workers, `scantor-dns-` for the node resolver, `scantor-dnsprobe-` for its probe and
-  `scantor-netpol-` for the egress helper. It never touches any other container on the host. It does not
+  `scantor-netpol-` for the netpol helper. It never touches any other container on the host. It does not
   touch the helper, editor, build and test-run containers that the orchestrator creates on the master either.
 - A node is trusted like the master. It sees everything about the scans placed on it: configs including
   secrets, worker tokens and per-scan AMQP credentials ([architecture](architecture.md) §6.2, zone Z3).
@@ -67,7 +71,7 @@ with the source of every value.
 | `SCANTOR_SECRET` | Built-in node only: input of the token derivation. Never set it on remote nodes. |
 | `SCANTOR_NODE_MAX_WORKERS` | Maximum concurrent workers on this node, reported as `info.maxWorkers`. `0` means "number of CPUs". Overridable (`maxWorkers`, 1–100000, §6.12). |
 | `SCANTOR_NODE_DIND` | `disabled`, `sysbox` or `privileged` (§6.9). |
-| `SCANTOR_NODE_EGRESS_DENY` | Comma-separated CIDRs that workers must not reach (§9), or `none` to disable the helper. An empty value means the default list, as for every variable: compose passes a variable missing from `.env` on as an empty one, which must never switch the metadata blocking off. The node resolver never sends a query to these ranges either, except to the host nameservers and to the upstream and root servers of this environment (§6.11.7); it takes at most 4096 CIDRs, and a longer list leaves the node without a resolver (`failed`, `createFailed`, §6.11.6). |
+| `SCANTOR_NODE_EGRESS_DENY` | Comma-separated CIDRs that workers must not reach (§9.2), or `none` to disable the egress deny chain (the netpol helper still runs while the node holds an opt-out list with prefixes, §9.3). An empty value means the default list, as for every variable: compose passes a variable missing from `.env` on as an empty one, which must never switch the metadata blocking off. The node resolver never sends a query to these ranges either, except to the host nameservers and to the upstream and root servers of this environment (§6.11.7); it takes at most 4096 CIDRs, and a longer list leaves the node without a resolver (`failed`, `createFailed`, §6.11.6). |
 | `SCANTOR_NODE_PIDS_LIMIT` | `PidsLimit` of every worker container. Overridable (`pidsLimit`). |
 | `SCANTOR_NODE_SHM_SIZE` | `ShmSize` (`/dev/shm`) of every worker container. Overridable (`shmSizeBytes`). |
 | `SCANTOR_NODE_NOFILE` | `nofile` soft and hard ulimit of every worker container. Overridable (`nofile`). |
@@ -93,6 +97,11 @@ daemon with exit code 2 when invalid; the others log a warning and keep their de
 of the overridable variables are those of `schemas/daemon-overrides.json`, which the environment and the overrides
 share.
 
+Opt-out enforcement (§9.3, §6.11.10) adds no daemon variable: the blocklist and the enforcement mode
+(`SCANTOR_OPT_OUT_ENFORCEMENT` of the master) arrive with the assignments (§5.3), and nothing about it is a daemon
+override (it is no key of `schemas/daemon-overrides.json`), so neither an admin nor a node operator can switch it
+off for one node; a node that cannot enforce shows it in its report (§9.4).
+
 Everything else comes from the orchestrator, in the hello response `config` and in each assignments response:
 intervals, drain grace, registry host, minimum free disk, the master's endpoint hosts, images, resources, the
 worker environment and the daemon overrides. Node pool, labels and the admin worker limit (`maxWorkers` of the
@@ -100,7 +109,7 @@ node record) are **admin-owned** attributes of the node record (`createNode`/`up
 report them and cannot change them.
 
 The daemon must run as a container with the Docker socket mounted. It uses its own container image as the
-image of the egress helper (§9), of the node resolver and of its probe (§6.11), and its own rootfs to measure
+image of the netpol helper (§9), of the node resolver and of its probe (§6.11), and its own rootfs to measure
 free disk (§7.2). The `scantor` image runs as
 root by default, which is required for the Docker socket. Docker Engine 25 or newer (API ≥ 1.44) is
 required: on an older engine the daemon exits with code 2 at start (§5.1). Docker 29 is the tested
@@ -119,6 +128,7 @@ version.
 | Registry host in image refs | `localhost:${SCANTOR_REGISTRY_PORT}` (the host daemon's loopback) | `SCANTOR_REGISTRY_PUBLIC_HOST` |
 | Worker URLs (`SCANTOR_URL`, AMQP, S3) | internal profile | public profile ([architecture](architecture.md) §8) |
 | DinD | `SCANTOR_BUILTIN_NODE_DIND`. Keep it `disabled`: enabling DinD here makes every user with `canRunPrivileged`, and every member of a group with it, root on the master. | `SCANTOR_NODE_DIND` |
+| Opt-out table (§9.3) | on the bridges of `scantor-sandbox` (primary; master workers and editors) and `scantor-egress` (test runs, git helpers), so test runs are covered and wait for it in strict mode | on the bridge of `scantor-workers` |
 | Max workers | `SCANTOR_BUILTIN_NODE_MAX_WORKERS`, kept small: the master also runs MongoDB, RabbitMQ, RustFS and builds | `SCANTOR_NODE_MAX_WORKERS` (`0` = number of CPUs) |
 | Daemon overrides (§6.12) | survive orchestrator restarts (the built-in daemon keeps its instance); a restart of the `node` service clears them | cleared when the daemon restarts |
 | Placement preference | the scheduler worker prefers it (§12.4) | spread |
@@ -220,9 +230,12 @@ The UI shows both snippets next to a checklist:
      network check (§6.8)           — scantor-workers (remote) / verify scantor-sandbox (built-in); records the
                                       gateway and subnets of the worker network
      resolver manager (§6.11)       — the first loop after the network check; start() never waits for it
-     egress loop (§9)               — apply now, re-apply every 10 min
+     netpol loop (§9)               — egress deny chain and opt-out table: apply now, re-apply every 10 min, on
+                                      a new opt-out list, a bridge change and an event-stream reconnect
+     opt-out fetch loop (§9.4)      — fetches the blocklist when the assignments descriptor names a new revision
      adopt (§6.1)                   — track found containers of this node; no removals before the first assignments response
-     assignments loop (§5.3)        — applies the daemon overrides (§6.12) before the desired set
+     assignments loop (§5.3)        — applies the daemon overrides (§6.12) and the opt-out descriptor (§9.4)
+                                      before the desired set
      reconcile loop (§6)
      status loop (§7)
      docker events watcher          — label=scantor.managed=true, type=container; resolver events of this node
@@ -241,7 +254,8 @@ seconds waits, at most for the settle window of §6.11.
 `POST /api/node/hello` ([api](api.md) §7.1) carries `instanceId`, `version`, `info` and the managed
 containers found at start (`containers[]`, for adoption), plus the optional reports `info.resolver` (the
 resolver report the daemon process already holds from an earlier session, otherwise absent, because the node id
-is unknown before the first hello) and `daemonConfig` (§6.12). On the orchestrator:
+is unknown before the first hello), `info.optOut` (the opt-out report, once this process handled an assignments
+response, §9.4) and `daemonConfig` (§6.12). On the orchestrator:
 
 | Condition | Result |
 |---|---|
@@ -256,7 +270,7 @@ On success the orchestrator sets `instance = {id, version, startedAt, lastSeenAt
 `instanceId` differs from the stored instance (a new daemon process) also clears the node's daemon overrides
 (event `node.daemonOverridesCleared` when they held values); a hello of the same instance keeps them. Every hello
 replaces the stored daemon configuration with its report, or with null without one (§6.12), and `info` with its
-own, so a hello without a resolver report leaves no `info.resolver` behind.
+own, so a hello without a resolver or opt-out report leaves no `info.resolver` or `info.optOut` behind.
 
 `config` fields: `statusIntervalMs` (`SCANTOR_NODE_STATUS_INTERVAL`), `assignmentsWaitSeconds`
 (`SCANTOR_NODE_ASSIGNMENTS_WAIT`), `offlineAfterMs` (`SCANTOR_NODE_OFFLINE_AFTER`), `drainGraceMs`
@@ -309,6 +323,7 @@ loop:
   resp := GET /api/node/assignments?rev=<rev>&wait=<first ? 0 : config.assignmentsWaitSeconds>
   on 409 → stand by or back to hello (§5.2); on 401 → unauthorized mode (§7.4); on error → backoff (keep the last desired set)
   applyOverrides(resp.daemonOverrides)                 // §6.12; before the desired set, so new workers see them
+  setOptOutWant(resp.optOut)                           // §9.4: missing key → keep; null → remove; else fetch or adopt
   desired.store(resp.workers, resp.logRequests); rev = resp.rev; first = false
   trigger reconcile
 ```
@@ -321,6 +336,12 @@ loop:
   is not listed must be stopped and removed (§6.6).
 - The daemon validates every assignment before acting on it (§6.10). An invalid assignment is reported
   as `error` with code `createFailed` and is never created.
+- `optOut` is the blocklist descriptor `{revision, requiredRevision, sha256, enforcement}` or null ([api](api.md)
+  §7.2). Its handling (§9.4): a missing key (an older orchestrator) changes nothing; null drops the held list, so the
+  next netpol pass removes the opt-out table and the node resolver refuses no domain; a descriptor whose `sha256`
+  equals the held list's adopts its `revision` without a fetch; any other revision kicks the fetch loop, which calls
+  `GET /api/node/opt-out` ([api](api.md) §7.5). Until the first response of this daemon process the state is
+  unknown and nothing is removed (§9.4).
 
 ## 6. Reconcile loop
 
@@ -384,6 +405,18 @@ create(d):
   inject(id): PUT /containers/{id}/archive?path=/  (tar: dir scantor/ 0755, file scantor/scantor 0755, uid/gid 0)
   POST /containers/{id}/start   (304 "already started" is success)
 ```
+
+**Opt-out wait (strict mode).** Every start of a worker container waits: before the worker DNS choice (§6.11.5) of a
+new container, before the restart of an exited one (§6.5) and before the start of one found `created` (an adopted
+container, or one a crashed daemon left behind). While the held descriptor says `enforcement: strict` and
+`requiredRevision` is not null, the actor starts the container only when the last successful netpol pass of this
+process applied a revision ≥ `requiredRevision` and rendered every current worker bridge (a recreated worker network
+has a new bridge that the table must name first). Otherwise it waits and retries the step, at most until
+`resolverSettle` after it first waited, and then fails with `createFailed`, detail `optOutNotApplied` (retried with
+the usual backoff, §6.5, and at once when the next pass applies the table or a new descriptor opens the gate without one: `bestEffort`, or a `requiredRevision` that went away or is covered already). A reconnect of the Docker event stream
+voids that coverage until the next pass, since events (a recreated network) may have been missed. Running workers are
+never touched: they keep running when a node later stops enforcing, but a worker that exits there is not started
+again until the node enforces again. `bestEffort` and a null `requiredRevision` never wait.
 
 Runtime injection ([architecture](architecture.md) §4.2): the tar holds the daemon's own executable
 (`/proc/self/exe`, a static linux binary for the node's architecture), read once and cached in memory.
@@ -504,7 +537,8 @@ else:
     crashes += 1
     delay := min(5 s × 2^(crashes−1), 5 min) × uniform(0.9, 1.1)
     state := backoff; nextRestartAt := now + delay
-at nextRestartAt, if still desired with the same specHash: POST /containers/{id}/start; restarts += 1
+at nextRestartAt, if still desired with the same specHash:
+    strict opt-out wait (§6.2), then POST /containers/{id}/start; restarts += 1
 crashes resets to 0 after the container has run 10 min without exiting
 ```
 
@@ -667,7 +701,8 @@ root servers, and in both zdns performs the lookups; mode `disabled` runs no res
   forced, because Docker's `Dns` has no port. Other hosts normally have no route to the gateway address, and the
   resolver answers only sources in the worker network's subnets anyway (REFUSED otherwise), so it is never an open
   resolver.
-- Its own queries leave from the host network namespace, where the egress deny chain (§9) does not apply; the
+- Its own queries leave from the host network namespace, where neither the egress deny chain nor the opt-out table
+  (§9) applies; the
   server guard (§6.11.7) refuses the deny-list ranges and every private range itself, except for the servers the
   node's own configuration names: the host nameservers and the environment's upstream and root servers.
 - Test runs, editors, git helpers and script runs keep Docker's DNS (describe and check containers have no
@@ -681,7 +716,7 @@ daemon log:
 | rootless Docker with RootlessKit `--detach-netns` (the default of current `dockerd-rootless.sh`) | host-network containers join dockerd's own namespace, which does not hold the worker bridges: the bind fails with `bindUnavailable`, and workers keep Docker's DNS | `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` in the environment of the user's `docker.service`; host-network containers then share RootlessKit's namespace ([deployment](deployment.md) §10.1) |
 | a host DNS server bound to `0.0.0.0:53` without `SO_REUSEPORT` (dnsmasq without `bind-interfaces`, unbound, CoreDNS, AdGuard Home, Pi-hole) | `bindInUse`. The other way round, a resolver bound first makes a later wildcard bind of such a server fail | bind the host's DNS server to its own interfaces (dnsmasq `bind-interfaces` or `except-interface=br-*`, unbound `interface:`) |
 | a host firewall that drops traffic from the bridge to the host's port 53 (ufw, an nftables or iptables INPUT policy) | the probe fails: `unreachable`, and new workers keep Docker's DNS | allow it by address, because the bridge name `br-<network id>` differs on every host: `ufw allow from <subnet> to <gateway> port 53 proto udp` and the same with `proto tcp`; the daemon log names subnet and gateway. firewalld's `docker` zone already accepts it |
-| user-namespace remapping (`/info` security option `name=userns`) | a host-network container is refused without `UsernsMode: host` | the daemon sets it for the resolver and for the egress helper on the host network (§9) |
+| user-namespace remapping (`/info` security option `name=userns`) | a host-network container is refused without `UsernsMode: host` | the daemon sets it for the resolver and for the netpol helper on the host network (§9) |
 | Docker-in-Docker workers (§6.9) | containers on user-defined networks of the inner dockerd go through the resolver (the inner embedded DNS forwards from the worker's namespace); containers on the inner default bridge use public DNS | – |
 
 #### 6.11.2 Container spec (kind `resolver`)
@@ -689,7 +724,7 @@ daemon log:
 ```
 name        scantor-dns-<nodeId>-<hash12>                    (hash12: first 12 hex digits of the spec hash)
 labels      ManagedLabels(KindResolver, Identity{Node, SpecHash})  scantor.spec-hash = "sha256:<64 hex>"
-image       the daemon's own image id (self-inspection, as for the egress helper); none → state failed
+image       the daemon's own image id (self-inspection, as for the netpol helper); none → state failed
             (noImage), workers keep Docker's DNS
 Entrypoint  ["/usr/local/bin/scantor"]
 Cmd         ["node", "resolver", "serve", "--spec-hash", "<sha256:…>", "--config", "<compact JSON, §6.11.6>"]
@@ -915,11 +950,12 @@ The router decides per question, in this order:
 3. Exactly `localhost.` → A `127.0.0.1`, AAAA `::1`, otherwise NODATA (local). Names below `localhost.` are not
    special, so a master under `*.localhost` stays resolvable through rule 4 or 5.
 4. A `localNames` entry (exact) → the **local route**: the host nameservers.
-5. A built-in always-local suffix (`localhost`, `internal`, `home.arpa`, `10.in-addr.arpa`, `16.172.in-addr.arpa` …
+5. An opted-out domain or a name below it (label boundary) → **blocked**: NXDOMAIN with EDE 15 (§6.11.10).
+6. A built-in always-local suffix (`localhost`, `internal`, `home.arpa`, `10.in-addr.arpa`, `16.172.in-addr.arpa` …
    `31.172.in-addr.arpa`, `168.192.in-addr.arpa`, `254.169.in-addr.arpa`, `d.f.ip6.arpa`, `8.e.f.ip6.arpa`,
    `9.e.f.ip6.arpa`, `a.e.f.ip6.arpa`, `b.e.f.ip6.arpa`) or a `SCANTOR_NODE_DNS_LOCAL_DOMAINS` entry (suffix on a label
    boundary) → the local route.
-6. Everything else → the engine of the mode.
+7. Everything else → the engine of the mode.
 
 The host nameservers are those Docker gives a host-network container: a copy of the host's `/etc/resolv.conf`
 (systemd-resolved's `127.0.0.53` works), replaced by a daemon-level `dns` setting in `daemon.json`. The resolver
@@ -1114,6 +1150,46 @@ servers; a daemon-level `dns` setting in `daemon.json` gives the resolver usable
 - **A stale resolver** of a node that no longer exists on this engine still holds the gateway: the new node's probe
   sees its answer and reports `failed` with `foreignResolver`; remove it with the command above.
 
+#### 6.11.10 Opt-out domains
+
+The node resolver refuses the domain names of the blocklist ([architecture](architecture.md) §11.11, §9.4): the
+daemon hands it the held list's domains, and every question for such a domain or a name below it gets the blocked
+reply.
+
+- **Transport.** `resolver.Config.OptOutDomains` is never part of `--config` (JSON tag `-`): the daemon appends
+  repeated `--opt-out-domains <a,b,…>` arguments after `--config`, each chunk at most 60 000 bytes
+  (`resolver.OptOutDomainArgs`; `scantor node resolver serve` reads them back with `ParseOptOutDomainArgs` and
+  validates the configuration again). `Normalize` lowercases, strips a trailing dot, sorts and deduplicates the list;
+  `Validate` allows at most 20 000 names (`MaxOptOutDomains`) and 262 144 bytes (Σ length + 1,
+  `MaxOptOutDomainBytes`), each a valid name, which keeps the whole argv far below the kernel's limit. The spec hash
+  covers the list only when it is non-empty (key `optOutDomains`), so resolvers without opt-outs keep their hash.
+- **Replacement.** A change of the domain list changes the spec hash and replaces the resolver blue/green
+  (§6.11.4). The daily address refreshes of the master never touch it; only an added or removed domain opt-out does.
+- **Restart (unknown state).** Until a new daemon process knows the list (its first assignments response with
+  `optOut: null`, or the first successful fetch, §9.4), `resolverConfig` takes the domains of the newest running
+  resolver container of this node (parsed from its `Cmd` next to `listenOf`), so the adopted resolver keeps its spec
+  hash and a daemon restart causes no replacement and no gap; without a running resolver there are none.
+- **Routing.** The rule sits after the probe name, `invalid.`/`onion.`, `localhost.` and the master's endpoint hosts
+  (`localNames`, which stay exempt) and before the local domains and the mode's engine (§6.11.6): the question name,
+  lowercased, or any parent on a label boundary is in the set (`example.org` refuses `a.example.org`, never
+  `badexample.org`).
+- **Answer check.** For questions whose route is the mode's engine (recursive or iterative), never for one routed to
+  the host nameservers (also not when such a question falls back to the mode's servers for lack of a usable host
+  nameserver): after the lookup or cache hit, a reply whose CNAME or DNAME target or any answer owner is opted out
+  (compared as lowercase FQDNs, so mixed-case upstream answers cannot slip through) becomes the blocked reply. A
+  master endpoint host whose CNAME points into an opted-out CDN therefore keeps resolving (the master-host checks of
+  the orchestrator see names only).
+- **Blocked reply.** `NXDOMAIN` with no answer and no authority records; for an EDNS query the reply's one OPT record
+  carries the extended DNS error 15 (Blocked) with the text `opted out`, also after truncation; a query without EDNS
+  gets no OPT. Blocked replies are never cached.
+- **Stats.** `optOutDomains` (the size of the set) and `blocked` (blocked replies since start) in the resolver's
+  stats line and in `info.resolver.stats`.
+- **Not covered.** DNS refusal never gates placement. Workers created while the resolver was not `ready`, test runs,
+  editors and git helpers keep Docker's DNS; task code that queries its own servers (zdns or dnspython with explicit
+  name servers, DoH) bypasses a DNS-only opt-out; and in mode `iterative` the resolver itself queries authoritative
+  servers that may lie inside opted-out prefixes on behalf of workers (it runs on the host network, outside the opt-out
+  table). A domain with address blocking is enforced by the table as well (§9.3).
+
 ### 6.12 Daemon overrides
 
 The **daemon configuration** is what a node daemon runs with: its environment variables (or their defaults) with
@@ -1272,15 +1348,18 @@ Sent every `config.statusIntervalMs` (±10 % jitter), and additionally right aft
 | `diskFreeBytes` | `statfs("/")` of the daemon's own container, `Bavail × Bsize`. A container rootfs is an overlay whose free space is that of the engine's storage filesystem (verified: `df /` in a container shows the host filesystem). That filesystem holds image layers and the writable layers of workers, including their `/tmp/scantor` work roots. |
 | `dindMode` | effective mode (§6.9) |
 | `maxWorkers` | `SCANTOR_NODE_MAX_WORKERS` or its daemon override (§6.12), or `cpus` when 0 |
-| `egressDenyApplied` | result of the last egress helper run (§9) |
+| `egressDenyApplied` | result of the egress part of the last netpol pass (§9.2) |
+| `optOut` | the opt-out table's report (§9.4): `{state, revision, sha256, v4, v6, domains, error, networks, since}`. Omitted until this daemon process handled its first assignments response (§9.4), and by older daemons. |
 | `networkIsolated` | `false` while containers on the node's network can reach each other (§6.8): `scantor-workers` on a remote node, `scantor-egress` on the built-in node. Older daemons omit it. |
 | `resolver` | the node resolver's report (§6.11.5): `{mode, state, address?, kept, error, detail?, since, spec?, ipv6, upstreamOk, stats}`, read from the manager's last published report without a Docker call. Absent before the daemon knows it and from older daemons. |
 
   `arch`, `os`, `kernel`, `hostname` and `dockerVersion` are sent in `hello` (they never change while
   the daemon runs).
 - `daemonConfig` is the daemon configuration with the applied overrides revision and the rejected overrides
-  (§6.12.1). Like `info.resolver` it is optional and parsed separately from the heartbeat: an invalid sub-report is
-  stored as null, never a 400 (§6.12.3).
+  (§6.12.1). Like `info.resolver` and `info.optOut` it is optional and parsed separately from the heartbeat: an
+  invalid sub-report is stored as null, never a 400 (§6.12.3).
+- `info.resolver.stats` carry `optOutDomains` (the opted-out names the serving resolver refuses) and `blocked` (the
+  queries it refused, §6.11.10).
 - `clockOffsetMs`: per response, `sample = serverTime + rtt/2 − localTimeAtResponse`. As in the runtime
   ([runtime](runtime.md) §5.2), the first sample sets the offset and later samples with `rtt ≤ 2000 ms`
   update it with an EWMA (α = 0.2); slower samples, such as an assignments long-poll the server held, are
@@ -1391,35 +1470,96 @@ Planned node maintenance:
 | log rotation | `local` driver per container (§6.3). |
 | image GC | Every 10 min. Candidates are images whose repository is `<config.registry.host>/tasks/*` or whose repository name ends in `/scantor-base-python`, `/scantor-base-js` or `/scantor-base-go`. For each candidate the daemon keeps an in-memory `lastUsed` (set to the daemon start time for images found at start, and refreshed whenever a desired or existing container references the image). Candidates not referenced by any existing container and unused for `SCANTOR_NODE_IMAGE_RETENTION` are removed with `DELETE /images/{id}?noprune=false` (never `force`). |
 | emergency GC | When `diskFreeBytes < config.minFreeDiskBytes`, the GC runs immediately with retention 0 for unreferenced candidates. At most once per 5 min. |
-| what is never touched | Images not matching the patterns (among them the daemon's own image, which the node resolver, its probe and the egress helper run), volumes, networks, build cache, and on the master the draft images `tasks/<taskId>:draft-*` and the script images `scripts/<scriptId>:<packSha256>` (neither matches the patterns; the orchestrator's GC handles both, [tasks](tasks.md), [scripts](scripts.md) §6.8), and the script-run containers `scantor-s-*` (kind `scriptRun`; the daemon reconciles only kind `worker`, and only the resolver manager handles kinds `resolver` and `resolverProbe`, §6.11.4). |
+| what is never touched | Images not matching the patterns (among them the daemon's own image, which the node resolver, its probe and the netpol helper run), volumes, networks, build cache, and on the master the draft images `tasks/<taskId>:draft-*` and the script images `scripts/<scriptId>:<packSha256>` (neither matches the patterns; the orchestrator's GC handles both, [tasks](tasks.md), [scripts](scripts.md) §6.8), and the script-run containers `scantor-s-*` (kind `scriptRun`; the daemon reconciles only kind `worker`, and only the resolver manager handles kinds `resolver` and `resolverProbe`, §6.11.4). |
 
 On the master, task images built by the task pipeline are tagged
 `localhost:${SCANTOR_REGISTRY_PORT}/tasks/<taskId>:<revisionId>` and already exist locally, so the
 built-in node never pulls them. The image GC may remove them later; they stay in the registry and are
 pulled again when needed.
 
-## 9. Egress deny helper
+## 9. Network policy helper: egress deny list and opt-out table
 
-Workers must not reach cloud metadata endpoints or other operator-chosen ranges. On the master the same
-rule also covers editors, test runs, workspace helpers and BuildKit `RUN` steps, because the rule is
-host-wide. The daemon applies `SCANTOR_NODE_EGRESS_DENY` (cloud metadata ranges; the list shipped in
-`.env.example` covers link-local IPv4, the AWS IPv6 metadata address and the Alibaba metadata address) with a one-shot helper container, at start and
-every 10 min, because host firewall reloads can flush rules.
+The daemon enforces two network policies on its worker networks with one one-shot helper container, the **netpol
+helper**: the egress deny chain of `SCANTOR_NODE_EGRESS_DENY` (§9.2) and the opt-out table of the blocklist (§9.3,
+[architecture](architecture.md) §11.11). A **pass** builds one JSON document, runs the helper with it on stdin and reads
+one JSON result line from the helper's log. The netpol loop runs a pass at session start, every 10 min after a
+successful pass (host firewall reloads can flush rules), on a kick (a new held opt-out list, a change of the worker
+bridges, every reconnect of the Docker event stream: a restarted rootless `dockerd` has a new network namespace without
+the table and unchanged bridge names), and after a failed pass with backoff from 5 s to 2 min. With an empty deny list
+and no held opt-out list a pass removes a leftover table once in this daemon process (`disabled`); later passes skip the
+helper until a list or a deny list appears, so an idle node does not start a container every 10 minutes.
+`SCANTOR_NODE_EGRESS_DENY=none` therefore no longer keeps the privileged helper from starting while the node holds an
+opt-out list with prefixes ([security](security.md) SB-4).
+
+### 9.1 Command and stdin
 
 Helper container (managed labels, kind `egressHelper`):
 
 ```
-docker run --rm --name scantor-netpol-<nodeId> \
+docker run --rm -i --name scantor-netpol-<nodeId> \
   --network host --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW \
   --security-opt no-new-privileges --read-only --tmpfs /run:size=1m --user 0:0 \
   --log-driver local --log-opt max-size=1m --log-opt max-file=1 --log-opt compress=false \
   [--userns host] \
   --mount type=bind,source=/run/xtables.lock,target=/run/xtables.lock \
   --label scantor.managed=true --label scantor.kind=egressHelper --label scantor.node=<nodeId> … \
-  --entrypoint /usr/local/bin/scantor <own image id> node egress-apply --deny 169.254.0.0/16,fd00:ec2::254/128,100.100.100.200/32
+  --entrypoint /usr/local/bin/scantor <own image id> node netpol-apply  < input.json
 ```
 
-`scantor node egress-apply` (hidden subcommand) does the following:
+The daemon creates it with `OpenStdin`, `StdinOnce` and `AttachStdin`, attaches to its stdin before
+`ContainerStart`, and writes the document after the start with a write deadline of the helper timeout, then
+half-closes; the attach connection closes only after the container exited, and the result comes from its logs
+(`ContainerLogs`). A stuck write never stalls the loop beyond the timeout, and a write error after the helper already
+exited is only logged (the result line decides). `scantor node netpol-apply` (hidden, no flags) decodes **exactly one**
+JSON value of at most 64 MiB from stdin and never waits for EOF, because a hijacked Docker connection cannot always
+half-close; it prints one JSON line and exits 0, also when the result reports failures (exit 2 only for unreadable
+stdin). It replaces the former `node egress-apply --deny <csv>`, whose argv could not carry an opt-out list.
+
+Input:
+
+```json
+{"v":1,"egressDeny":["169.254.0.0/16","fd00:ec2::254/128"],"optOutMode":"apply","optOut":{"revision":7,"sha256":"952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d","primary":"br-1a2b3c4d5e6f","interfaces":["br-1a2b3c4d5e6f"],"exempt4":["203.0.113.10/32"],"exempt6":[],"dns4":["198.51.100.53/32"],"dns6":[],"v4":["192.0.2.0/24","198.51.100.7/32"],"v6":["2001:db8::/32"]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `v` | `1` |
+| `egressDeny` | the CIDRs of `SCANTOR_NODE_EGRESS_DENY`; empty skips the egress part (result `egress: null`) |
+| `optOutMode` | `apply` (install `optOut`), `remove` (delete the table) or `keep` (no `nft` call at all) |
+| `optOut` | set exactly when the mode is `apply`: the blocklist's `revision` and `sha256`, `primary` (the bridge of the node's own worker network, which must exist), `interfaces` (every worker bridge, `primary` included, sorted; names that do not exist yet are rendered anyway, since an `ifname` set matches an interface that appears later), `exempt4`/`exempt6` (addresses never rejected, on any port, §9.5), `dns4`/`dns6` (addresses to which only DNS, TCP and UDP port 53, is never rejected, §9.5), `v4`/`v6` (the canonical prefixes of the held list) |
+
+Result (one line on stdout):
+
+```json
+{"egress":{"applied":true,"families":{"ipv4":"iptables-nft","ipv6":"ip6tables-nft"},"errors":[]},"optOut":{"state":"applied","revision":7,"sha256":"952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d","v4":2,"v6":1}}
+```
+
+`optOut.state` is `applied`, `failed` or `disabled`, or empty for `keep`; `error` is one of the codes of §9.4 and
+`detail` (at most 256 bytes, the first line of `nft`'s output) is logged by the daemon and never reported. A document
+that does not decode, has another `v`, an unknown mode, or `optOut` set against the mode answers
+`{egress: null, optOut: {state: failed, error: invalidInput}}`.
+
+- `/run/xtables.lock`: iptables-legacy opens this lock with `O_CREAT` and exits fatally when it cannot,
+  so the read-only helper gets a small tmpfs at `/run`. The host's lock file is bind-mounted over it, so
+  the helper's legacy calls serialize with dockerd's own (`iptables --wait`); concurrent legacy table
+  replaces can otherwise lose rules. The bind is a `type=bind` mount, which never creates a missing
+  source (`-v` would create a directory on the host). When the host has no lock file, ContainerCreate
+  fails with "bind source path does not exist"; then no legacy iptables has run on the host since boot,
+  and the daemon creates the helper again without the bind. iptables-nft and nft take no lock.
+- The helper image is the daemon's own image (resolved by inspecting its own container), so no extra image is
+  pulled; it ships `iptables`, `iptables-legacy` and `nftables`. If self-inspection fails, no pass runs:
+  `egressDenyApplied: false`, and the opt-out report is `failed` with `skipped` while a list with prefixes is held.
+- The helper logs with the `local` driver whatever the engine's default (`container.OneShotLogConfig`, as the
+  resolver probe, §6.11.3), because the daemon reads its result from its logs. Under user-namespace remapping
+  (`/info` security option `name=userns`) a host-network helper gets `UsernsMode: host` (`--userns host`), which
+  Docker requires for host-network containers there.
+
+### 9.2 Egress deny chain
+
+Workers must not reach cloud metadata endpoints or other operator-chosen ranges. On the master the same rule also
+covers editors, test runs, workspace helpers and BuildKit `RUN` steps, because the rule is host-wide.
+`SCANTOR_NODE_EGRESS_DENY` (cloud metadata ranges; the list shipped in `.env.example` covers link-local IPv4, the AWS
+IPv6 metadata address and the Alibaba metadata address) is applied by the egress part of every pass:
 
 ```
 for family in (ipv4: iptables, ipv6: ip6tables) with at least one CIDR of that family:
@@ -1431,7 +1571,7 @@ for family in (ipv4: iptables, ipv6: ip6tables) with at least one CIDR of that f
   if `<backend> -w -S SCANTOR-EGRESS` does not list exactly rules (in order):
     <backend>-restore -w --noflush  <<  "*filter", ":SCANTOR-EGRESS - [0:0]", rules…, "COMMIT"
   -C DOCKER-USER -j SCANTOR-EGRESS || -I DOCKER-USER 1 -j SCANTOR-EGRESS
-print {"applied": bool, "families": {...}, "errors": [...]} on stdout
+result.egress := {"applied": bool, "families": {...}, "errors": [...]}
 ```
 
 - The chain is replaced in **one transaction** and is never empty while `DOCKER-USER` jumps to it.
@@ -1455,23 +1595,210 @@ print {"applied": bool, "families": {...}, "errors": [...]} on stdout
   denied ranges on the host instead.
   Known cases where it fails: Docker's experimental nftables firewall backend (no `DOCKER-USER` chain),
   rootless Docker, and IPv6 disabled in Docker (IPv6 CIDRs are then reported as not applied).
-- `/run/xtables.lock`: iptables-legacy opens this lock with `O_CREAT` and exits fatally when it cannot,
-  so the read-only helper gets a small tmpfs at `/run`. The host's lock file is bind-mounted over it, so
-  the helper's legacy calls serialize with dockerd's own (`iptables --wait`); concurrent legacy table
-  replaces can otherwise lose rules. The bind is a `type=bind` mount, which never creates a missing
-  source (`-v` would create a directory on the host). When the host has no lock file, ContainerCreate
-  fails with "bind source path does not exist"; then no legacy iptables has run on the host since boot,
-  and the daemon creates the helper again without the bind. iptables-nft takes no lock.
-- The helper image is the daemon's own image (resolved by inspecting its own container), so no extra
-  image is pulled. If self-inspection fails, the helper is skipped and `egressDenyApplied: false`.
-- The helper logs with the `local` driver whatever the engine's default (`container.OneShotLogConfig`, as the
-  resolver probe, §6.11.3), because the daemon reads its result from its logs. Under user-namespace remapping
-  (`/info` security option `name=userns`) a host-network helper gets `UsernsMode: host` (`--userns host`), which
-  Docker requires for host-network containers there.
+- `none` switches only this chain off; an empty value keeps the shipped list (§2).
 - Operators of internet-only nodes may add RFC 1918 ranges. That also blocks a master on a private
   network, so they must be added only when the master is reached through a public address.
 - On cloud VMs, also set the instance metadata hop limit to 1 (AWS IMDSv2). This is a second layer
   independent of Docker.
+
+### 9.3 Opt-out table
+
+The blocklist's prefixes are enforced by the nftables table `inet scantor_optout`, independent of the iptables
+backend Docker uses (its own table at the `forward` hook). For `apply` the helper first validates the input
+(`parseNetpolOptOut`, before `nft` ever runs, because the helper runs as root with `NET_ADMIN` in the host
+network namespace and its input is rendered into `nft -f -`): every interface name and `primary` match
+`^[A-Za-z0-9_.-]{1,15}$` and `primary` is among `interfaces`; every `v4`, `v6`, exempt and DNS entry parses as a
+prefix (an entry without `/` as a full-length one), is masked and has the family of its field; at most 200 000
+prefixes in `v4` and `v6` together and 1024 entries in each of `exempt4`, `exempt6`, `dns4` and `dns6`; `sha256` is 64
+lowercase hex digits. Any violation is `invalidInput` and `nft` is not run. Then `primary` must exist in the helper's network namespace
+(`net.InterfaceByName`), else the pass reports `bridgeNotFound` and leaves the table untouched; other missing names
+are rendered anyway.
+
+The renderer (`renderOptOut`) sorts and merges `v4`, `v6`, `exempt4`, `exempt6`, `dns4` and `dns6` each into disjoint
+ranges (adjacent and overlapping entries merged, since `nft` refuses overlapping interval elements) and renders a
+range as `a-b`, a single address as `a`, ascending; a set without elements has no `elements` line; interface names are quoted in input order.
+The ruleset is one transaction (`nft -f -` applies a file atomically: create if missing, delete, define), so the table
+never disappears between two passes:
+
+```
+table inet scantor_optout
+delete table inet scantor_optout
+table inet scantor_optout {
+	set ifs {
+		type ifname
+		elements = { "br-1a2b3c4d5e6f" }
+	}
+	set exempt4 {
+		type ipv4_addr
+		flags interval
+		elements = { 203.0.113.10 }
+	}
+	set exempt6 {
+		type ipv6_addr
+		flags interval
+	}
+	set dns4 {
+		type ipv4_addr
+		flags interval
+		elements = { 198.51.100.53 }
+	}
+	set dns6 {
+		type ipv6_addr
+		flags interval
+	}
+	set v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 192.0.2.0-192.0.2.255, 198.51.100.7 }
+	}
+	set v6 {
+		type ipv6_addr
+		flags interval
+		elements = { 2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff }
+	}
+	chain forward {
+		type filter hook forward priority filter - 10; policy accept;
+		iifname != @ifs accept
+		ct direction reply accept
+		ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept
+		ip6 daddr @dns6 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @v4 ip daddr != @exempt4 counter reject with icmpx type admin-prohibited
+		ip6 daddr @v6 ip6 daddr != @exempt6 counter reject with icmpx type admin-prohibited
+	}
+}
+```
+
+Semantics:
+
+- `accept` ends only this base chain; Docker's own chains at the forward hook still run, so the table only ever
+  rejects more, never less.
+- Traffic that does not enter from a worker bridge passes, and so do conntrack replies (also a worker's replies to
+  an inbound connection) and DNS (TCP and UDP port 53) to the host nameservers of `dns4`/`dns6`. Every other packet
+  from a worker bridge to an opted-out address outside the exempt sets is rejected with ICMP administratively
+  prohibited (`EHOSTUNREACH`, errno 113, "No route to host" for the task), including packets without a conntrack
+  entry (`ct state invalid` or `untracked`, such as a raw FIN or RST of a task with `NET_RAW`), because
+  `ct direction` does not match them.
+- The `counter`s show the rejections in `nft list table inet scantor_optout`.
+- The kernel rate-limits ICMP errors per destination (`net.ipv4.icmp_ratelimit`, `icmp_msgs_per_sec`): beyond a burst
+  a worker sees a silent drop (a connect timeout) instead of an immediate `EHOSTUNREACH`.
+- One interval-set lookup per packet, whatever the number of prefixes; 100 000 elements apply in well under the
+  helper timeout.
+
+Removal (`remove`) is exactly `table inet scantor_optout` and `delete table inet scantor_optout` (create if missing,
+then delete, so it never fails for a missing table); `keep` makes no `nft` call. The daemon chooses the mode per pass:
+`keep` while the list is unknown (below) or no primary bridge is known (then `failed`/`noBridge`; the egress part
+still runs), `remove` while no list is held or the held list has neither IPv4 nor IPv6 prefixes (a domain-only list
+needs no table: the node resolver enforces it, §6.11.10), and `apply` otherwise.
+
+### 9.4 List, report and error codes
+
+**Known state.** A new daemon process does not know the list until it handled an assignments response: until then
+every pass runs with `keep` (the table of the previous process stays, also while the orchestrator is unreachable),
+`info.optOut` is omitted from hello and status, and the node resolver keeps the domains of its running container
+(§6.11.10). The state becomes known when an assignments response carries `optOut: null`, when the first fetch for a
+descriptor succeeds, or when a descriptor's `sha256` equals a held list's. Only an explicit null removes the table; a
+missing key (an older orchestrator) keeps it.
+
+**Fetch.** The fetch loop (one per session) calls `GET /api/node/opt-out` ([api](api.md) §7.5) when the descriptor's
+`sha256` differs from the held list's (a new `revision` with the same `sha256` is adopted without a fetch); a fetched
+list whose `sha256` is not the descriptor's is retried with backoff.
+It validates the list (every prefix canonical and of its family, every domain a lowercase name, at most 200 000
+prefixes, 20 000 domains and 262 144 domain bytes) and keeps it at daemon level, across sessions. On success it kicks
+the netpol loop, and the resolver when the domain list changed. A fetch or validation failure keeps the held list,
+records `fetchFailed` or `tooLarge` for the next report and retries with backoff from 5 s to 2 min.
+
+**Report** `info.optOut` in hello and status ([api](api.md) §7.3): `{state, revision, sha256, v4, v6, domains, error,
+networks, since}`. `revision` and `sha256` are those of the list the kernel table enforces (null before this process
+applied one); `v4`, `v6` and `domains` count the held list; `networks` are the worker networks whose bridges the
+applied table matches (sorted; the built-in node's must include `scantor-egress` before test runs pass the strict gate, [architecture](architecture.md) §11.11);
+`since` changes only when `state` or `error` changes.
+
+| Condition | Report |
+|---|---|
+| not known yet (no assignments response in this process) | omitted |
+| not known after a non-null descriptor whose first fetch failed | `failed`, `error` `fetchFailed` or `tooLarge`, `revision` null |
+| `apply` succeeded | `applied` with the list's `revision` and `sha256`, `error` = a pending fetch error or null, `networks` = the networks of the rendered bridges |
+| `remove` with a held domain-only list (success or failure; a failure's detail is logged once at info) | `applied` with the held `revision` and `sha256`, `v4: 0`, `v6: 0`, `networks: []` |
+| `remove` without a held list, success | `disabled`, `revision` and `sha256` null, counts 0, `networks: []` |
+| `remove` without a held list, failure, and this process never applied a table | `disabled`, `error` null (the detail logged once at info; no further removal attempts in this process) |
+| `remove` without a held list, failure, after this process applied a table | `failed`, `error` `noNft` or `nftFailed`, `revision` null; retried with backoff |
+| `apply` failed (`nftFailed`, `noNft`, `bridgeNotFound`, `invalidInput`), the helper failed (`helperFailed`), `skipped`, `noBridge` | `failed`, `revision` = the last revision this process applied, or null |
+| a pending fetch or validation error while the held list is applied | `applied` with the enforced `revision` unchanged and `error` `fetchFailed` or `tooLarge` ("stale") |
+
+| Code | Meaning | Usual cause |
+|---|---|---|
+| `noNft` | `nft` was not found | a daemon image without `nftables` |
+| `nftFailed` | `nft -f -` exited non-zero | no `nf_tables` kernel support, a refused element, another firewall tool holding the ruleset |
+| `bridgeNotFound` | the primary worker bridge does not exist in the helper's network namespace | rootless Docker with RootlessKit's detached network namespace (`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` fixes it) |
+| `noBridge` | the daemon knows no bridge of its worker network | a worker network on another driver, or not yet inspected |
+| `invalidInput` | the helper refused its input | a daemon bug; nothing was applied |
+| `helperFailed` | the helper container could not run or printed no result | Docker errors, a timeout |
+| `skipped` | no pass ran | the daemon could not inspect its own container |
+| `fetchFailed` | the newest list could not be fetched | the orchestrator is unreachable; with `applied` the previous list is enforced |
+| `tooLarge` | the newest list failed validation | a list beyond the node-side bounds; with `applied` the previous list is enforced |
+
+A node reports `failed` only while it holds a list with prefixes or cannot remove a table it applied itself, so the
+nodes of a deployment without opt-outs never warn. The orchestrator records `node.optOutFailed` when `state` becomes
+`failed` and `node.optOutApplied` when it is `applied` again after `failed`, keyed on `state` only (an `error` next to
+`applied` records nothing); the dashboard shows "Opt-out list not applied" or "Opt-out list stale" on the node.
+The first failure of a pass and every change of its reason are logged at error level while the descriptor says
+`strict`, else at warn, with the detail and, under rootless Docker, the hint about the detached network namespace;
+repeats are logged at debug, a recovery at info.
+
+**Gates** ([api](api.md) §7.2; §12.3): placement in strict mode uses a node only while its report is `applied` with
+`revision` ≥ `requiredRevision` (a stale report still enforces its revision, so a missing addition gates and a
+removal never does), and the daemon's own start wait (§6.2: creates, restarts and starts of created containers)
+covers the windows placement cannot see. Test runs use the built-in node's report only while that node is `online`,
+its `lastSeenAt` is within `SCANTOR_NODE_OFFLINE_AFTER` and not older than the orchestrator process's start (a master
+reboot leaves the last report of the previous boot behind); they defer for up to 120 s before anything opens and
+check again right before the container starts, waiting up to another 120 s in the job. A daemon of the
+previous minor version sends no `info.optOut` and is not eligible while `requiredRevision` is not null in strict mode.
+
+### 9.5 Scope: bridges, exempt addresses and what is not covered
+
+**Bridges.** When the daemon checks its worker networks (§6.8) it also records the bridge interface of each:
+`com.docker.network.bridge.name` when set, else `br-` + the first 12 characters of the network id (the `bridge`
+driver only). A remote node has one, `scantor-workers` (primary); the built-in node has `scantor-sandbox` (primary:
+master workers and editors) and `scantor-egress` (test runs and git helpers; contributes nothing while it is missing).
+A change of the bridge set kicks a pass, and a worker start waits in strict mode until the table names the current
+bridges (§6.2).
+
+**Exempt addresses** (`exempt4`/`exempt6`, never rejected on any port; recomputed for every pass, IPv4 and IPv6 split
+after unmapping, each a /32 or /128, at most 1024 per family): the hosts of the daemon's `SCANTOR_URL`, of the hello's
+`config.endpointHosts` (API, AMQP, S3, data sources) and of `config.registry.host` (port stripped), resolved through
+the daemon's resolver with a 5 s timeout (IP literals as they are); the union of the fresh result and the last
+successful addresses of each host, so a transient lookup failure never drops a host for 10 minutes.
+
+**Nameservers** (`dns4`/`dns6`, accepted only for DNS, TCP and UDP port 53; recomputed like the exempt addresses): the
+host nameservers that Docker's embedded DNS dials from the container namespace across the worker bridge for test
+runs, editors and workers created before the resolver was ready: the non-loopback `hostNameservers` of the serving
+resolver's stats, and the servers of the `# ExtServers: [...]` comment Docker writes into the daemon container's
+`/etc/resolv.conf` (entries `host(<ip>)` or `<ip>`; loopback dropped), plus its non-loopback `nameserver` lines.
+Only port 53 passes, because Docker falls back to the public `8.8.8.8` and `8.8.4.4` as host nameservers: an exemption
+on every port would let task code reach an opted-out public resolver directly. Other traffic to a nameserver inside
+an opted-out prefix is rejected like any opted-out address.
+
+The node resolver's upstream servers (environment and overrides) and root servers are neither: the resolver queries
+them from the host network namespace, which the table never sees, so an exemption would only let task code reach
+them directly.
+
+The orchestrator also subtracts the master hosts' addresses from every compiled list, so the exempt sets are a second
+line ([security](security.md) OPT-3).
+
+**Not covered:**
+
+- host-network containers and the host itself (the node resolver, the netpol helper, the daemon), and BuildKit `RUN`
+  steps on the master (the daemon's build network has no bridge in the set);
+- in mode `iterative`, the node resolver's own queries to authoritative servers that lie in opted-out prefixes, on
+  behalf of workers;
+- task code with its own DNS servers or DoH against a DNS-only opt-out (§6.11.10);
+- running containers of a node that later fails: placement and the start wait keep new workers off it, but healthy
+  workers never move (one that exits is not started again until the node enforces again, §6.2);
+- after an external `nft flush ruleset` (`nftables.service`, a firewall reload) the table is gone until the next pass,
+  and the report stays `applied` for up to the netpol interval;
+- daemons of the previous minor version (no table at all; not eligible in strict mode);
+- bundle runs and a local `scantor dev run`, which run outside every node (`scantor dev run --remote` and the
+  editor's `dev run` are test runs on `scantor-egress`, covered by the built-in node's table).
 
 ## 10. Registry access for nodes
 
@@ -1604,12 +1931,21 @@ removed the last remaining candidates. These reasons are the `workersPending` re
 | 2 | `node.info.os == revision.platform.os` and `node.info.arch == revision.platform.arch` | `archMismatch` |
 | 3 | `node.pool == settings.nodeSelector.pool` and `node.labels ⊇ settings.nodeSelector.labels` | `selectorMismatch` |
 | 4 | privileged revision: `node.info.dindMode != disabled` (non-privileged revisions pass every node) | `dindUnavailable` |
-| 5 | `node.info.diskFreeBytes ≥ SCANTOR_NODE_MIN_FREE_DISK` | `diskLow` |
-| 6 | `used.slots + 1 ≤ cap.slots` and `used.cpu + w.cpu ≤ cap.cpu` and `used.mem + w.mem ≤ cap.mem` | `insufficientCapacity` |
-| 7 | pull limit: `has(node, w.digest)` or `pullsInFlight(w.digest) < SCANTOR_PLACEMENT_MAX_CONCURRENT_PULLS` | `pullLimit` |
+| 5 | opt-out enforcement (§9.4): `requiredRevision` is null (`bestEffort`, no compiled address, or no blocklist), or `node.info.optOut.state == applied` and `node.info.optOut.revision ≥ requiredRevision` | `optOutNotApplied` |
+| 6 | `node.info.diskFreeBytes ≥ SCANTOR_NODE_MIN_FREE_DISK` | `diskLow` |
+| 7 | `used.slots + 1 ≤ cap.slots` and `used.cpu + w.cpu ≤ cap.cpu` and `used.mem + w.mem ≤ cap.mem` | `insufficientCapacity` |
+| 8 | pull limit: `has(node, w.digest)` or `pullsInFlight(w.digest) < SCANTOR_PLACEMENT_MAX_CONCURRENT_PULLS` | `pullLimit` |
 
 `pullsInFlight(d)` = workers in state `assigned` or `pulling` with `spec.digest == d` on nodes where
 `has(node, d)` is false.
+
+`requiredRevision` is read once per placement pass from the blocklist descriptor (`requiredRevisionFor`: null unless
+`SCANTOR_OPT_OUT_ENFORCEMENT=strict` and the blocklist holds addresses). Filter 5 sits after the arch, selector and
+DinD filters, so `optOutNotApplied` is recorded only when the nodes that otherwise match do not enforce the list
+(message "no matching node enforces the current opt-out list"); a node without `info.optOut` (a previous-minor
+daemon, or one that has not reported since its restart) does not pass while something is required. Placed workers
+never move when their node stops enforcing; the daemon's create wait (§6.2) keeps new containers off uncovered
+bridges.
 
 ### 12.4 Scoring
 
@@ -1725,7 +2061,7 @@ reached" or "the worker limit of the group is reached", the wording of the dashb
 | daemon logs 409 `nodeInstanceConflict` or "standing by" | two daemons run with one token (§5.2); stop one of them |
 | `imagePullFailed` | realm reachability from the node host (§10.1), registry TLS trust (§10.3), `insufficient_scope` (the worker is not assigned to the node) |
 | `crashLoop` with `oomKilled: true` | raise `resources.memoryMiB` per process, or lower `processes` |
-| `egressDenyApplied: false` | daemon warn log: firewall backend, rootless Docker, IPv6 |
+| `egressDenyApplied: false` | daemon warn log: firewall backend, rootless Docker, IPv6 (§9.2) |
 | `networkIsolated: false` | `SCANTOR_ALLOW_UNISOLATED_NETWORKS` on a daemon that cannot disable inter-container traffic (§6.8); load `br_netfilter` as root and remove the network, so it is created again isolated |
 | workers `createFailed` "cannot restrict inter-container communication" | rootless Docker without `br_netfilter` (§6.8): load the module or set `SCANTOR_ALLOW_UNISOLATED_NETWORKS=true` |
 | `clockSkew` | NTP on the node host |
@@ -1743,6 +2079,13 @@ reached" or "the worker limit of the group is reached", the wording of the dashb
 | PATCH of daemon overrides answers 409 `daemonOverridesUnavailable` | `details.reason`: `noInstance` (no daemon connected yet), `notReported` (no valid daemon configuration of the current instance: an older daemon, a report the orchestrator stored as null, which its log names, or a daemon still connecting), `notAllowed` (`details.keys` are outside `SCANTOR_NODE_OVERRIDES`) |
 | PATCH or DELETE of daemon overrides answers 409 `invalidState` | other writes changed the overrides three times in a row while the request merged its patch; try again |
 | a daemon override of `dns.upstreams` or `dns.rootServers` is refused | a private or special-purpose server (400 from the API, or rejected by the daemon for an address inside its `SCANTOR_NODE_EGRESS_DENY`): only `SCANTOR_NODE_DNS_UPSTREAMS` and `SCANTOR_NODE_DNS_ROOT_SERVERS` on the node may name one (§6.12.2) |
+| workers stay pending with `optOutNotApplied` | `getOptOutBlocklist` (`scantor opt-outs blocklist`): which nodes enforce `requiredRevision`; the node's `info.optOut.error` (§9.4); a node without a report has just started and not learnt the list yet, or runs a previous-minor daemon (upgrade it) |
+| `info.optOut` `failed`, `bridgeNotFound` | rootless Docker with RootlessKit's detached network namespace: set `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` for the user's `docker.service`, or run the master with `SCANTOR_OPT_OUT_ENFORCEMENT=bestEffort` and accept that this node does not enforce |
+| `info.optOut` `failed`, `nftFailed` or `noNft` | the daemon log has `nft`'s first line: no `nf_tables` in the kernel (`modprobe nf_tables`), another tool flushing the ruleset, or an image without `nftables` |
+| `info.optOut` `applied` with `fetchFailed` or `tooLarge` (stale) | the previous list is still enforced; the daemon cannot fetch or accept the newest one (`GET /api/node/opt-out` reachability, the node-side bounds of §9.4) |
+| workers `createFailed`, detail `optOutNotApplied` | strict mode: the table does not yet cover the current bridges at the required revision (§6.2); see the `info.optOut` rows above |
+| a worker's connection to an opted-out address times out instead of failing at once | the kernel's ICMP rate limit (§9.3); `nft list table inet scantor_optout` shows the rule's counter |
+| an opted-out name still resolves in a worker | the worker uses Docker's DNS (created while the resolver was not `ready`) or its own DNS servers; `info.resolver.stats.optOutDomains` shows what the resolver refuses (§6.11.10) |
 | the daemon configuration warns "the daemon configuration report is truncated" | the node has more CA certificates, deny CIDRs or warnings than the report lists (§6.12.1); the daemon applies all of them |
 
 ## 14. Decisions made in this document
@@ -1822,6 +2165,17 @@ lead review:
     instead of borrowing a member's, so the members of a group share one limit whoever starts the scans, and one
     member's personal limit or permission never applies to group work. A space that no longer exists is not
     placeable rather than unlimited, because its owner can no longer be asked or charged.
+23. **Opt-outs are enforced by an nftables table on the worker bridges, applied by the existing helper** (§9,
+    [architecture](architecture.md) D30): an `inet` table with interval sets matches IPv4 and IPv6 in one lookup per
+    packet whatever the number of prefixes and replaces atomically with `nft -f -`, independent of whether Docker uses
+    iptables-nft or iptables-legacy; matching `iifname` of the worker bridges covers every container on them and
+    leaves the host and the platform's own traffic alone. The helper stays one container kind with its hardening,
+    but takes its input on stdin, because an opt-out list does not fit an argv. The daemon fetches the list apart from
+    the long-poll, keeps it across sessions, and errs towards enforcement: a restart keeps the installed table and the
+    resolver's domains until the first assignments response, a fetch failure keeps the previous list (`applied`, stale),
+    and in strict mode a worker is created only on bridges the table already covers. Domain refusal lives in the node
+    resolver (§6.11.10) and never gates; it is passed as argv chunks outside `--config`, so the resolver is replaced
+    only when the domain list changes.
 
 ## 15. Backbone change requests (written here as if applied)
 
@@ -1844,11 +2198,13 @@ lead review:
 | Separate builder nodes | A node capability flag (`info.builder`) and a job kind dispatched through assignments; the daemon already runs arbitrary containers by spec. |
 | WebSocket or HTTP/2 push instead of long-poll | The assignments endpoint is idempotent and revisioned (`rev`), so a push channel can carry the same payload. |
 | Measured-usage placement | Status reports could carry container stats (`/containers/{id}/stats`); the score function is the only place to change. |
-| nftables egress backend | `egress-apply` already detects the backend; an nftables implementation can be added behind the same command. |
+| nftables egress backend | The netpol helper already runs `nft` for the opt-out table and detects the iptables backend for the egress chain; the egress deny list could move into the same nftables table behind the same command. |
 | Additional DinD runtimes (rootless DinD, gVisor) | `SCANTOR_NODE_DIND` is an enum mapped to a container profile in §6.9. |
 | Pull-through cache on nodes | Assignments carry digests, so a node-local registry mirror can serve them without protocol changes. |
 | Node labels reported by the daemon (auto-labels such as GPU, region) | `info` is free-form; placement could match `nodeSelector.labels` against `labels ∪ info.autoLabels`. |
 | Encrypted upstream servers (DNS over TLS or HTTPS) | The resolver's configuration is a strict, hashed JSON document; a new upstream kind is a new field, and the spec hash replaces running resolvers blue/green. |
 | Test runs through the built-in node's resolver | Test runs join `scantor-egress`; the resolver would need a second listen address on that network's gateway and `HostConfig.Dns` in the test-run spec. |
-| `NOTRACK` for the client leg of worker DNS | The egress helper already writes host rules with `NET_ADMIN`; raw-table `NOTRACK` rules for traffic to and from `<gateway>:53` would remove the per-query conntrack entries (§6.11.9). |
+| `NOTRACK` for the client leg of worker DNS | The netpol helper already writes host rules with `NET_ADMIN`; raw-table `NOTRACK` rules for traffic to and from `<gateway>:53` would remove the per-query conntrack entries (§6.11.9). |
 | Persistent daemon overrides | `daemonOverrides` is a keyed, bounded document per node; a persistent variant would omit the instance id and survive hellos, with the same delivery through assignments. |
+| Scheduler-side skipping of opted-out targets | Today the network decides (a connect fails with `EHOSTUNREACH`, a lookup with NXDOMAIN). The bootstrap could carry the blocklist descriptor, and the runtime could fetch the list and skip analysis configs whose target it covers before `run`, which also saves the retries. |
+| Per-node resolution of opted-out domains | The master resolves domains once a day from its own view (geo-DNS gives nodes other addresses); the daemon already holds the domain list and installs the table itself, so it could resolve the names through its node resolver and add the addresses to its own sets. |

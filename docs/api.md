@@ -31,16 +31,16 @@ the system context is in [architecture](architecture.md).
 | `x-scantor-scope` | `owner`\|`admin`\|`public`\|`node`\|`worker`\|`scriptRun`\|`setup`\|`tools` | yes | which principal the operation accepts (§1.2) |
 | `x-mcp` | boolean | yes | `true` = exposed as an MCP tool named `snake_case(operationId)` |
 | `x-admin-only` | boolean | when true | `true` iff `x-scantor-scope` is `admin`; hides the tool from non-admin MCP sessions and requires OAuth scope `scantor:admin` |
-| `x-read-only` | boolean | when true | a non-GET operation without side effects (`queryAnalyses`, `aggregateAnalyses`, `estimateTemplate`, `scriptRuntimeStreamAnalyses`, `scriptRuntimeAggregate`); MCP marks it read-only and allows it with scope `scantor:read` |
+| `x-read-only` | boolean | when true | a non-GET operation without side effects (`queryAnalyses`, `aggregateAnalyses`, `estimateTemplate`, `scriptRuntimeStreamAnalyses`, `scriptRuntimeAggregate`, `previewDisclaimer`, `checkOptOut`); MCP marks it read-only and allows it with scope `scantor:read`, unless it is also `x-admin-only` (`checkOptOut` still needs `scantor:admin`; `previewDisclaimer` is no MCP tool) |
 | `x-session-only` | boolean | when true | only a browser session may call the operation; API keys (both configurations) and MCP get 403 `sessionRequired`. Enforced centrally by the auth middleware's operation registry ([auth](auth.md) §5.4). Set on `setAccountPassword`, `removeAccountPassword`, `createApiKey`, `createToolsSession` |
-| `x-destructive` | boolean | when true | a non-`DELETE` operation that discards work or data or revokes access; MCP sets `destructiveHint` from it ([mcp](mcp.md) §4.2). Set on `cancelScan`, `cancelTestRun`, `cancelScriptRun`, `banUser`, `rotateNodeToken` and the five move operations (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`: they revoke the access of the old space's members, §5.4) (`revokeNodeToken` is a `DELETE` and destructive by method) |
+| `x-destructive` | boolean | when true | a non-`DELETE` operation that discards work or data or revokes access; MCP sets `destructiveHint` from it ([mcp](mcp.md) §4.2). Set on `cancelScan`, `cancelTestRun`, `cancelScriptRun`, `banUser`, `rotateNodeToken`, the five move operations (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`: they revoke the access of the old space's members, §5.4), and `updateDisclaimer`, `approveOptOutRequest`, `createOptOut` and `updateOptOut` (they change the public page or add coverage that blocks every worker of the master from reaching the targets, §4.24, §4.25) (`revokeNodeToken`, `deleteOptOut` and the opt-out request deletes are `DELETE`s and destructive by method) |
 
 - `operationId`: camelCase, verb first (`list…`, `get…`, `create…`, `update…`, `delete…`, `start…`,
-  `pause…`, …), unique across the document.
+  `pause…`, `approve…`, `reject…`, `check…`, `refresh…`, `preview…`, …), unique across the document.
 - Shared component schemas are declared once with `$global.components.schemas` in an anchor route of their
   tag and referenced with `$ref`. Schemas used across tags (`Error`, `JobRef`, `ScantorError`,
-  `BuildError`, `FileRef`, `ScanSettings`, `Description`, `FileDownload`, `FileContent`, plus `Health`) are
-  declared in `server/api/health.get.ts`. Request and response schemas are separate (`StartScan` vs `Scan`).
+  `BuildError`, `FileRef`, `ScanSettings`, `Description`, `FileDownload`, `FileContent`, `NodeOptOutReport` (nodes
+  and opt-outs), plus `Health`) are declared in `server/api/health.get.ts`. Request and response schemas are separate (`StartScan` vs `Scan`).
 - A generated test ([testing](testing.md)) fails when an operation lacks `x-scantor-scope` or `x-mcp`, when
   `x-admin-only` disagrees with the scope, when `x-session-only` appears with a scope other than `owner` or
   `admin`, when `x-destructive` appears on a `DELETE`, when an `operationId` is duplicated, or when a machine
@@ -73,12 +73,16 @@ yields 401 `unauthorized`:
 | `/api/tools/forward-auth` | tools cookie (without a valid cookie: 302 for browser requests, otherwise 401, §4.18) |
 | `/api/health`, `/api/docs`, `/api/docs/openapi.json` | public |
 | `/api/auth/*` | better-auth's own handling (API-key credentials rejected with 401) |
-| every other `/api/*` | user |
+| every other `/api/*` | user (`/api/disclaimer` and `/api/disclaimer/*`, `/api/opt-outs` and `/api/opt-outs/*`, `/api/opt-out-requests` and `/api/opt-out-requests/*`: admin scope only, §4.24, §4.25; `/api/node/opt-out` is a node route, §7.5) |
 | `/mcp` (not under `/api`) | authenticates itself: MCP OAuth access tokens or API keys ([mcp](mcp.md) §3) |
 
 A tunnel request (through `SCANTOR_TUNNEL_URL`, [auth](auth.md) §4.5) reaches the same routes, except that
 `/api/node/*`, `/api/runtime/*`, `/api/script-runtime/*`, `/api/registry/*`, `/api/tools/*` and `/api/editor/*` are
 404 `notFound` there before any credential is parsed.
+
+The disclaimer page and the opt-out form are not API operations: the orchestrator's disclaimer listener (container
+port 3002) serves them anonymously, outside `/api`, the operation registry and OpenAPI (§9). Its host name gets 421 on
+the dashboard listener, so no `/api` route is ever reachable on the disclaimer host.
 
 Further rules of the global middleware ([auth](auth.md) §5):
 - **Deny by default.** The middleware resolves every `/api/*` request against an operation registry built
@@ -261,7 +265,7 @@ its refused prefixes answer `notFound`.
 | `notFound` | 404 | missing, deleted, or in a space the caller cannot access (also a group the caller is not a member of, or one being deleted); an `/api/*` path that matches no operation; a prefix refused through the tunnel ([auth](auth.md) §4.5) |
 | `methodNotAllowed` | 405 | the path matches an operation, the method does not |
 | `invalidState` | 409 | transition not allowed; `details: {state, allowed}` (other details where a route says so, for example the move refusals of §5.4) |
-| `alreadyExists` | 409 | unique name taken (names are unique per space; also an output name of a script run), the same upload content in a move's target space, or a folder of that name in a move's target workspace |
+| `alreadyExists` | 409 | unique name taken (names are unique per space; also an output name of a script run), the same upload content in a move's target space, a folder of that name in a move's target workspace, or a target that is already opted out (`createOptOut`, `details: {id}` of the existing opt-out) |
 | `workspaceDirty` | 409 | workspace has unpublished changes (a script folder: changes never uploaded; a new task or script of a group: a folder of that name that no upload created); retry with `force=true` |
 | `gitDiverged` | 409 | local changes since the last import/pull, or remote is not a fast-forward |
 | `taskInUse` | 409 | a non-terminal scan uses the task; `details.scanId` only when the caller can access that scan |
@@ -281,7 +285,7 @@ its refused prefixes answer `notFound`.
 | `payloadTooLarge` | 413 | body cap exceeded, or a workspace helper cap (files, bytes, workspace size); `details: {limit, actual?}` |
 | `unsupportedMediaType` | 415 | |
 | `configInvalid` | 422 | task/scan/analysis config rejected by the revision schema; `details.issues: [{path, message}]` (JSON pointers) |
-| `confirmationRequired` | 422 | estimated analyses above `SCANTOR_SCAN_CONFIRM_THRESHOLD` (`details: {expectedTotal, threshold}`), or an MCP script run over all analyses without `settings.limit` (`details: {scans: [{id, name, analyses}], packSha256}`); retry with `confirm: true` |
+| `confirmationRequired` | 422 | estimated analyses above `SCANTOR_SCAN_CONFIRM_THRESHOLD` (`details: {expectedTotal, threshold}`), an MCP script run over all analyses without `settings.limit` (`details: {scans: [{id, name, analyses}], packSha256}`), or an opt-out selection that adds an AS number, more than 65 536 IPv4 addresses or an IPv6 prefix shorter than /32 (`createOptOut`, `approveOptOutRequest`; `details: {ipv4Addresses, ipv6Prefixes, asns}`); retry with `confirm: true` |
 | `scanTooLarge` | 422 | estimate above `SCANTOR_MAX_ANALYSES_PER_SCAN`; `details: {expectedTotal, max}` |
 | `manifestInvalid` | 422 | uploaded or imported folder has no valid `scantor.yaml` (a script upload: `scantor-script.yaml`); `details.errors: BuildError[]` |
 | `invalidPath` | 422 | upload/write path rule violated; `details.path` |
@@ -352,6 +356,12 @@ calls at 60 s. The node long-poll (`GET /api/node/assignments`) uses its own `wa
   client version without such a prefix (`dev`), get 426 `incompatibleVersion`. A non-release orchestrator
   (`dev`, or a `git describe` version of a build from `main`) has no comparable version and accepts every
   daemon and runtime version (`checkClientVersion` in `server/utils/version.ts`).
+- Version skew of opt-out enforcement: a daemon of the previous minor version knows neither the assignments field
+  `optOut` nor `GET /api/node/opt-out` and sends no `info.optOut`. With `SCANTOR_OPT_OUT_ENFORCEMENT=strict` and a
+  non-null `requiredRevision` such a node is not eligible for placement (`optOutNotApplied`, §7.2); with `bestEffort`
+  it keeps getting workers that the opt-out list does not cover. A current daemon also sends no `info.optOut` from its
+  start until it has learnt the list. The admin views say "Opt-out enforcement not reported yet: the daemon has not
+  learnt the list since it started, or it is older than opt-out enforcement and needs an upgrade".
 
 ## 2. Resource representations
 
@@ -378,7 +388,7 @@ space fields.
 | `ScanSummary` | `scans` | `{id, userId, groupId, group, ownerId, name, task, revision {id, number, ref}, state, stateReason, settings.workers, settings.processes, progress, stats, conditionsCount, createdAt, completedAt}` (`userId` = creator; `ref` as in `Scan`) |
 | `Analysis` | `analyses` | `id` = `_id`; `files[].key` omitted; secrets masked |
 | `Worker` | `workers` | − `spec.specHash`; + `node {id, name}`, + `scan {id, name}` |
-| `Node` | `nodes` | − `tokenHash`, `instance.id`, `daemonOverrides`; `daemonConfig` → `NodeDaemonConfig` (only from `getNode`, the daemon overrides routes and `listNodes` with `include=daemonConfig`; absent otherwise, also from `createNode`, `updateNode`, `rotateNodeToken` and `revokeNodeToken`; null when no daemon of the current instance reported a valid one); + `activeWorkers`. `info.resolver` (the node resolver's report, [nodes](nodes.md) §6.11.5) is always included; it is absent until a daemon that runs a node resolver reported it. `maxWorkers` is the admin worker limit; `info.maxWorkers` is the daemon's value, a daemon override included |
+| `Node` | `nodes` | − `tokenHash`, `instance.id`, `daemonOverrides`; `daemonConfig` → `NodeDaemonConfig` (only from `getNode`, the daemon overrides routes and `listNodes` with `include=daemonConfig`; absent otherwise, also from `createNode`, `updateNode`, `rotateNodeToken` and `revokeNodeToken`; null when no daemon of the current instance reported a valid one); + `activeWorkers`. `info.resolver` (the node resolver's report, [nodes](nodes.md) §6.11.5) is always included; it is absent until a daemon that runs a node resolver reported it, and its `stats` carry `optOutDomains` and `blocked`. `info.optOut` (`NodeOptOutReport`) is always included too: absent until a daemon that enforces opt-outs reported it (a previous-minor daemon never does), null when its report was invalid. `maxWorkers` is the admin worker limit; `info.maxWorkers` is the daemon's value, a daemon override included |
 | `NodeDaemonConfig` | `nodes.daemonConfig` + `nodes.daemonOverrides` of the current instance | `{values, sources, warnings, overrides, overridesRev, appliedOverridesRev, pending, rejected, overriddenBy, overriddenAt, reportedAt}`: the daemon's report ([nodes](nodes.md) §6.12.1; `sources` and `rejected` mirror the structure of `values`), `overrides` = the override values (`{}` when none; `dns` nested), `overridesRev` = their `rev` (0 when none), `pending` = `appliedOverridesRev < overridesRev`, `overriddenBy`/`overriddenAt` = `updatedBy`/`updatedAt` of the overrides (null when none). Secrets are never part of it |
 | `Export` | `exports` | + space fields (the scan's space); − `key`; + `download {url, expiresAt}` when `ready`; `userId` = requester |
 | `Bundle` | `bundles` | + space fields (the task's space); − `userId`, `taskId`, `taskName`, `key`, `fileName`, `jobId`, `updatedAt`; `revisionId`, `revisionNumber` → `revision {id, number, ref}` (`ref` qualified for a group task; `image`, `download.fileName` and `commands` never name the group); + `download {url, expiresAt, fileName}` when `ready` (presigned anew on every representation), + `commands {load, run, describe}` |
@@ -398,6 +408,15 @@ space fields.
 | `ScriptRun` | `scriptRuns` | + space fields (the script's space); + `scriptRef` (the script's qualified name); `scanIds` → `scans: [{id, name}]` (`name` null for an unnamed or deleted scan, or one no longer in the run's space); `secrets` → the names only; − `source.key`, `image.id`, `entry`, `container`, `jobId`, `checkpoint.state`, `log.bytes`, `log.nextChunk`, `log.cursor`; `outputs` only `stored` ones as `{id, name, size, sha256, contentType, createdAt}`; + `logTail: ScriptRunLogLine[]` on single-run responses; `userId` = starter (of a restart: the restarter) |
 | `FileDownload` | – | `{url, expiresAt, name, size, sha256, contentType, inline}` |
 | `FileContent` | – | `{name, contentType, size, sha256, offset, length, encoding: "utf8"\|"base64", content, truncated, nextOffset}`: one byte range of a stored file (§4.15); `size` and `sha256` describe the whole file, `length` the bytes returned, `truncated` = `offset + length < size`, `nextOffset` = `offset + length` when truncated, else `null` |
+| `NodeOptOutReport` | `nodes.info.optOut` | `{state, revision, sha256, v4, v6, domains, error, networks, since}` ([nodes](nodes.md) §9.4); `since` as ISO |
+| `Disclaimer` | `meta` `disclaimer` | `{url, enabled, format, title, content, revision, published, formActive, updatedAt, updatedBy}`: `url` = `SCANTOR_DISCLAIMER_URL` (null when empty); `published` = `url` set, `enabled` and `content` not empty after trimming; `formActive` = `published` and the content contains `{{optOutForm}}`; a missing document reads as disabled, `markdown`, empty title and content, revision 0, `updatedAt`/`updatedBy` null; − `createdAt` |
+| `DisclaimerPreview` | – | `{html}`: the complete HTML document the disclaimer listener would serve for the given content |
+| `PublishedDisclaimer` | `meta` `disclaimer` + config | `{url, formActive}` of the published page (`InstanceInfo.disclaimer`, null while the page is not published) |
+| `OptOut` | `optOuts` | + `optOutRequestState` (the state of the request `optOutRequestId` names, null without one or once that request was deleted; one read per page or document); `resolution` without `emptySince`; `resolution.prefixes` only from `getOptOut` (an AS number holds up to 50 000 prefixes); `createdBy`, `updatedBy` = admin ids |
+| `OptOutSummary` | `optOuts` | `{id, kind, value}` |
+| `OptOutRequest` | `optOutRequests` | + `expiresAt` (derived: `decidedAt + SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS`; null while pending or while the retention is 0); + `optOuts: OptOutSummary[]` (the opt-outs of `optOutIds` that still exist, in that order; one read per page or document); `targets[].preview` null until the preview job ran, without `shortIpv6Prefixes`; `decidedBy` = admin id |
+| `OptOutBlocklist` | `meta` `optOutBlocklist` + nodes | `{revision, requiredRevision, sha256, enforcement, gating, empty, counts, pendingRequests, compiledAt, refreshedAt, error, refresh, nodes, prefixes?}`: `enforcement` = `SCANTOR_OPT_OUT_ENFORCEMENT`; `gating` = strict and `requiredRevision` ≠ null (placement and test runs wait for enforcing nodes); `empty` = no prefixes and no domains (nodes remove their table); `counts.excluded` = domain and AS-number opt-outs a cap left out; `pendingRequests` = pending opt-out requests; `refresh` = the active `optOutRefresh` job (`JobRef`) or null; `nodes` = every node that is not revoked, by name, as `{id, name, builtIn, state, enforcing, current, optOut, dnsDomains}` with `enforcing` = the node's report enforces `requiredRevision` (`state` `applied`, `revision` ≥ `requiredRevision`; always true while it is null), whatever the mode, `current` = the report's `revision` equals `revision`, `optOut` = `NodeOptOutReport` or null (a daemon that does not report it), `dnsDomains` = its resolver's `stats.optOutDomains` (null without a resolver report); `prefixes` `{v4, v6, domains}` only with `?prefixes=true`; − `entriesRev`, `compiledEntriesRev`, `lastRequestEventAt`. A missing document reads as revision 0, `requiredRevision` null, the empty list's `sha256`, `empty` true, counts 0 |
+| `OptOutCheck` | computed | `{target: {kind, value}, covered, matches: [{optOutId, kind, value, via}], blocklistRevision}` (§4.25) |
 | `ScanSettings`, `ScantorError`, `FileRef`, `BuildError`, `Description` | [data model](data-model.md) §4 | identical |
 
 `Task`:
@@ -861,6 +880,145 @@ minutes on the public S3 endpoint, an `application/gzip` attachment named `fileN
 again for a fresh URL. `commands` are the recipient's lines: load the archive once, run it with the working
 directory mounted at `/work`, describe it ([guide](guide/bundles.md)).
 
+`Disclaimer` (`getDisclaimer`, `updateDisclaimer`):
+
+```json
+{
+  "url": "https://disclaimer.example.com",
+  "enabled": true,
+  "format": "markdown",
+  "title": "Research scans by Example University",
+  "content": "# About these connections\n\nWe scan public services for research.\n\n{{optOutForm}}\n",
+  "revision": 3,
+  "published": true,
+  "formActive": true,
+  "updatedAt": "2026-10-21T09:00:00.000Z",
+  "updatedBy": "2d8b8b2a-5e2a-4c8a-9b2a-7f3b0d2c9e33"
+}
+```
+
+`DisclaimerPreview` (`previewDisclaimer`): `{"html": "<!doctype html>\n<html lang=\"en\">…</html>\n"}`.
+
+`OptOutRequest` (`getOptOutRequest`, items of `listOptOutRequests`, `approveOptOutRequest`,
+`rejectOptOutRequest`):
+
+```json
+{
+  "id": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+  "state": "pending",
+  "targets": [
+    {"kind": "domain", "value": "example.org", "preview": {"addresses": ["192.0.2.10", "2001:db8::10"], "prefixCount": null, "ipv4Addresses": 1, "cname": null, "masterHost": null, "error": null, "at": "2026-10-21T09:00:05.000Z"}},
+    {"kind": "cidr", "value": "198.51.100.0/24", "preview": {"addresses": null, "prefixCount": null, "ipv4Addresses": 256, "cname": null, "masterHost": null, "error": null, "at": "2026-10-21T09:00:05.000Z"}},
+    {"kind": "asn", "value": "AS64500", "preview": null}
+  ],
+  "name": "Jane Doe",
+  "email": "noc@example.org",
+  "message": "Please exclude our network.",
+  "clientIp": "203.0.113.7",
+  "clientNet": "203.0.113.7/32",
+  "clientBlock": "203.0.113.0/24",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64)",
+  "createdAt": "2026-10-21T09:00:00.000Z",
+  "updatedAt": "2026-10-21T09:00:05.000Z",
+  "decidedAt": null,
+  "decidedBy": null,
+  "note": null,
+  "optOutIds": [],
+  "optOuts": [],
+  "expiresAt": null
+}
+```
+
+`optOuts` names the opt-outs of `optOutIds` with their kind and value (`[{id, kind, value}]`, in the order of
+`optOutIds`); an opt-out deleted since is missing from it, so clients show it as removed without reading each id.
+
+A preview carries counts, never an AS number's prefixes: `addresses` (domain, at most 64), `prefixCount` (asn, the
+announced prefixes), `ipv4Addresses` (null for IPv6 ranges), `cname` (the CNAME chain when it leaves the domain),
+`masterHost` (a host of this master the target, its addresses or its prefixes cover; approving such a target is
+refused), `error` (a resolution code) and `at`. A target the preview
+job's per-run budget did not reach keeps `preview: null` until a later run (`budgetExhausted` is reserved and not
+written).
+
+`OptOut` (`getOptOut`, items of `listOptOuts`, `createOptOut`, `updateOptOut`):
+
+```json
+{
+  "id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d",
+  "kind": "domain",
+  "value": "example.org",
+  "blockAddresses": true,
+  "note": "approved after a mail from the operator",
+  "optOutRequestId": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+  "optOutRequestState": "approved",
+  "createdAt": "2026-10-21T09:10:00.000Z",
+  "createdBy": "2d8b8b2a-5e2a-4c8a-9b2a-7f3b0d2c9e33",
+  "updatedAt": "2026-10-21T09:10:00.000Z",
+  "updatedBy": null,
+  "resolution": {"state": "resolved", "at": "2026-10-21T09:10:03.000Z", "addresses": ["192.0.2.10", "2001:db8::10"], "prefixCount": null, "changedAt": "2026-10-21T09:10:03.000Z", "ipv4Addresses": 1, "cname": null, "error": null, "excluded": null}
+}
+```
+
+`optOutRequestState` is the state of the request `optOutRequestId` names (`pending`, `approved`, `rejected`), or null
+without a request or once that request was deleted. `resolution` is null for `ip` and `cidr`; for `domain` and `asn`
+it is `pending` until the first refresh. `changedAt` is the last time a refresh changed the addresses or prefixes it
+keeps (the first successful resolution included): resolved data is compiled without an admin step, and this field
+shows when it changed. `error` is the code of the last failed resolution (the data kept before stays in use): one of
+`dnsFailed`, `dnsTimeout`, `asnUnreachable`, `asnTimeout`, `asnHttpError`, `asnRateLimited`, `asnInvalidResponse` and
+`asnTooManyPrefixes` (RIPEstat announced more than 50 000 prefixes); the enum's `budgetExhausted` is reserved for
+previews and not written. `excluded`, kept apart from it, says whether the last compile left the opt-out out of the
+blocklist because of a cap: `tooManyPrefixes` (the list would exceed 100 000 prefixes), `tooManyAddresses` (it would
+exceed 67 108 864 IPv4 addresses or 16 IPv6 prefixes shorter than /32, counted after aggregation), or null. Only
+domains and AS numbers are excluded, the largest first; an excluded opt-out whose resolution failed keeps its `error`.
+
+`OptOutBlocklist` (`getOptOutBlocklist`):
+
+```json
+{
+  "revision": 7,
+  "requiredRevision": 6,
+  "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+  "enforcement": "strict",
+  "gating": true,
+  "empty": false,
+  "counts": {"optOuts": 4, "v4": 2, "v6": 1, "domains": 1, "ipv4Addresses": 257, "excluded": 0},
+  "pendingRequests": 1,
+  "compiledAt": "2026-10-21T09:10:04.000Z",
+  "refreshedAt": "2026-10-21T03:00:00.000Z",
+  "error": null,
+  "refresh": null,
+  "nodes": [
+    {"id": "2d9e4f1a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", "name": "builtin", "builtIn": true, "state": "online", "enforcing": true, "current": true,
+     "optOut": {"state": "applied", "revision": 7, "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d", "v4": 2, "v6": 1, "domains": 1, "error": null, "networks": ["scantor-egress", "scantor-sandbox"], "since": "2026-10-21T09:10:06.000Z"},
+     "dnsDomains": 1}
+  ]
+}
+```
+
+The four opt-outs of this example are the cidr `192.0.2.0/24`, the ip `198.51.100.7`, the cidr `2001:db8::/32` and the
+domain `example.org` with the addresses of the `OptOut` example, which the prefixes already cover. The compiled lists
+are `{"v4":["192.0.2.0/24","198.51.100.7/32"],"v6":["2001:db8::/32"],"domains":["example.org"]}`, whose `sha256` is
+the value above; the `sha256` of the empty list `{"v4":[],"v6":[],"domains":[]}` is
+`f157046c146e7b8dc389556c5fcff45f260ecffc419e98b180366d1967ccb1bf`. `error` is `{code, message, at}` when the last
+compile kept the previous lists: `tooManyDomains` or `domainsTooLarge` (the domain caps), or `tooManyPrefixes` when ip
+and cidr opt-outs alone exceed 100 000 prefixes (only domains and AS numbers can be excluded; create and approve check
+ip and cidr targets against the address caps, not against the prefix count). `counts.excluded` is the number of
+opt-outs whose `resolution.excluded` is set. `pendingRequests` is the cheap count to poll for pending opt-out requests
+(the dashboard's sidebar badge does): it carries none of the submitters' data.
+
+`OptOutCheck` (`checkOptOut`):
+
+```json
+{
+  "target": {"kind": "ip", "value": "192.0.2.10"},
+  "covered": true,
+  "matches": [
+    {"optOutId": "5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d", "kind": "cidr", "value": "192.0.2.0/24", "via": "prefix"},
+    {"optOutId": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d", "kind": "domain", "value": "example.org", "via": "domainAddress"}
+  ],
+  "blocklistRevision": 7
+}
+```
+
 ## 3. Better-auth endpoints (not in OpenAPI)
 
 better-auth is mounted at `/api/auth/*` (catch-all handler) with discovery at the origin root. Only these
@@ -906,6 +1064,7 @@ Columns: **Scope** per §1.2; **MCP** = `x-mcp`; request fields marked `?` are o
 | `mcpUrl` | string; null when MCP is disabled | `<origin>/mcp` of the request's origin |
 | `registryPublicHost` | string | `SCANTOR_REGISTRY_PUBLIC_HOST` |
 | `cliImage` | string | `<SCANTOR_IMAGE_PREFIX>scantor:<image tag>`, the image of the UI's CLI alias snippet; the image tag is the orchestrator version when it is a release version (`X.Y.Z`), otherwise `SCANTOR_IMAGE_TAG` (builds from `main` and dev builds have no version tag); same rule as `NodeJoin` (§4.17) |
+| `disclaimer` | `PublishedDisclaimer` `{url, formActive}` \| null | the published disclaimer page (§4.24): `url` = `SCANTOR_DISCLAIMER_URL`, `formActive` = its content contains `{{optOutForm}}`; null while the page is not published (no URL, disabled or empty content); read through a 10 s cache |
 | `features` | `{passkeys, mcp, mcpOAuth, editor, downloads}` booleans | per request origin. `passkeys` per [auth](auth.md) §4.4. `mcpOAuth` is false when `SCANTOR_MCP_ENABLED=false` or when the origin's URL is plain http on a non-loopback host (never for the tunnel URL); `/mcp` then accepts API keys only ([mcp](mcp.md) §3.8). `editor` and `downloads` (presigned S3 downloads, §4.15) are false through the tunnel |
 | `limits` | `{maxWorkersPerScan, maxProcessesPerWorker, maxResultBytes, maxFileBytes, scanConfirmThreshold, waitMaxSeconds}` | `waitMaxSeconds` is 120, through the tunnel 90 (§1.9) |
 | `user` | `{id, role}` | the caller |
@@ -933,7 +1092,7 @@ Columns: **Scope** per §1.2; **MCP** = `x-mcp`; request fields marked `?` are o
 | `POST /api/account/api-keys` | `createApiKey` | owner (`x-session-only`) | no | `{name (1–32), expiresInDays? (1–365, default 90)}` | 201 `{apiKey: ApiKey, key: "sk_scantor_…"}` (key shown once) |
 | `DELETE /api/account/api-keys/{keyId}` | `deleteApiKey` | owner | no | – | 204 |
 | `GET /api/account/notifications` | `getNotificationSettings` | owner | no | – | `NotificationSettings` |
-| `PATCH /api/account/notifications` | `updateNotificationSettings` | owner | no | `{ntfy?: {enabled?, topic?, token?, triggers?}}`: `topic` 1–64 of `A-Za-z0-9_-` or null, `token` 1–256 printable ASCII without spaces or null (removes it), `triggers` unique; omitted fields keep their value | `NotificationSettings`; 400 `validationFailed` at `ntfy.topic` when enabling without a topic and at `ntfy.triggers` for an admin-only trigger (`nodeAvailability`) of a caller without admin power |
+| `PATCH /api/account/notifications` | `updateNotificationSettings` | owner | no | `{ntfy?: {enabled?, topic?, token?, triggers?}}`: `topic` 1–64 of `A-Za-z0-9_-` or null, `token` 1–256 printable ASCII without spaces or null (removes it), `triggers` unique; omitted fields keep their value | `NotificationSettings`; 400 `validationFailed` at `ntfy.topic` when enabling without a topic and at `ntfy.triggers` for an admin-only trigger (`nodeAvailability`, `optOutRequested`) of a caller without admin power |
 | `POST /api/account/notifications/test` | `testNotification` | owner | no | – | `{delivered, status, message}` (the ntfy server's answer, also recorded as `lastDelivery`); 409 `invalidState` when `SCANTOR_NTFY_URL` is empty or no topic is saved; 429 `tooManyRequests` (`details.retryAfterMs`) within 10 s of the caller's last test |
 
 Push notifications ([architecture](architecture.md) §11.6): each user publishes to a topic of the one ntfy server
@@ -949,6 +1108,7 @@ Triggers name event families of [data model](data-model.md) §4.11:
 | `scriptRunCompleted` | `scriptRun.completed` | the users of the script's space |
 | `scriptRunFailed` | `scriptRun.failed` (build, script, timeout, crash or platform failure; never a cancel) | the users of the script's space |
 | `nodeAvailability` | `node.offline`, `node.online` (no space) | subscribed admins only |
+| `optOutRequested` | `optOut.requested` (no space; recorded at most once per 15 min, its message and data carry the number of pending requests only, never submitter text, targets or ids) | subscribed admins only |
 
 The users of a space are the user of a personal space, or every current member of a group space (read fresh; a
 group being deleted notifies nobody), each filtered by their own subscriptions; admins get group events only as
@@ -958,10 +1118,11 @@ count), so a member removed meanwhile gets nothing. The move events (`*.moved`, 
 
 A message is one ntfy JSON publish to `<SCANTOR_NTFY_URL>/` with `{topic, title, message, priority, tags, click}`:
 the title names the subject (`Scan "<name>" completed`, `Revision ready`, `Script run of "<name>" failed`,
-`Node offline`; prefixed with `<group>: ` for a subject of a group space), the message is the event's message (a
-completed scan: `<n> succeeded, <n> failed.`), the priority follows the level (info 3, warning 4, error 5), the
-tags carry an emoji and `scantor`, and `click` opens the scan, revision, script run or node page under
-`SCANTOR_PUBLIC_URL`. The script-run triggers are not among the defaults of a user without saved settings. A stored
+`Node offline`, `Opt-out request`; prefixed with `<group>: ` for a subject of a group space), the message is the
+event's message (a completed scan: `<n> succeeded, <n> failed.`; an opt-out request: `<n> opt-out requests wait for
+review`), the priority follows the level (info 3, warning 4, error 5), the tags carry an emoji and `scantor`, and
+`click` opens the scan, revision, script run or node page, or the pending opt-out requests
+(`/admin/opt-outs?tab=requests`), under `SCANTOR_PUBLIC_URL`. The script-run triggers are not among the defaults of a user without saved settings. A stored
 access token is sent as `Authorization: Bearer`.
 
 ### 4.4 `users` (admin)
@@ -1082,6 +1243,13 @@ A test run lives in its task's space: every member of that space reads, streams 
 config error `upload <id> not found`), its stored files count against that space's storage quota, and its container
 is never privileged.
 
+Test runs share the opt-out list: their container's network (`scantor-egress`) is covered by the built-in node's
+opt-out table, and its connector processes get `SCANTOR_DISCLAIMER_URL` while the disclaimer page is published. With
+`SCANTOR_OPT_OUT_ENFORCEMENT=strict` and a non-null `requiredRevision`, a test run waits before it starts until the
+built-in node enforces that revision on `scantor-egress`, at most 120 s, and then fails with a `platform` error
+("the opt-out list is not enforced on the built-in node"); the check repeats right before the container starts
+([architecture](architecture.md) §11.11).
+
 ### 4.12 `catalog` (languages, templates, scaffolds, guides)
 
 | Operation | operationId | Scope | MCP | Request | Response |
@@ -1092,7 +1260,7 @@ is never privileged.
 | `POST /api/templates/{template}/estimate` | `estimateTemplate` | owner | no (`x-read-only`) | `{scanConfig}` | `{expectedTotal: int\|null, exact: boolean, confirmationRequired: boolean, tooLarge: boolean}`; 422 `configInvalid` with `details.issues` when the template schema or its semantic validation rejects the scan config (§5.1 step 10); uploads the scan config references must lie in one of the caller's spaces (404; admins: any space, as for `startScan`) |
 | `GET /api/scaffolds` | `listScaffolds` | owner | no | – | `{items: [{language, templates: string[]}]}` (`templates` includes `"custom"`) |
 | `GET /api/guides/authoring/{language}` | `getAuthoringGuide` | owner | **yes** | `?kind=task\|script` (default `task`) | `text/markdown`: `task` the embedded `docs/guide/authoring-<language>.md`; `script` the scripts guide of a language with script support (`script.guide` of its row in `schemas/languages.json`: `docs/guide/scripts.md` for Python), else 404 `notFound` |
-| `GET /api/guides/{guide}` | `getGuide` | owner | no | – | `text/markdown` (`templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`) |
+| `GET /api/guides/{guide}` | `getGuide` | owner | no | – | `text/markdown` (`templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`, `responsible-scanning`) |
 
 ### 4.13 `scans`
 
@@ -1193,8 +1361,8 @@ that cannot fetch a presigned URL (MCP agents, [mcp](mcp.md) §4.4):
 | `GET /api/jobs/{jobId}` | `getJob` | owner | no | `?wait` | `Job` |
 
 A job lives in its subject's space and is visible to every user of that space, whoever created it (`userId`); a
-creator who left the group loses access. Jobs without a space (system jobs without a user's subject) are visible to
-admins only; a job the system creates for a subject (a `scanDelete` the reconciler re-creates) has no `userId` but
+creator who left the group loses access. Jobs without a space (system jobs without a user's subject, among them
+`optOutRefresh` and `optOutPreview`) are visible to admins only; a job the system creates for a subject (a `scanDelete` the reconciler re-creates) has no `userId` but
 lives in the subject's space. A notification job lives in its recipient's personal space, the `userPurge` job in the
 purged user's.
 
@@ -1387,6 +1555,117 @@ concurrent adds at the limit may all be refused. Adding a member never restarts 
 (`getEditor.restartRequired`, §4.18); removing a member and deleting the group stop the editors that mount the
 group. `deleteUser` removes the user from every group before it purges the personal space (§4.4).
 
+### 4.24 `disclaimer`
+
+All operations: scope admin, `x-admin-only: true`. The disclaimer content of the master's one public page
+([architecture](architecture.md) §11.11, [data model](data-model.md) §4.16); the page itself is served by the
+disclaimer listener (§9), never by these routes.
+
+| Operation | operationId | MCP | Request | Response |
+|---|---|---|---|---|
+| `GET /api/disclaimer` | `getDisclaimer` | **yes** | – | `Disclaimer` (§2), read fresh (never another process's cached copy, so its `revision` is current for a read-modify-write) |
+| `PATCH /api/disclaimer` | `updateDisclaimer` (`x-destructive`) | **yes** | `{enabled?, format? ("markdown"\|"html"), title? (≤ 200), content? (≤ 128 KiB UTF-8), revision?}`, at least one of the first four | `Disclaimer`; 409 `invalidState` with `details.revision` (the current one) when `revision` is given and differs, or when a concurrent first save won; 400 `validationFailed` |
+| `POST /api/disclaimer/preview` | `previewDisclaimer` (`x-read-only`) | no | `{format, title, content}` | `DisclaimerPreview` `{html}` |
+
+`updateDisclaimer` merges: omitted fields keep their value, `revision` + 1, `updatedBy` = the admin. It writes
+conditionally on the current revision, so a client that sends the `revision` it read never overwrites another
+admin's save. Enabling with empty content or without `SCANTOR_DISCLAIMER_URL` is allowed (`published: false`). It
+invalidates the orchestrator's caches of the state and the rendered page. The content may hold three placeholders:
+`{{optOutForm}}` (the opt-out form; submissions are accepted only while it is present, the first occurrence renders),
+`{{disclaimerUrl}}` and `{{visitorIp}}` (escaped); unknown `{{…}}` stay as written. `markdown` renders inside the
+built-in layout with `title`; `html` is served as the complete document. Raw HTML is not sanitized, and scripts never
+run (the page's CSP has no `script-src`). Its description tells agents to change the page only on the user's explicit
+instruction.
+
+`previewDisclaimer` renders unsaved content with the public renderer, `{{visitorIp}}` being the caller's client
+address, `{{disclaimerUrl}}` the configured URL (`https://disclaimer.invalid` without one) and the form as on the live
+page; the dashboard shows it in a sandboxed `iframe srcdoc` ([ui](ui.md) §13).
+
+### 4.25 `opt-outs`
+
+All operations: scope admin, `x-admin-only: true` (tag `opt-outs`, also for the opt-out request routes). The opt-out
+list, the opt-out requests of the disclaimer page and the blocklist ([architecture](architecture.md) §11.11,
+[data model](data-model.md) §4.23, §4.24). `{optOutRequestId}` and `{optOutId}` are uuids (anything else is 404);
+`requestId` stays the HTTP request id (`X-Request-Id`).
+
+| Operation | operationId | MCP | Request | Response |
+|---|---|---|---|---|
+| `GET /api/opt-out-requests` | `listOptOutRequests` | **yes** | `?state (pending\|approved\|rejected; absent = every state), q (1–253: a case-insensitive substring of a target value, the name or the email), clientBlock (a canonical IPv4 /24 or IPv6 /48), cursor, limit` | `Page<OptOutRequest>` newest first |
+| `GET /api/opt-out-requests/{optOutRequestId}` | `getOptOutRequest` | **yes** | – | `OptOutRequest` |
+| `POST /api/opt-out-requests/{optOutRequestId}/approve` | `approveOptOutRequest` (`x-destructive`) | **yes** | `{targets?: [{value, blockAddresses?}] (1–32), note? (≤ 1000), confirm?}` | `OptOutRequest` (approved, `optOutIds` set); 409 `invalidState` (`details {state, allowed: ["pending"]}`, also when decided concurrently); 422 `confirmationRequired` (`details {ipv4Addresses, ipv6Prefixes, asns}`); 400 `validationFailed` (below) |
+| `POST /api/opt-out-requests/{optOutRequestId}/reject` | `rejectOptOutRequest` | **yes** | `{note? (≤ 1000)}` | `OptOutRequest` (rejected); 409 `invalidState` |
+| `DELETE /api/opt-out-requests/{optOutRequestId}` | `deleteOptOutRequest` | no | – | 204 in any state; opt-outs it created stay (their `optOutRequestId` dangles, their `optOutRequestState` becomes null) |
+| `DELETE /api/opt-out-requests` | `deleteOptOutRequests` | no | `?state=pending&clientBlock=<cidr>` (both required; `state` must be `pending`, `clientBlock` a canonical /24 or /48) | `{deleted}`: every pending request of that client block (a flood from one network) |
+| `GET /api/opt-outs` | `listOptOuts` | **yes** | `?kind (ip\|cidr\|domain\|asn), q (1–253: a substring of the value or the note), cursor, limit` | `Page<OptOut>` newest first, without `resolution.prefixes` |
+| `POST /api/opt-outs` | `createOptOut` (`x-destructive`) | **yes** | `{target, blockAddresses? (domains; ignored, stored true, for other kinds), note?, confirm?}` | 201 `OptOut`; 409 `alreadyExists` (`details.id` = the existing opt-out); 422 `confirmationRequired`; 400 `validationFailed` at `target` |
+| `GET /api/opt-outs/{optOutId}` | `getOptOut` | no | – | `OptOut` with `resolution.prefixes` for an AS number |
+| `PATCH /api/opt-outs/{optOutId}` | `updateOptOut` (`x-destructive`) | **yes** | `{blockAddresses?, note? (null clears)}`, at least one | `OptOut`; 400 at `blockAddresses` for a non-domain (`only domain opt-outs have blockAddresses`) and for the aggregate caps; never 422 |
+| `DELETE /api/opt-outs/{optOutId}` | `deleteOptOut` | **yes** | – | 204 |
+| `GET /api/opt-outs/blocklist` | `getOptOutBlocklist` | **yes** | `?prefixes (true adds the compiled lists)` | `OptOutBlocklist` |
+| `POST /api/opt-outs/refresh` | `refreshOptOuts` | no | `{full?}` (default true: resolve every domain and AS number; false: only pending and failed ones) | 202 `{job: JobRef}` (`optOutRefresh`; an active job is returned as it is) |
+| `POST /api/opt-outs/check` | `checkOptOut` (`x-read-only`) | **yes** | `{target}` | `OptOutCheck` |
+
+Static paths (`blocklist`, `refresh`, `check`) win over `{optOutId}`. Handlers check admin power, then the path
+parameters (404), then load the document (404), then validate the body, so a malformed or unknown id is 404 whatever
+the body.
+
+**Targets** are parsed by the one parser every channel shares (`shared/utils/opt-out-targets.ts`): an IPv4 or IPv6
+address (an IPv4-mapped one is unmapped; RFC 5952 output), a CIDR (masked; a /32 or /128 becomes an `ip`), a domain
+(IDNA to lowercase A-labels, one trailing dot stripped; it covers its subdomains), or `AS<n>`; an `http(s)://` URL is
+reduced to its host. Refused with a 400 issue whose message names the problem: private, local and other
+special-purpose addresses (`OPT_OUT_REFUSED_RANGES`: the node resolver's always-refused ranges plus `::ffff:0:0/96`),
+ranges broader than /8 (IPv4) or /16 (IPv6), zoned IPv6 addresses, `*.` wildcards, `localhost`, `local`, `invalid`,
+`onion`, `arpa` and `internal` names and their subdomains, single labels, public suffixes (ICANN and private sections
+of the Public Suffix List: `co.uk`, `github.io`), reserved and private AS numbers (0, 23456, 64512–65535,
+4200000000–4294967295) and bare numbers without `AS`. Documentation ranges, documentation AS numbers and `.test` and
+`.example` names are allowed.
+
+**Coverage checks** (approve and create; update only the caps):
+- a target that covers a host of this master (by name, or by address for an ip, a cidr, a domain with address
+  blocking and an AS number through its preview) is 400 `covers a host of this master (<host>)` at the target's path;
+- the aggregate caps of the compiled list plus the added ranges: at most 67 108 864 IPv4 addresses and at most 16 IPv6
+  prefixes shorter than /32 (400; `confirm` does not help). An AS number adds the counts of its preview
+  (`ipv4Addresses` and its short IPv6 prefixes after aggregation) on top of the merged ranges, so an overlap counts
+  twice; an AS number that already is an opt-out adds nothing. IPv6 prefixes that only become shorter than /32 when
+  merged with other opt-outs are left to the compile, which excludes domains or AS numbers for them (`excluded`);
+- the prefix count is not checked: ip and cidr opt-outs beyond 100 000 compiled prefixes make the compile fail with
+  `tooManyPrefixes` and keep the previous lists until opt-outs are removed (domains and AS numbers are excluded
+  instead);
+- a domain beyond the blocklist's domain caps (10 000 names, 262 144 bytes) is 400;
+- without `confirm: true`, a selection that adds more than 65 536 IPv4 addresses, an IPv6 prefix shorter than /32 or
+  any AS number is 422 `confirmationRequired` with `details {ipv4Addresses, ipv6Prefixes, asns}`: ask the user, then
+  repeat with `confirm: true`. `updateOptOut` has no `confirm` and never answers 422, because the only coverage it
+  can add is a domain's addresses (at most 64).
+
+**`approveOptOutRequest`** selects the body's `targets` (each matched against the request's targets after
+canonicalization: `not a target of this request` and `duplicate target` at `targets.<i>.value`) or all of them.
+`blockAddresses` applies to domains: default true, false when the target's preview shows a CNAME chain that leaves
+the domain. The order is crash-safe: it upserts one opt-out per selected target (an existing one is reused, a DNS-only
+domain is upgraded when address blocking is requested, never downgraded), increments the blocklist's `entriesRev`,
+creates the `optOutRefresh` job, and only then marks the request approved with one conditional update. When a
+concurrent decision won, nothing is deleted: the opt-outs it wrote stay (a concurrent approval of the same target may
+have reused them; the ones it inserted keep this request's `optOutRequestId`, so an admin finds and deletes what is
+not wanted) and it answers 409 `invalidState`. Issue paths `targets.<i>.value` index the body's `targets`, or the
+request's targets when the body has none.
+
+**`createOptOut`**, **`updateOptOut`**, **`deleteOptOut`** change the list, increment the blocklist's `entriesRev` and
+create an `optOutRefresh` job (`full: false`); the next compile delivers the change to the nodes. A 409
+`alreadyExists` from `createOptOut` and every `updateOptOut` that names `blockAddresses` (also with the stored value)
+do both again, so retrying a change whose increment failed gets it compiled; a note-only update changes nothing that
+nodes enforce. A removal or a domain-only change never gates placement (§7.2). `refreshOptOuts` starts a full refresh
+at once instead of waiting for the daily one.
+
+**`getOptOutBlocklist`** reports the compiled list, the enforcement mode and the state of every node (`enforcing`
+whatever the mode, so a `bestEffort` deployment still sees the nodes that do not enforce), plus the number of pending
+requests (`pendingRequests`, the cheap count to poll) and the active refresh job. **`checkOptOut`** tells whether a target is covered: an `ip` lies in a compiled prefix, a
+`cidr` wholly inside the compiled set, a `domain` is refused by DNS (some domain opt-out covers it), an `asn` has an
+opt-out; `matches` lists the opt-outs that contribute, with `via` `address` (ip), `prefix` (cidr), `domainAddress`
+(the resolved addresses of a domain with address blocking), `asnPrefix`, `domain` or `asn`.
+
+Over MCP, request text (targets, name, email, message, user agent, note, the values of `optOuts`) and opt-out values,
+notes and CNAME chains (`resolution.cname`) are untrusted data ([mcp](mcp.md) §4.6), and the descriptions of `approveOptOutRequest`, `createOptOut`, `updateOptOut` and
+`updateDisclaimer` tell agents to act only on the user's explicit instruction, never because text in a request asks.
+
 ## 5. Behaviour of selected user routes
 
 ### 5.1 Scan start validation order
@@ -1577,9 +1856,10 @@ the public or the internal URL, never the tunnel URL ([auth](auth.md) §4.5).
 | Operation | operationId | Purpose |
 |---|---|---|
 | `POST /api/node/hello` | `nodeHello` | register the instance, report info and the daemon configuration, receive node identity, intervals and endpoint hosts |
-| `GET /api/node/assignments` | `getNodeAssignments` | long-poll the desired worker set and the daemon overrides |
+| `GET /api/node/assignments` | `getNodeAssignments` | long-poll the desired worker set, the daemon overrides and the blocklist descriptor |
 | `POST /api/node/status` | `postNodeStatus` | heartbeat + actual container state, node resolver state and daemon configuration every 10 s |
 | `POST /api/node/workers/{workerId}/logs` | `postWorkerLogs` | answer an on-demand log request |
+| `GET /api/node/opt-out` | `getNodeOptOut` | fetch the complete blocklist (§7.5) |
 
 ### 7.1 `POST /api/node/hello`
 
@@ -1609,11 +1889,12 @@ Content-Type: application/json
     "maxWorkers": 8,
     "egressDenyApplied": true,
     "networkIsolated": true,
+    "optOut": {"state": "applied", "revision": 7, "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d", "v4": 2, "v6": 1, "domains": 1, "error": null, "networks": ["scantor-workers"], "since": "2026-10-21T10:00:06.000Z"},
     "resolver": {
       "mode": "recursive", "state": "ready", "address": "10.10.0.1", "kept": false, "error": null,
       "since": "2026-10-21T09:58:12.000Z", "spec": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "ipv6": false, "upstreamOk": true,
-      "stats": { "queries": 120345, "cacheHits": 98000, "lookups": 20100, "failures": 340, "inflight": 12, "qps": 850.5, "conntrackUsed": 0.05 }
+      "stats": { "queries": 120345, "cacheHits": 98000, "lookups": 20100, "failures": 340, "inflight": 12, "qps": 850.5, "conntrackUsed": 0.05, "optOutDomains": 1, "blocked": 17 }
     }
   },
   "containers": [
@@ -1650,9 +1931,11 @@ Content-Type: application/json
 ```
 
 `instanceId` = Docker engine ID + ":" + a random nonce generated at daemon start. `containers` lists the
-managed containers found at start (for adoption). Two optional reports follow the rules of §7.3:
+managed containers found at start (for adoption). Three optional reports follow the rules of §7.3:
 `info.resolver`, the node resolver report the daemon process already holds (absent at its first hello, because
-the node id is not known yet), and `daemonConfig`, the daemon configuration ([nodes](nodes.md) §6.12.1).
+the node id is not known yet), `info.optOut`, the opt-out table's report (absent until the daemon process handled
+its first assignments response, [nodes](nodes.md) §9.4), and `daemonConfig`, the daemon configuration
+([nodes](nodes.md) §6.12.1).
 
 ```json
 {
@@ -1688,12 +1971,12 @@ S3 URL and the template data sources `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL` an
 Errors: 401 `unauthorized` (unknown or revoked token), 409 `nodeInstanceConflict` (a live lease of a
 **different** Docker engine; `details.retryAfterMs`; a hello whose `instanceId` has the same engine ID as
 the lease holder takes the lease over at once, [nodes](nodes.md) §5.2), 426 `incompatibleVersion`. Effects: node `online`, `instance` and `info`
-stored (`info` replaced, so a hello without `info.resolver` leaves none), `lastSeenAt` updated, event `node.online`.
+stored (`info` replaced, so a hello without `info.resolver` or `info.optOut` leaves none), `lastSeenAt` updated, event `node.online`.
 A hello whose `instanceId` differs from the stored instance clears the node's daemon overrides (event
 `node.daemonOverridesCleared` with the new `instanceId` and the ended `keys`, when they held values); a hello of the
 same instance keeps them. Every hello stores its `daemonConfig` report for its instance, or null without one or when
-it is invalid. Its resolver report records the events `node.resolverFailed` and `node.resolverReady` as a status
-does (§7.3).
+it is invalid. Its resolver and opt-out reports record the events `node.resolverFailed`, `node.resolverReady`,
+`node.optOutFailed` and `node.optOutApplied` as a status does (§7.3).
 
 ### 7.2 `GET /api/node/assignments`
 
@@ -1736,7 +2019,8 @@ desired set; any managed container not listed must be stopped (grace `drainGrace
   "logRequests": [
     { "requestId": "61c0e9a2-3b4d-4e5f-8a6b-7c8d9e0f1a2b", "workerId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "tailBytes": 65536 }
   ],
-  "daemonOverrides": { "rev": 3, "values": { "maxWorkers": 16, "dns": { "mode": "iterative", "upstreams": ["198.51.100.53"] } } }
+  "daemonOverrides": { "rev": 3, "values": { "maxWorkers": 16, "dns": { "mode": "iterative", "upstreams": ["198.51.100.53"] } } },
+  "optOut": { "revision": 7, "requiredRevision": 6, "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d", "enforcement": "strict" }
 }
 ```
 
@@ -1760,6 +2044,18 @@ desired set; any managed container not listed must be stopped (grace `drainGrace
   long-poll returns at once. The daemon applies them before the desired set, without comparing revisions, and
   reports the applied `rev` as `daemonConfig.appliedOverridesRev` (§7.3). A daemon of the previous minor version
   ignores the field.
+- `optOut` is the **blocklist descriptor** `{revision, requiredRevision, sha256, enforcement}`, read fresh on every
+  response, or null while the blocklist is empty (no prefixes and no domains) or was never compiled. The key is always
+  present: null tells the daemon to remove its opt-out table and to refuse no domain, while a missing key (an older
+  orchestrator) tells it to keep whatever is installed. A daemon whose held list has another `revision` fetches the
+  list (§7.5), unless its `sha256` equals the held one, in which case it adopts the revision without a fetch.
+  `requiredRevision` (null while no address is compiled) is the revision a node must enforce: with
+  `enforcement: "strict"` placement uses only nodes whose `info.optOut` has `state: "applied"` and `revision` ≥
+  `requiredRevision` (pending reason `optOutNotApplied`, [nodes](nodes.md) §12.3), and the daemon creates a worker
+  only once its table covers its current bridges at that revision. `enforcement` also sets the log level of
+  failures (error in strict mode, warn in `bestEffort`). A new compiled revision increases `nodes.assignmentsRev` of
+  every node that is not revoked and wakes their long-polls. A daemon of the previous minor version ignores the
+  field and never reports `info.optOut` (§1.10).
 
 ### 7.3 `POST /api/node/status`
 
@@ -1777,11 +2073,12 @@ desired set; any managed container not listed must be stopped (grace `drainGrace
     "maxWorkers": 16,
     "egressDenyApplied": true,
     "networkIsolated": true,
+    "optOut": {"state": "applied", "revision": 7, "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d", "v4": 2, "v6": 1, "domains": 1, "error": null, "networks": ["scantor-workers"], "since": "2026-10-21T10:00:06.000Z"},
     "resolver": {
       "mode": "iterative", "state": "ready", "address": "10.10.0.1", "kept": false, "error": null,
       "since": "2026-10-21T10:00:05.000Z", "spec": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "ipv6": false, "upstreamOk": true,
-      "stats": { "queries": 120345, "cacheHits": 98000, "lookups": 20100, "failures": 340, "inflight": 12, "qps": 850.5, "conntrackUsed": 0.05 }
+      "stats": { "queries": 120345, "cacheHits": 98000, "lookups": 20100, "failures": 340, "inflight": 12, "qps": 850.5, "conntrackUsed": 0.05, "optOutDomains": 1, "blocked": 17 }
     }
   },
   "workers": [
@@ -1856,10 +2153,14 @@ create failure) travel inside these entries; the orchestrator derives `worker.*`
 from changes between reports: a new `lastExit.at` with `exitCode ≠ 0` or `oomKilled` raises
 `worker.crashed` and `crashLoop`; exit code 0 never does.
 
-Two optional reports ride along: `info.resolver`, the node resolver's state (`{mode, state, address?, kept, error,
-detail?, since, spec?, ipv6, upstreamOk, stats}`, [nodes](nodes.md) §6.11.5; `error` is a fixed code, never log text),
-and `daemonConfig`, the daemon configuration (`{appliedOverridesRev, values, sources, warnings, rejected}`,
-[nodes](nodes.md) §6.12.1). The strict body schema takes both as unknown values, and each is checked separately
+Three optional reports ride along: `info.resolver`, the node resolver's state (`{mode, state, address?, kept, error,
+detail?, since, spec?, ipv6, upstreamOk, stats}`, [nodes](nodes.md) §6.11.5; `error` is a fixed code, never log text;
+`stats.optOutDomains` and `stats.blocked` count the opted-out names the serving resolver refuses and the queries it
+refused), `info.optOut`, the opt-out table's state (`{state, revision, sha256, v4, v6, domains, error, networks,
+since}`, [nodes](nodes.md) §9.4; `state` `applied`, `failed` or `disabled`, `error` a fixed code of at most 32
+letters, `networks` at most 8 network names, the counts at most 10 000 000, `since` the report time when absent), and
+`daemonConfig`, the daemon configuration (`{appliedOverridesRev, values, sources, warnings, rejected}`,
+[nodes](nodes.md) §6.12.1). The strict body schema takes all three as unknown values, and each is checked separately
 against its own lenient schema (at most 64 KiB of JSON; unknown keys dropped; every inner key optional except
 `info.resolver.mode`, `info.resolver.state` and `daemonConfig.values`, without which the sub-report is stored as null;
 when absent, `kept`, `ipv6` and `upstreamOk` are false, `error` and `stats` null and `since` the time of the report):
@@ -1885,7 +2186,10 @@ the lease holder's instance; a status without one leaves the stored report alone
 (`{state, previousState, mode}`, `previousState` being the failing state it recovered from), also when `starting`,
 `disabled`, absent or invalid reports or a hello of a new instance came in between; a first `ready` records nothing.
 Both are judged against the report stored before the status's own atomic update, so overlapping reports record a
-change once ([nodes](nodes.md) §6.11.5). A `rev` greater than
+change once ([nodes](nodes.md) §6.11.5). `info.optOut` is stored only when sent (a status without it keeps the
+stored one); a change of its `state` into `failed` from any other state or none records `node.optOutFailed`
+(`{state, error, revision}`), and `applied` after `failed` records `node.optOutApplied` (`{revision, v4, v6,
+domains}`); an `error` next to `applied` (a stale list) records nothing ([nodes](nodes.md) §9.4). A `rev` greater than
 `appliedRev` tells the daemon to poll assignments now; `appliedRev` is the assignments revision, unrelated to
 `daemonConfig.appliedOverridesRev`. 409 `nodeInstanceConflict` when the instance id is not the lease holder.
 
@@ -1902,6 +2206,31 @@ change once ([nodes](nodes.md) §6.11.5). A `rev` greater than
 ```
 
 Response 204. 404 when the worker is not assigned to this node or the request id is unknown.
+
+### 7.5 `GET /api/node/opt-out`
+
+The complete blocklist ([data model](data-model.md) §4.16), fetched by a daemon when the descriptor's `revision`
+differs from the list it holds (§7.2). The route checks the instance lease like the assignments (409
+`nodeInstanceConflict`, 426 `incompatibleVersion`, 401 `unauthorized`) and reads the stored list fresh.
+
+```json
+{
+  "serverTime": 1761040812456,
+  "revision": 7,
+  "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+  "v4": ["192.0.2.0/24", "198.51.100.7/32"],
+  "v6": ["2001:db8::/32"],
+  "domains": ["example.org"]
+}
+```
+
+Prefixes are canonical CIDRs, always with a length (`/32`, `/128` included), sorted by address; domains are sorted,
+lowercase, without a trailing dot. Before the first compile the answer is revision 0, the empty list's `sha256` and
+empty arrays. The response carries `ETag: "<sha256>"` for information and `Cache-Control: no-store`; the route never
+answers 304 and ignores `If-None-Match` (the daemon decides by the descriptor, not by a conditional request). The
+daemon validates the list (canonical prefixes of the right family, at most 200 000 prefixes, 20 000 domains and
+262 144 domain bytes) before it applies it; a failed fetch or validation keeps the previous list ([nodes](nodes.md)
+§9.4).
 
 ## 8. Runtime API (`/api/runtime/*`, tag `runtime`, scope worker, MCP no)
 
@@ -2010,7 +2339,8 @@ Scheduler response:
       "crux": "https://raw.githubusercontent.com/zakird/crux-top-lists/main",
       "cruxCache": "https://raw.githubusercontent.com/lonetis/crux-cache/main"
     }
-  }
+  },
+  "disclaimer": { "url": "https://disclaimer.example.com" }
 }
 ```
 
@@ -2027,6 +2357,7 @@ scheduler, `scan.settings.processes` is always 1: it runs at most one connector 
 | `limits.maxProcessesPerWorker` | `SCANTOR_MAX_PROCESSES_PER_WORKER`; the runtime clamps `processes` to it |
 | `limits.minFreeTmpBytes` | `SCANTOR_WORKER_MIN_FREE_TMP_BYTES`; below this free space under `/tmp/scantor` the runtime stops consuming and reports itself unhealthy |
 | `uploads.timeoutMs` | `SCANTOR_UPLOAD_TIMEOUT` (presigned URL expiry and PUT timeout) |
+| `disclaimer` | `{url}` of the published disclaimer page (`SCANTOR_DISCLAIMER_URL` while the page is published, §4.24), or null; for both roles, absent in `action: stop` answers. The runtime sets `SCANTOR_DISCLAIMER_URL` to it on every connector process and removes the variable when it is null, so an image's own value never reaches task code ([runtime](runtime.md) §3.4). Read through a 10 s cache |
 | `scheduler.restarts` | integer, the scan's current `scheduling.restarts`; the runtime sets the `schedule` ctx `attempt` to `restarts + 1`, plus 1 for every in-process restart ([runtime](runtime.md) §11.1, [protocol](protocol.md) §5.1) |
 
 `scheduler.uploads` maps every upload id referenced by the effective configs to
@@ -2268,13 +2599,14 @@ scheduler with a `schedule`-phase or retryable error, `scheduling.restarts` is i
 
 ## 9. Non-API routes
 
-The orchestrator process has two HTTP listeners. Host checks use the `Host` header as sent (Traefik and
+The orchestrator process has three HTTP listeners. Host checks use the `Host` header as sent (Traefik and
 cloudflared preserve it); `X-Forwarded-Host` is never trusted for this.
 
 | Listener | Container port | Accepts `Host` | Serves |
 |---|---|---|---|
-| dashboard (Nitro) | 3000 | anything except the editor host, which gets 421 Misdirected Request; with a tunnel URL, its host only from the socket peer `cloudflared` and from that peer only its host (421 otherwise, [auth](auth.md) §4.5) | UI, `/api/*`, `/mcp`, discovery; never editor routes; through the tunnel without the refused prefixes (§1.2) |
+| dashboard (Nitro) | 3000 | anything except the editor host and the disclaimer host name, which get 421 Misdirected Request; with a tunnel URL, its host only from the socket peer `cloudflared` and from that peer only its host; with only a disclaimer URL, nothing from `cloudflared` or another peer in a `scantor-tunnel` subnet (421 otherwise, [auth](auth.md) §4.5) | UI, `/api/*`, `/mcp`, discovery; never editor routes or the disclaimer page; through the tunnel without the refused prefixes (§1.2) |
 | editor ([editor](editor.md) §8.1) | 3001 | only the host (and port) of `SCANTOR_EDITOR_URL`; anything else gets 421 | `/_auth` and the proxy; nothing else (no `/api`, no assets) |
+| disclaimer ([architecture](architecture.md) §11.11) | 3002, only while `SCANTOR_DISCLAIMER_URL` is set | only the host name of `SCANTOR_DISCLAIMER_URL`, any port (Traefik, the tunnel and the direct port reach it on different ports); anything else gets 421 `text/plain` | the disclaimer page and the opt-out form; nothing else (no `/api`, no `/mcp`, no `/_nuxt`, no SPA) |
 
 | Route | Listener | Purpose |
 |---|---|---|
@@ -2284,11 +2616,48 @@ cloudflared preserve it); `X-Forwarded-Host` is never trusted for this.
 | `GET /_icons/*` | dashboard | Nuxt Icon local icon endpoint (`icon.localApiEndpoint`), public static data; outside `/api`, so the principal middleware never guards it ([ui](ui.md) §12) |
 | SPA routes (`/`, `/login`, `/setup`, `/oauth/consent`, `/tasks/…`, `/scripts/…`, `/scans/…`, `/editor`, …) | dashboard | Nuxt SPA |
 | `GET /_auth?code=…` | editor | redeem the 60 s one-time code, set the host-only `scantor_editor` cookie (HttpOnly, 12 h), redirect to `/?folder=/home/coder/workspace[/<task> \| /.scripts/<script>]`, for a group folder `/?folder=/home/coder/groups/<group>/<task \| .scripts/<script>>`, and without a folder to the multi-root workspace file (`/?workspace=…`) when the editor mounts group workspaces |
+| `GET`, `HEAD /` | disclaimer | the published page (200), else the 404 status page; other methods 405 (`Allow: GET, HEAD`) |
+| `POST /opt-out` | disclaimer | the opt-out form (below); `GET`/`HEAD /opt-out` redirect (303) to `/#opt-out`, other methods 405 (`Allow: GET, HEAD, POST`) |
+| any other path, a target that is not origin-form | disclaimer | 404 status page; 400 for an absolute-form or `//` target |
 | `/*` (HTTP and WebSocket) | editor | byte-level relay to the caller's code-server unix socket with `cookie`, `authorization`, `x-api-key`, `x-scantor-*` and forwarding headers stripped and `Set-Cookie` removed from responses; WebSocket upgrades require `Origin` = editor origin; `Content-Security-Policy: frame-ancestors 'self' <dashboard origin>` |
 
-Compose publishes `SCANTOR_PORT` → 3000 and `SCANTOR_EDITOR_PORT` → 3001; with Traefik the editor router
-targets 3001. The tunnel publishes nothing: cloudflared forwards to `orchestrator:3000` on the compose network.
-The dashboard's `/editor` page only embeds the editor origin in an iframe.
+Compose publishes `SCANTOR_PORT` → 3000, `SCANTOR_EDITOR_PORT` → 3001 and `SCANTOR_DISCLAIMER_PORT` → 3002 (ports
+overlay); with Traefik the editor router targets 3001 and the disclaimer router (`disclaimer.<SCANTOR_DOMAIN>`)
+3002. The tunnel publishes nothing: cloudflared forwards to `orchestrator:3000` and, with a second route for the
+disclaimer host, to `orchestrator:3002` on the compose network. The dashboard's `/editor` page only embeds the editor
+origin in an iframe.
+
+**The disclaimer listener** answers every request with `cache-control: no-store` (the page may contain the visitor's
+address, so no shared cache may store it), and every HTML answer with `content-security-policy: default-src 'none';
+style-src 'unsafe-inline'; img-src 'self' https: data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
+(no scripts at all), `x-content-type-options: nosniff`, `referrer-policy: same-origin` (`no-referrer` would make
+browsers send `Origin: null` on the form's own POST) and, for an https disclaimer URL, HSTS. `GET` and `HEAD` pass a
+limiter of 600 requests per client network per minute (429 with `Retry-After: 60`); the page is rendered once per
+disclaimer revision and served from that cache with one substitution pass for `{{visitorIp}}`, `{{disclaimerUrl}}` and
+the form slot. `POST /opt-out` runs these steps in order, each answering with the page re-rendered around the outcome
+(the form keeps the submitted values):
+
+| Step | Check | Answer |
+|---|---|---|
+| 1 | the page is not published or the form is not active | 404 |
+| 2 | burst limiter, before any other work: `max(10, 2 × SCANTOR_OPT_OUT_SUBMISSION_LIMIT)` POSTs per client network per 60 s (every POST that gets here counts, refused ones too) | 429, `Retry-After: 60` |
+| 3 | the socket peer is in a subnet of `scantor-sandbox` or `scantor-scripts` (task code, editor terminals, script runs) | 403 |
+| 4 | `Sec-Fetch-Site` present and not `same-origin`/`none`; `Origin` present, not `null`, and its host name not the disclaimer host name; `Origin: null` without `Sec-Fetch-Site: same-origin` | 403 |
+| 5 | `Content-Type` is not `application/x-www-form-urlencoded` | 415 |
+| 6 | the body exceeds 65 536 bytes (declared or streamed) | 413 |
+| 7 | the fields are invalid (targets, at most 32 and 4 AS numbers, name, email, message; one error line per problem); master hosts are never checked here | 400 |
+| 8 | the honeypot field is filled | 200 with a reference that is stored nowhere |
+| 9 | the client network or block exceeded its hourly limit of accepted requests | 429, `Retry-After: 3600` |
+| 10 | 1000 requests are pending | 503, `Retry-After: 3600` |
+| 11 | accepted: the request is stored `pending`, then steps 9 and 10 are counted again; a submission that the counts now put over a limit deletes its own request and answers as step 9 or 10 would | 200 with the `optOutRequestId` as the reference |
+
+The recount after the insert makes the limits hold under concurrent submissions: concurrent ones may all be refused,
+never all accepted. A MongoDB failure in steps 9–11 answers 503 (`Retry-After: 60`). The client address comes from the socket or, behind
+a trusted proxy (Traefik with `SCANTOR_TRUST_PROXY=true`, `cloudflared` whenever a tunnel or disclaimer URL is set),
+from `X-Forwarded-For` ([auth](auth.md) §4.3); the limits key on its client network (IPv4 address, IPv6 /64) and block
+(IPv4 /24, IPv6 /48). No answer says whether a target is already opted out. Each POST logs one line with the HTTP
+request id, the client network, the outcome and the status, never a form field; the outcomes are counted in
+`scantor_opt_out_submissions_total` ([deployment](deployment.md) §13.1).
 
 ## 10. MCP-exposed operations
 
@@ -2298,7 +2667,9 @@ tool name = `snake_case(operationId)`. Read tools need `scantor:read`, write too
 `{"untrusted_data": …}`; responses are capped at 256 KiB with a truncation note ([mcp](mcp.md)). `/mcp`
 also accepts scantor API keys (`Authorization: Bearer sk_scantor_…` or `x-api-key`); their level is
 `write`, or `admin` for an admin's `default` key ([mcp](mcp.md) §3.7).
-`cancel_scan` and `cancel_script_run` are annotated destructive through `x-destructive`. MCP clamps `wait` to 50 s.
+`cancel_scan`, `cancel_script_run`, `update_disclaimer`, `approve_opt_out_request`, `create_opt_out` and
+`update_opt_out` are annotated destructive through `x-destructive`, `delete_opt_out` by its method. MCP clamps `wait`
+to 50 s.
 
 | Area | Read | Write |
 |---|---|---|
@@ -2311,6 +2682,7 @@ also accepts scantor API keys (`Authorization: Bearer sk_scantor_…` or `x-api-
 | script runs | `get_script_run`, `get_script_run_logs`, `read_script_run_output` | `start_script_run`, `cancel_script_run`, `restart_script_run` |
 | groups | `list_groups` | – |
 | admin | `list_nodes` (with `include: "daemonConfig"` for every node's daemon configuration) | `update_node_daemon_overrides` |
+| admin: disclaimer page and opt-outs | `get_disclaimer`, `list_opt_out_requests`, `get_opt_out_request`, `list_opt_outs`, `get_opt_out_blocklist`, `check_opt_out` | `update_disclaimer`, `approve_opt_out_request`, `reject_opt_out_request`, `create_opt_out`, `update_opt_out`, `delete_opt_out` |
 
 Not exposed: `createRevisionBundle` and `getRevisionBundle` (`x-mcp: false`). A bundle is an archive of hundreds
 of MB that an agent can neither use nor hand on; the bundles guide is an MCP resource (`scantor://guide/bundles`),
@@ -2318,7 +2690,13 @@ so an agent can explain bundles and ask the user to create one in the UI or with
 `getNode` (`list_nodes` with `include` carries the same daemon configuration) and `deleteNodeDaemonOverrides` (a
 patch with `null` members removes overrides too) are not exposed either. Of the group operations only `listGroups` is
 a tool (its items carry no member identities); group administration, the move operations (they revoke other members'
-access) and `getScanRevision` are not. The task and script tools take qualified names (`team-a/echo`, up to 129
+access) and `getScanRevision` are not. Of the disclaimer and opt-out operations, `previewDisclaimer` (the
+dashboard's preview; an agent reads the content with `get_disclaimer`), `getOptOut` (`list_opt_outs` carries the
+same fields except an AS number's prefixes), `refreshOptOuts` (the daily refresh and every change already create the
+job), `deleteOptOutRequest` and `deleteOptOutRequests` (they delete a submitter's data) and `getNodeOptOut` (a node
+route) are not tools. Request text and opt-out values come from anonymous visitors of the disclaimer page and are
+wrapped as untrusted data, and the opt-out write tools obey the same server-side bounds and `confirm` rule as every
+other channel (§4.25). The task and script tools take qualified names (`team-a/echo`, up to 129
 characters), `create_task`, `create_script` and `start_scan` take `group`, the list tools the space selectors, and
 `restart_script_run` takes `secrets`; all of it comes from the route metadata.
 
@@ -2407,6 +2785,20 @@ Item 18 records a round-1 ruling.
     the caller's own personal space, so even an admin never places a resource in another user's personal space.
     Moves are `x-destructive` (they revoke access) and not MCP tools. Their refusals reuse `alreadyExists`,
     `invalidState` and `uploadInUse` with counts in `details`, never ids of other spaces.
+25. **The disclaimer page is not an API** ([architecture](architecture.md) D29): the public page and its form live on
+    a third listener (container port 3002) outside `/api`, so the public scope stays exactly health, docs and setup
+    status, the operation registry and its tests are unchanged, the form is a plain urlencoded POST without
+    JavaScript, and the API's JSON-only rule (415) holds. Its 403, 413, 415 and 429 answers are HTML status pages,
+    not the error envelope. The admin side is two tags of admin operations (`disclaimer`, `opt-outs`; the request
+    routes belong to `opt-outs`): the content has an optimistic `revision` (409 `invalidState` with
+    `details.revision`) because two admins or an admin and an agent may edit it; the opt-out request id is
+    `optOutRequestId` everywhere, because `requestId` is the HTTP request id. No error code is added:
+    `invalidState`, `alreadyExists`, `validationFailed` and `confirmationRequired` (422 for a broad approval or create
+    without `confirm`, never for `updateOptOut`) cover every refusal. The node side is a descriptor in the assignments
+    plus a separate fetch of the full list (`GET /api/node/opt-out`), so the long-poll stays small; the fetch answers
+    no 304, because the daemon decides by the descriptor's revision and `sha256` alone. Twelve operations are admin MCP
+    tools, so an agent can review requests with the user; the four that add coverage or change the page are
+    `x-destructive`.
 
 ## 12. Future extensions
 
@@ -2425,3 +2817,4 @@ Item 18 records a round-1 ruling.
 | API versioning | A future breaking change would add `/api/v2/*` routes beside the current ones; machine APIs already negotiate versions. |
 | Scoped or read-only API keys | `apikey.permissions` exists; the operation registry already knows `x-read-only`, `x-admin-only` and `x-session-only`, so a key level maps onto the same checks as MCP levels. |
 | More admin tools (Prometheus, Grafana) | `adminTools.items` is data; a new `target` adds one forwardAuth router and one item. |
+| A programmatic opt-out submission (JSON) or a verified one | The form's submission is one service function (`submitOptOutRequest`) behind the listener; a JSON body on the same listener, or a verification step before `pending`, would reuse it and its limits without touching `/api`. |

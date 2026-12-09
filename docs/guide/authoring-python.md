@@ -109,7 +109,7 @@ time, so module-level state (a cache, a client) is per process and lives for man
 
 A complete task: the [`origins`](../../tasks/origins) example iterates a Tranco top list in its own
 schedule, skips some top-level domains, and fetches every origin with httpx (`requirements.txt`:
-`httpx>=0.28.1,<1`).
+`httpx>=0.28.1,<1`), with the master's disclaimer URL in its User-Agent ([the context](#the-context)).
 
 <!-- scantor:include tasks/origins/main.py -->
 ```python
@@ -132,7 +132,8 @@ from scantor import templates
 
 class TaskConfig(scantor.Config):
     user_agent: str = Field(
-        default="scantor-origins/1.0 (+https://github.com/lonetis/scantor)", description="User-Agent of every request."
+        default="scantor-origins/1.0",
+        description="User-Agent of every request; the disclaimer URL, if any, is appended.",
     )
     timeout_seconds: float = Field(default=10, gt=0, le=300, description="Timeout of one request.")
     follow_redirects: bool = Field(default=True, description="Follow redirects to the final URL.")
@@ -170,7 +171,11 @@ async def run(ctx: scantor.Context, analysis_config: AnalysisConfig, task_config
     origin, rank = analysis_config.origin, analysis_config.rank
     remaining = ctx.remaining()
     timeout = task_config.timeout_seconds if remaining is None else min(task_config.timeout_seconds, remaining)
-    headers = {"user-agent": task_config.user_agent}
+    # The disclaimer page tells the operators of the scanned hosts who scans them and how to opt out.
+    user_agent = task_config.user_agent
+    if ctx.disclaimer_url:
+        user_agent = f"{user_agent} (+{ctx.disclaimer_url})"
+    headers = {"user-agent": user_agent}
     async with httpx.AsyncClient(
         headers=headers, timeout=timeout, follow_redirects=task_config.follow_redirects
     ) as client:
@@ -255,6 +260,12 @@ Every call gets a `ctx` (`scantor.Context`):
 | `ctx.log(level, message, **fields)` | log line with structured fields | same |
 | `ctx.progress(fraction, message)` | progress 0…1 (`None` = unknown), shown for running analyses | ignored |
 | `ctx.files.put(...)`, `await ctx.files.aput(...)` | file storage | raises a `validation` error |
+| `ctx.disclaimer_url` | the URL of the master's disclaimer page while it publishes one, else `None`; in a local `scantor dev run` and in bundle runs the `SCANTOR_DISCLAIMER_URL` of the CLI or of `docker run -e` (`None` without it), while `scantor dev run --remote` and `dev run` in the editor are test runs and get the master's | same |
+
+Put `ctx.disclaimer_url` into the User-Agent of your requests (`f"{task_config.user_agent} (+{ctx.disclaimer_url})"`,
+as `origins` does), so the operators of the hosts you scan find out who scans them and how to opt out; never fall
+back to a URL of your own. A target an admin opted out is unreachable for workers: a connection fails with "No route
+to host" and an opted-out name does not resolve ([responsible scanning](responsible-scanning.md)).
 
 Log levels are `"debug"`, `"info"`, `"warning"` and `"error"`; whatever `print` and other code write
 to stdout or stderr is captured too and appears in the analysis log.

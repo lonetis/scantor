@@ -646,6 +646,16 @@ failureRate`). Workers then drain exactly as on a user pause (§8). The window o
 scan leaves `running`, so a resumed scan starts with a fresh window. `SCANTOR_BREAKER_MIN_ATTEMPTS=0` disables the
 breaker.
 
+Opt-outs ([architecture](architecture.md) §11.11) are enforced by the network, not by the scheduler: an analysis
+whose target is opted out fails in the task's own code (a connect gets `EHOSTUNREACH`, "No route to host", errno
+113, or times out once the kernel rate-limits the ICMP errors; a lookup gets NXDOMAIN from the node resolver), and
+however the task reports it (`taskError`, `retry`, a timeout), the failure counts toward the breaker like any other.
+A scan whose targets are largely opted out can therefore trip it (`failureRate`); the user resumes the scan or
+leaves those targets out of the scan config (an admin can tell which are opted out: `scantor opt-outs check`,
+`check_opt_out`). The
+breaker deliberately makes no exception: it cannot tell such failures from a broken task, and skipping opted-out
+targets before `run` is a future extension ([nodes](nodes.md) §16).
+
 ### 6.11 Metrics
 
 Exposed through `/api/metrics` ([architecture](architecture.md) §4.1). [deployment](deployment.md) §13.1 is

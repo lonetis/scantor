@@ -43,7 +43,8 @@ tests/
 ├── fixtures.ts                  test.extend: the only `test`/`expect` export specs import
 ├── helpers/                     env, limiter, unique, api-client, openapi, users, webauthn, mcp, tasks, scans,
 │                                docker, amqp, keys, tar, ui, cli, fixtures-server (debug: with debug.spec.ts),
-│                                scripts, security-scripts, api-bundles, bundles, tunnel, groups
+│                                scripts, security-scripts, api-bundles, bundles, tunnel, groups, opt-outs,
+│                                singletons (withDisclaimer), fake-daemon, orchestrator (throwaways)
 ├── api/*.spec.ts                REST API behaviour per tag
 ├── ui/*.spec.ts                 browser tests
 ├── e2e/*.spec.ts                real scans, examples in every language, remote node, CLI, debug, scaffold matrix
@@ -53,6 +54,7 @@ tests/
 │   ├── seed.teardown.ts         teardown project: deletes them
 │   └── requests.ts              parameter map and request factory per operationId (bodies, query) for the matrix
 ├── security/*.spec.ts           corpora-driven and white-box security tests (§8.6)
+├── optouts/*.spec.ts            serial project: opt-outs that add address coverage (§7.5, §8.8)
 ├── chaos/chaos.spec.ts          serial fault-injection cases
 ├── corpora/                     shared data tables (also read by Go and vitest unit tests)
 │   ├── dockerfile-policy/<case>/{Dockerfile,expect.json}
@@ -75,10 +77,12 @@ tests/
 │   ├── join-remote-node.mjs     creates the remote node record and starts its daemon inside the remote node
 │   ├── traefik/tls.yml          file-provider config that makes the test CA wildcard certificate Traefik's default
 │   └── fixtures/                fixtures server image: Dockerfile, main.go (templatestest data sources, git
-│                                smart-HTTP, control API), build-repos.sh, repo-task/ (the repositories' task)
+│                                smart-HTTP, control API), dns.go (fake DNS zone), ripestat.go (RIPEstat fake),
+│                                build-repos.sh, repo-task/ (the repositories' task)
 ├── scripts/
 │   ├── test-index.mjs           generates the TESTS.md index; --check mode (only inside a Linux container)
 │   ├── test-index.test.mjs      node:test unit tests of test-index.mjs (`just lint`)
+│   ├── file-lock.test.mjs       node:test unit tests of helpers/file-lock.ts (`just lint`, Node's type stripping)
 │   ├── check-terms.mjs          terminology lint for UI strings and guides
 │   ├── lint-compose.mjs         compose rules (§11), run by `just lint-compose`
 │   └── lint-env.mjs             `.env.example` rules (§11)
@@ -151,8 +155,8 @@ project dependencies (§7.5).
 | `internal/keys` | HKDF derivations against the shared vectors in `tests/corpora/keys-vectors.json`, read by relative path (the orchestrator's vitest suite checks the same file) |
 | root package (`embed.go`) | non-empty embedded scaffold for every language in `languages.json` (guards the `go.mod.tmpl` rule) |
 | `internal/cli` | output formats (`-o json`), exit codes 0/1/2/3, `localhost` → `host.docker.internal` rewrite when containerized; every command group against an `httptest` fake orchestrator (request shapes, waits, downloads), including `scripts` (`run --follow`, Ctrl-C detach, `--cancel-on-interrupt`, `scantor push` of a script folder) and the hidden `script build` and `workspace --script`; groups and spaces (`groups_test.go`, `spaces_test.go`: the `groups` and `credentials` commands, `--group`/`--personal` on creates and the `move` commands, the list filters `--group`/`--user`/`--mine`, qualified names in every task, script and revision argument (the fake records the escaped path), group folders below `SCANTOR_GROUP_WORKSPACES` inside the editor, the uploaded task or script addressed by id afterwards, `scripts run` with a folder or a `<group>/<name>` reference, bundle file names); the hidden `workspace` helper commands including `move` (`workspace_test.go`) |
-| `internal/node` | assignment validation ([nodes](nodes.md) §6.10), the container spec per DinD mode, reconcile and worker recognition ([security](security.md) LBL-5), the per-pull credential (MC-8), image GC, `egress-apply` backend detection (nft/legacy) with a fake command runner, and the daemon against a fake Docker engine and an `httptest` fake orchestrator; the node resolver manager (create, adopt and replace order, a failed replacement keeps the old resolver, backoff, `disabled` with and without workers, the unauthorized purge, a kept resolver restarted with backoff in mode `disabled`, foreign and misnamed resolvers, no image, an invalid configuration (`createFailed`, no container), the resolver container spec and the probe and egress helper specs field by field (the `local` log driver, `UsernsMode` under userns-remap), spec hash determinism, every environment server trusted, the worker DNS choice with its settle window and gateway check, probe cadence, the two-failure rule and probe infrastructure errors that keep `ready`, health from the newest parsed health check whatever its exit code; the fake engine has IPAM gateways, health logs and `ContainerRestart`) and daemon overrides (apply, reject, the allow-list, unknown keys, override servers in private, special-purpose or deny-listed ranges, the sources of the daemon configuration, the bounded report) |
-| `internal/resolver` | with `resolvertest` (an in-process authoritative fake on real loopback UDP and TCP sockets, never `net.Pipe`) and the dialer's address-rewriting hook: strict configuration, router precedence (local names and domains, the probe name, `invalid.`, `onion.`, only exact `localhost.`), request checks, ACL, EDNS, BADVERS, truncation and TCP, client TCP connections (ACL at accept, the total and per-client caps, idle and per-connection limits, the accept backoff), cache TTL rules, the bound and the 16 KiB limit, the heap of hostile record shapes within the counted bytes, failure caching only for remote causes, name-level NXDOMAIN, flights, slot deadlines and the per-client caps (one client cannot hold the waiting cap), the server guard (glue `169.254.169.254`, `10.0.0.1`, `127.0.0.53` never dialled; exceptions per route; trusted and host servers), the query budget (NXNS-style delegations end after 64 queries; a dial without file descriptors is a local failure), the self-checks skipping the rate limits, capture (the UDP wrapper stays a `PacketConn`; spoofed IDs ignored; the trimming of iterative replies, so hostile delegations keep zdns' cache small), verbatim recursive answers with the NXDOMAIN SOA and one wire query per NXDOMAIN, the zdns cache purge and its size, the iterative chain (CNAME across zones, DNAME, loops, failed targets, out-of-bailiwick records ignored), local names without host nameservers, the parsing of resolv.conf and `/proc/net`, the recovered fatal log call, the log-level mapping (no line per query at `info`), the upstream and IPv6 checks, the drain, the state file and the healthcheck; on Linux also the reuseport steering (a replacement takes no query before its upstream check, a departing resolver steers away, a blue/green hand-over loses no query) |
+| `internal/node` | assignment validation ([nodes](nodes.md) §6.10), the container spec per DinD mode, reconcile and worker recognition ([security](security.md) LBL-5), the per-pull credential (MC-8), image GC, the netpol helper with a fake command runner (`egressDeny` backend detection, nft/legacy; the exact opt-out ruleset with merged ranges and empty sets; input validation that refuses hostile interface names and unmasked or wrong-family prefixes without running `nft`; `keep`, `remove`, `noNft`, `nftFailed`, `bridgeNotFound` only for a missing primary bridge), the opt-out state of the daemon (`optout_test.go`: the known state across a restart, descriptor handling with a missing key, null and a same `sha256`, the fetch loop with stale `applied` reports, the report table of [nodes](nodes.md) §9.4 row by row, backoff after a failed pass, exempt addresses including the `# ExtServers:` line, the strict create wait), and the daemon against a fake Docker engine and an `httptest` fake orchestrator; the node resolver manager (create, adopt and replace order, a failed replacement keeps the old resolver, backoff, `disabled` with and without workers, the unauthorized purge, a kept resolver restarted with backoff in mode `disabled`, foreign and misnamed resolvers, no image, an invalid configuration (`createFailed`, no container), the resolver container spec and the probe and netpol helper specs field by field (the `local` log driver, `UsernsMode` under userns-remap, the netpol helper's stdin attach), spec hash determinism, every environment server trusted, the worker DNS choice with its settle window and gateway check, probe cadence, the two-failure rule and probe infrastructure errors that keep `ready`, health from the newest parsed health check whatever its exit code; the fake engine has IPAM gateways, health logs and `ContainerRestart`) and daemon overrides (apply, reject, the allow-list, unknown keys, override servers in private, special-purpose or deny-listed ranges, the sources of the daemon configuration, the bounded report) |
+| `internal/resolver` | with `resolvertest` (an in-process authoritative fake on real loopback UDP and TCP sockets, never `net.Pipe`) and the dialer's address-rewriting hook: strict configuration, router precedence (local names and domains, the probe name, `invalid.`, `onion.`, only exact `localhost.`, opted-out domains on a label boundary), the blocked reply (NXDOMAIN, one OPT with EDE 15 only for EDNS queries, kept after truncation, never cached) and the answer check of CNAME and DNAME targets and owners (also mixed case, never for a local route), `--opt-out-domains` chunking and the spec hash, request checks, ACL, EDNS, BADVERS, truncation and TCP, client TCP connections (ACL at accept, the total and per-client caps, idle and per-connection limits, the accept backoff), cache TTL rules, the bound and the 16 KiB limit, the heap of hostile record shapes within the counted bytes, failure caching only for remote causes, name-level NXDOMAIN, flights, slot deadlines and the per-client caps (one client cannot hold the waiting cap), the server guard (glue `169.254.169.254`, `10.0.0.1`, `127.0.0.53` never dialled; exceptions per route; trusted and host servers), the query budget (NXNS-style delegations end after 64 queries; a dial without file descriptors is a local failure), the self-checks skipping the rate limits, capture (the UDP wrapper stays a `PacketConn`; spoofed IDs ignored; the trimming of iterative replies, so hostile delegations keep zdns' cache small), verbatim recursive answers with the NXDOMAIN SOA and one wire query per NXDOMAIN, the zdns cache purge and its size, the iterative chain (CNAME across zones, DNAME, loops, failed targets, out-of-bailiwick records ignored), local names without host nameservers, the parsing of resolv.conf and `/proc/net`, the recovered fatal log call, the log-level mapping (no line per query at `info`), the upstream and IPv6 checks, the drain, the state file and the healthcheck; on Linux also the reuseport steering (a replacement takes no query before its upstream check, a departing resolver steers away, a blue/green hand-over loses no query) |
 
 - Integration tests (`//go:build integration`) need Docker and name what they create with the test flag
   `-name-prefix` (default `scantor-test-`):
@@ -173,8 +177,11 @@ project dependencies (§7.5).
     `ACCESS_REFUSED` kill switch, and scheduler backpressure with real nacks;
   - `internal/node`: the worker lifecycle on the real engine (labels, HostConfig, live resize, crash
     backoff, log upload, adoption, recreation, removal; needs the containerd image store, otherwise it
-    skips), `egress-apply` applied inside a scratch container's network namespace, never on the
-    host firewall, and a real node resolver container that binds the gateway of a `scantor-test-*` network,
+    skips), the netpol helper's egress chain and opt-out table applied inside a scratch network namespace with a
+    dummy bridge, never on the host firewall (`nft list table inet scantor_optout`, the removal, `bridgeNotFound`
+    only for the primary, `keep` leaving the table, 100 000 elements within a fraction of the helper timeout, a FIN
+    probe without a conntrack entry rejected and counted; the image installs `nftables`), the `# ExtServers:` format
+    of the CI Docker, and a real node resolver container that binds the gateway of a `scantor-test-*` network,
     passes the probe, parses its health output and is replaced blue/green under a continuous query loop with no
     failed lookup.
 
@@ -251,7 +258,30 @@ decision of builds (`revisions/build-policy.test.ts`), the space locks and actor
 (`helpers/space-locks.test.ts`, `helpers/user-slots.test.ts`), the editor's group mounts, its stop when a mounted group
 is lost and `restartRequired` (`editor/manager.test.ts`, `reaper.test.ts`, `open.test.ts`), the notification fan-out
 to the current members (`notifications/delivery.test.ts`), purges that keep group resources (`jobs/user-purge.test.ts`
-and the purge cases of the area tests), and the dashboard's pure group helpers (`test/ui/groups.test.ts`).
+and the purge cases of the area tests), and the dashboard's pure group helpers (`test/ui/groups.test.ts`); the
+disclaimer page and opt-outs ([security](security.md) §6.26, §6.27): the target parser with every refusal and
+canonical form, the client networks and RFC 5952 output, the placeholders and the request schemas
+(`test/shared/{opt-out-targets,ip,disclaimer,opt-out-schemas}.test.ts`), the configuration rules of
+`SCANTOR_DISCLAIMER_URL` by host name and the relaxed tunnel profile rule (`test/utils/config.test.ts`), the TTL index
+of opt-out requests (created, `collMod` on a changed retention, dropped at 0, `test/utils/mongo.test.ts`), the
+renderer with its page cache and sentinels, the form, the listener on an ephemeral port with every refusal and limit,
+the settings (`test/services/disclaimer/`), the sandbox peers (`TrustedProxies.isUntrustedPeer`,
+`test/utils/trusted-proxy.test.ts`), the listen, close and client-error plumbing of the editor and disclaimer
+listeners (`test/utils/http-listener.test.ts`), the one HTML escaper (`test/utils/html.test.ts`), `FailureLimiter`
+with its key cap and least-recently-seen eviction (`test/utils/failure-limiter.test.ts`), the 421 of the disclaimer
+host on the dashboard listener (also written with a trailing dot) and the tunnel truth table with only a disclaimer
+URL, without refreshing lookups (`test/middleware/tunnel.test.ts`, `test/utils/tunnel.test.ts`), prefix arithmetic,
+the compile (the `sha256` of the example list, caps by exclusion, the master addresses subtracted, `nextRevisions`),
+the refresh with its never-shrink rules, the preview budget, RIPEstat parsing and the DNS seam with injected
+fetchers and resolvers, the admin services (approve with its crash-safe order and a lost race that keeps the opt-outs,
+the coverage confirmation, the caps, master hosts, the bulk delete, `optOutRequestState` and `optOuts` with one read
+per page), `submitOptOutRequest` with its limits under concurrent submissions and the throttled event, the check, the
+gates (online, a current report, none from before the orchestrator's start) and the loop (`test/services/opt-outs/`),
+the shared coverage helpers (`test/shared/opt-out-targets.test.ts`), the placement filter order
+(`test/services/placement/place.test.ts`), the test-run gate (`test/services/test-runs/opt-out-gate.test.ts`: defer,
+fail after 120 s, the second check's wait without a rebuild), the node reports and their transition events
+(`test/services/nodes/`), the trigger, the metrics and the MCP catalogue with its untrusted paths and destructive
+hints, and the admin pages' pure helpers (`test/ui/opt-outs.test.ts`).
 
 Integration tests are `*.integration.test.ts` files next to the unit tests. They skip themselves unless
 their gate holds, so `just test-orchestrator` (no Docker socket, non-root) runs only unit tests. `just
@@ -440,7 +470,8 @@ is attached to (the outer Docker allocates from 172.17–31 and 192.168).
  │         fixtures   (tranco/crux/crux-cache/ntfy on :8089 as fixtures.scantor.localhost; git behind Traefik as git.scantor.localhost;
  │                    fake DNS zone on :53, published as 1053 on the runner: 172.17.0.1:1053)
  │         tunnel     stand-in Cloudflare Tunnel: traefik:v3.7, alias cloudflared on scantor-tunnel, :8443 on 0.0.0.0,
- │                    https://tunnel.scantor.localhost:8443 → http://orchestrator:3000 (Host kept, X-Forwarded-For appended)
+ │                    https://tunnel.scantor.localhost:8443 → http://orchestrator:3000 (Host kept, X-Forwarded-For appended),
+ │                    https://disclaimer.scantor.localhost:8443 → http://orchestrator:3002 (the disclaimer page)
  │         remote-node  docker:29.9-dind on its own network scantor-remote (own dockerd: bip 10.20.0.1/24,
  │                      pools 10.21.0.0/16, dns 172.17.0.1, trusts the test CA)       ┐ simulated remote node
  │              └── scantor-node  scantor:dev `scantor node`, started with createNode's   ┘ "remote-1", pool "remote"
@@ -519,6 +550,10 @@ is attached to (the outer Docker allocates from 172.17–31 and 192.168).
 | `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS` | `10` | the output limit is testable with a few outputs |
 | `SCANTOR_NODE_DNS_UPSTREAMS` | `172.17.0.1` | node resolvers forward to the runner's dnsmasq, so `*.scantor.localhost` and the examples' names (`siteN.example`, the `reverse-dns` PTRs) resolve as before; the nested stack has no IPv6, and the suite must not depend on public resolvers. `172.17.0.1` is a private address the resolver's guard refuses unless configured in the environment, which makes it a trusted server ([nodes](nodes.md) §6.11.6) |
 | `SCANTOR_NODE_DNS_MAX_LOOKUPS` | `100` | dnsmasq forwards at most 150 queries at once (`dns-forward-max`), so the resolvers never overrun it |
+| `SCANTOR_DISCLAIMER_URL` | `https://disclaimer.scantor.localhost` | the disclaimer page through Traefik (`disclaimer.<domain>`) and, at `:8443`, through the stand-in tunnel; its host name is none of the other hosts of the stack |
+| `SCANTOR_OPT_OUT_DNS_SERVERS` | `172.17.0.1:1053` | the opt-out refresh resolves opted-out domains through the fixtures server's DNS zone (`optout.scantor.test` → `198.51.100.77`, §7.9), never public DNS |
+| `SCANTOR_OPT_OUT_ASN_URL` | `http://fixtures.scantor.localhost:8089/ripestat` | AS numbers expand through the fixtures server's RIPEstat fake (§7.9) |
+| `SCANTOR_OPT_OUT_SUBMISSION_LIMIT` | `1000` | the whole suite submits opt-out requests from one client address, so the hourly limit of the opt-out form would make it flaky; `security/disclaimer.spec.ts` checks the real limit on a throwaway orchestrator |
 
 - The stand-in Cloudflare Tunnel is the service `tunnel` of `stack.tests.yml` (container `scantor-tunnel-stand-in`):
   the stack's own `traefik:v3.7` image (no extra pull) with the network alias `cloudflared` on `scantor-tunnel`, the
@@ -532,7 +567,9 @@ is attached to (the outer Docker allocates from 172.17–31 and 192.168).
   like every other test host. `forwardedHeaders.insecure=true` keeps a client's `X-Forwarded-For` and appends the peer
   it saw, as Cloudflare's edge does, and a read timeout of 10 minutes keeps the 90 s waits of tunnel requests alive
   (Traefik's default is 60 s). It forwards any `Host`, so a test can send another host from the tunnel's peer; the
-  stack's Traefik ignores it (no `traefik.enable` label) and has no route for the tunnel host. It differs from
+  stack's Traefik ignores it (no `traefik.enable` label) and has no route for the tunnel host. A second router
+  (`disclaimer`, priority 100) sends `Host(disclaimer.scantor.localhost)` to `http://orchestrator:3002`, like the
+  optional second route of a real tunnel ([deployment](deployment.md) §10.3). It differs from
   Cloudflare in what the suite does not need: no `Cf-*` headers, no 125 s read timeout or 100 MB limit, and the
   tunnel URL has a port. Peers that are not the tunnel are the runner on the dashboard listener, throwaway containers
   on `scantor-sandbox` and `scantor-scripts` (with the alias `cloudflared` only in the chaos project, §8.7), and the
@@ -543,7 +580,7 @@ is attached to (the outer Docker allocates from 172.17–31 and 192.168).
   `createNode` plus `-e SCANTOR_CA_CERT` and the stack's `SCANTOR_NODE_DNS_UPSTREAMS` and
   `SCANTOR_NODE_DNS_MAX_LOOKUPS` (as `-e`; the throwaway DinD daemons of the security and e2e specs get the same, so
   no test node silently uses public resolvers). A daemon outside the DinD with `DOCKER_HOST` pointing at it would
-  fail its self-inspection ([nodes](nodes.md) §2), which disables the egress helper. The DinD's own dockerd
+  fail its self-inspection ([nodes](nodes.md) §2), which disables the netpol helper. The DinD's own dockerd
   uses `--dns 172.17.0.1` (containers of a DinD on a user-defined network cannot use the embedded DNS) and
   address ranges that cannot collide with the runner's, appends the test CA to its system bundle (the
   token realm) and to `/etc/docker/certs.d/<registry host>/ca.crt`, and keeps everything in the volume
@@ -607,14 +644,19 @@ export default defineConfig({
     { name: 'e2e', testMatch: 'e2e/**/*.spec.ts', timeout: 600_000 },
     { name: 'ui', testMatch: 'ui/**/*.spec.ts',             // the browser sends its own Origin: a forced one
       use: { ...devices['Desktop Chrome'], viewport: { width: 1920, height: 1080 }, extraHTTPHeaders: {} } },
-    { name: 'chaos', testMatch: 'chaos/**/*.spec.ts', timeout: 900_000, fullyParallel: false,
+    { name: 'optouts', testMatch: 'optouts/**/*.spec.ts', timeout: 600_000, fullyParallel: false,
       dependencies: ['api', 'authz', 'security', 'mcp', 'e2e', 'ui'] },
+    { name: 'chaos', testMatch: 'chaos/**/*.spec.ts', timeout: 900_000, fullyParallel: false,
+      dependencies: ['api', 'authz', 'security', 'mcp', 'e2e', 'ui', 'optouts'] },
   ],
 })
 ```
 
 `chaos` starts only after every other project has finished, and its single spec file is serial, so
-fault injection never disturbs other tests. The `ui` project drops the `Origin` header the other projects
+fault injection never disturbs other tests. `optouts` holds every spec that opts out an address (an ip, a cidr, an
+AS number or a domain with address blocking that resolves): each such opt-out advances the blocklist's
+`requiredRevision` and briefly stops placement on every node in strict mode, so these specs run serially after the
+parallel projects (§9). The `ui` project drops the `Origin` header the other projects
 send: Playwright would add it to every browser request, including the editor's WebSocket upgrade, whose
 origin check would then fail. The `authz` seed runs once as a setup project, so the matrix's
 generated tests can run in parallel on every worker.
@@ -638,6 +680,9 @@ Fails loudly (every error is thrown; nothing is swallowed):
 5. Verify the built-in node (`builtin`) and `remote-1` are `online` (`listNodes`), and wait until both report
    `info.resolver.state` `ready`: workers created before that would keep Docker's DNS for their whole life
    ([nodes](nodes.md) §6.11.5), and every spec that asserts the resolver path relies on it.
+6. Publish the stack's one disclaimer page (`updateDisclaimer`: enabled, Markdown, content with `{{optOutForm}}`), so
+   the page, its form and the disclaimer URL of task code exist for every spec; no spec on the shared stack
+   unpublishes it or removes the placeholder (§9).
 
 ### 7.7 Fixtures (`fixtures.ts`)
 
@@ -682,7 +727,8 @@ choose (git imports of the fixture repositories, `git-*`) repeat within a worker
 | Helper | Contract |
 |---|---|
 | `helpers/env.ts` | `env` (`TestEnv`: `publicUrl`, `editorUrl`, `domain`, `mcpUrl`, `tunnelUrl` and `tunnelMcpUrl` (the stand-in Cloudflare Tunnel, §7.3), `admin`, `secret`, `testWorkers`, `authRateLimitScale`, `ci`, `caCertFile`, `paths` of the tests, the repository (`/src` in the runner), the stack files (`/run/scantor-test`), `.auth/`); `workerIndex()`; `childEnv(extra, {inherit})` for child processes. The only module reading `process.env`; a missing variable throws |
-| `helpers/limiter.ts` | `reserve(path)`: a cross-worker sliding-window limiter (a lock file plus a timestamp log per path under `.auth/limiter/`) that blocks until a slot is free; at most 8 per rolling 60 s for `/sign-in/email` and for `/oauth2/register`, 16 for `/passkey/verify-authentication` (below the limits of [auth](auth.md) §2.7, with a margin for window-boundary effects and the runner's own sign-in), each multiplied by the stack's `SCANTOR_AUTH_RATE_LIMIT_SCALE`; `resetLocks()` |
+| `helpers/file-lock.ts` | the one cross-process lock of the suite (`acquireFileLock`, `withFileLock`, and for the domain-list holds `createLockFile`, `keepLockFile`, `liveLockFile`): a lock file whose first line is its holder's token, refreshed every 2 s while held; a waiter takes it over when its holder's process is gone (one process table in the runner) or it was not refreshed for the caller's `staleMs`; a release removes only its own token's file, and an exiting process removes the files it holds. Used by the limiters, the e2e runtime run state, the singletons and the domain-list holds, and the address coverage; it imports nothing of the suite (`tests/scripts/file-lock.test.mjs`) |
+| `helpers/limiter.ts` | `reserve(path)`: a cross-worker sliding-window limiter (a lock file of `helpers/file-lock.ts` plus a timestamp log per path under `.auth/limiter/`) that blocks until a slot is free; at most 8 per rolling 60 s for `/sign-in/email` and for `/oauth2/register`, 16 for `/passkey/verify-authentication` (below the limits of [auth](auth.md) §2.7, with a margin for window-boundary effects and the runner's own sign-in), each multiplied by the stack's `SCANTOR_AUTH_RATE_LIMIT_SCALE`; `resetLocks()` |
 | `helpers/unique.ts` | `unique(prefix)`: `${prefix}-${workerIndex}-${Date.now().toString(36)}-${rand4}`, lowercase slug ≤ 64 (also exported by `fixtures.ts`) |
 | `helpers/openapi.ts` | `OpenApiIndex`: operations by `operationId` (method, path template, parameters, request body, responses, `x-*` extensions) and `validateResponse(operationId, status, body)` (ajv 2020-12, OpenAPI 3.0-style `nullable` converted to type arrays, formats not asserted) |
 | `helpers/api-client.ts` | `ApiClient(request, openapi)`: generic `call(operationId, {path, query, body, headers, maxRedirects (0), validate})` resolved through the OpenAPI index returning `{status, headers, body, raw}` (body `{}` when not JSON; a Buffer body is sent as is); never throws on a status: `ok(response)` returns the body of a 2xx or throws `ApiError`; thin typed wrappers for frequent operations using type-only imports from `#shared/types`; 2xx JSON bodies are validated against the operation's response schema, so documentation drift fails tests |
@@ -699,6 +745,10 @@ choose (git imports of the fixture repositories, `git-*`) repeat within a worker
 | `helpers/ui.ts` | `gotoWithRetry` (retries only on `net::ERR_NETWORK_CHANGED`), `expectToast(page, text)` (an open item of the "Notifications" region), `openTab(page, name)` |
 | `helpers/cli.ts` | `scantor(args, {token, cwd, env, image, input})`: the runner's own `scantor` binary (built from the checkout into the runner image) against the stack and the inner dockerd, or with `image: true` the `scantor:dev` image through the shim pattern (working directory mounted at the same path, the inner Docker socket); always with `SCANTOR_URL`, the empty image prefix and tag `dev`, the test CA and the fixture data sources (`FIXTURE_DATA_SOURCES`); returns `{exitCode, stdout, stderr, json}` (`json` = parsed JSON or NDJSON output) |
 | `helpers/fixtures-server.ts` | `FIXTURES_URL`, `GIT_URL`, `GIT_REPOS` (`single`, `multi`, `private`, `diverge`), `PRIVATE_GIT_CREDENTIAL`, `copyGitRepo(request, from)` and `moveGitMain(request, url, branch)` for per-test pull scenarios (§7.9), `fixturesRequests(since)` (the server's request log since a time, through `docker logs --since`) |
+| `helpers/opt-outs.ts` | the disclaimer page and the opt-out list: the REST calls of the `disclaimer` and `opt-outs` tags (`getDisclaimer`, `updateDisclaimer`, `createOptOut`, `approveOptOutRequest`, `getOptOutBlocklist`, …), the disclaimer listener's URLs (`disclaimerUrl`, `disclaimerListenerUrl`, `disclaimerTunnelUrl`) and raw requests with any `Host`, `Origin` or `Sec-Fetch-Site` (`disclaimerRequest`), the real form (`encodeOptOutForm`, `postOptOutForm`, `submitOptOutRequest`, `formReference`, `formErrors`), `OptOutCleanup` (deletes the opt-outs and requests a test created, in `finally`), documentation targets varied by the worker index (`exampleDomain`, `docIpv4`, `docIpv6`), waits (`waitForBlocklist`, `waitForOptOut`, `waitForPreviews`, and `waitForEnforcement` until `builtin` and `remote-1` report `enforcing` with `current: true`), `withAddressCoverage(fn)` (a cross-process lock of `helpers/file-lock.ts` for the specs of `optouts/`), the holds of the domain list (§9 rule 19: `withDomainListChange(fn)`, shared, also taken by the `optOuts` fixture and `domainListChangeFixture`, ends once `waitForCompiledList` saw every change compiled; `withQuietDomainList(fn)`, exclusive, and `quietDomainListFixture`), the nodes' tables (`readOptOutTable(node)`: `nft list table inet scantor_optout` from a host-network container of the scantor image on the built-in node or inside the remote node's DinD; `setElements`, `rejectCounter`), `nodeOptOutReport` and white-box helpers (`setRequiredRevision`, `clearRequestEventThrottle`, `insertDocuments`, `formStatusFromSandbox`) |
+| `helpers/singletons.ts` | the master-wide singletons of the shared stack: `SHARED_DISCLAIMER_PAGE` (published by global setup), `withDisclaimer(fn)` (a cross-process lock of `helpers/file-lock.ts`, stale after 15 s without a heartbeat, around every change of the disclaimer page; the holder leaves the page published with `{{optOutForm}}`), `resetSingletonLocks()`, `holdDomainList(hold, fn)` (the shared or exclusive cross-process hold of the opt-out domain list behind `withDomainListChange` and `withQuietDomainList`; one shared hold per process, the wait added to the test's timeout), `submitOptOutForm(submission)` (the shared page's form through Traefik, returning the reference) |
+| `helpers/fake-daemon.ts` | a node daemon that speaks the node API without Docker (hello, status, assignments) for placement and report cases; it reports `info.optOut` as `applied` with a revision far above any real one and `networks: ["scantor-workers"]` unless a test sets another report (`failed` for `optOutNotApplied`), so fake nodes stay eligible whatever the blocklist |
+| `helpers/orchestrator.ts` | throwaway orchestrators (§8.6): `ThrowawayInfra`, `ThrowawayOrchestrator`; their environment is the stack's `.env` without the Traefik profile, `SCANTOR_DOMAIN`, `SCANTOR_TUNNEL_URL` and `SCANTOR_DISCLAIMER_URL` |
 | `helpers/groups.ts` | groups and their spaces: `createGroup(adminApi, {prefix?, name?, memberIds?, canRunPrivileged?, maxWorkers?})` (a `unique()` name), `getGroup`, `addGroupMember`/`removeGroupMember`, `qualifiedName(group, name)` and `qualifiedRevision(group, task, n)` (`<group>/<name>[@<n>]`, sent as one escaped segment by the API client), `listAll` (every page of a list), `deleteGroupResources`, `deleteGroup` (with its `groupDelete` job) and `deleteGroupAndResources` (empties the group space as admin, then deletes the group) |
 | `helpers/api-bundles.ts` | `createBundle(api, task, revision, {wait, rebuild})` and `getBundle(api, task, revision, wait)` (`createRevisionBundle`, `getRevisionBundle`), waiting until a bundle settled, and fetching a presigned archive without credentials, streamed and hashed (optionally a byte range); shared by the api, e2e and security specs |
 | `helpers/bundles.ts` | the recipient side of bundle runs: `ensureBundle(api, task, revision)` (create or reuse the bundle and wait until it is ready), `downloadArchive(bundle)`/`removeArchive` (the presigned URL into a temporary file, SHA-256 verified), `loadIntoRecipient(path, image)` (streams the archive into `docker exec -i scantor-remote-node docker load`: the remote node's DinD stands in for the recipient's machine) and `removeFromRecipient(images)`, `RecipientFolder` (a fresh directory inside the DinD owned by the recipient's uid, with `write`, `read`, `names`, `entries`, `hashes`, `filesContaining`), `Recipient` (`folder()`, `start`/`run(BundleRunOptions {image, args, mount, env, network, user, timeoutMs})` → `BundleRun` = `docker exec scantor-remote-node docker run --rm … -v <dir>:/work localhost/scantor/<task>:<n> …` with `kill(signal)`, `stop()` and `remove()`, and `cleanup()`), `until`, `readRunDir`/`currentLines`/`parseLines` (`run.json`, the lines of `results.jsonl`, files and their owners), `parseEvents` (the `-o json` events) and `readArchive` (the layers of an archive); argument arrays only, never shell strings |
@@ -752,13 +802,20 @@ choose (git imports of the fixture repositories, `git-*`) repeat within a worker
     with whether it carried `Bearer tk_fixtures-ntfy-token`; `protected-*` topics answer 403 without that token
     and `unavailable-*` topics always 503; `GET /control/ntfy/<topic>` returns the recorded messages oldest
     first (`ntfyMessages` in `helpers/fixtures-server.ts`).
+  - `GET /ripestat/data/announced-prefixes/data.json?resource=AS<n>` (`ripestat.go`, tested by
+    `ripestat_test.go`): RIPEstat-shaped answers for the opt-out refresh (`{"status": "ok", "data": {"resource",
+    "prefixes": [{"prefix", "timelines"}]}}`): `AS64496` → `203.0.113.0/25`, `2001:db8:4000::/36`; `AS64497` →
+    `10.0.0.0/8` (dropped as private) and `203.0.113.128/26`; `AS64498` → HTTP 500 (the previous prefixes stay);
+    `AS64499` → HTTP 429; any other AS number → an empty list.
   - every request is logged to stdout as one JSON line (`method`, `host`, `path` without the query, `status`,
     `userAgent`, `ms`), so specs can assert what schedulers and test runs fetched and with which User-Agent
-    (TPL-008).
+    (TPL-008, and the disclaimer URL in the example tasks' User-Agent, CONN-014).
   - a fake DNS server on port 53 (UDP and TCP), published as `1053` on the runner (`172.17.0.1:1053`), a standalone
     `github.com/zmap/dns` server of its own (`dns.go`, zone `fixturesZone`, tested by `dns_test.go`): a single zone
     that answers everything it knows authoritatively (AA=1) with
-    no delegations, and NXDOMAIN otherwise (`*.scantor.test`: A, CNAME chains within and across names, NODATA).
+    no delegations, and NXDOMAIN otherwise (`*.scantor.test`: A, CNAME chains within and across names, NODATA;
+    for opt-outs `optout.scantor.test` A `198.51.100.77` and AAAA `2001:db8::77`, `to-optout.scantor.test` CNAME to
+    it, and `alias.scantor.test` CNAME `edge.cdn.scantor.test` A `198.51.100.78`, a chain that leaves its domain).
     A node resolver in mode `iterative` with the root servers `172.17.0.1:1053` resolves through it (NODE-041).
     zdns sends every delegated query to port 53, so a fake root on another port can never refer: referrals,
     glue, delegation caching and the server guard are covered by the `internal/resolver` unit tests with the
@@ -770,7 +827,15 @@ Every test carries the FEATURES.md ids it covers as tags (`{ tag: ['@SCAN-012'] 
 
 ### 8.1 API (`api/`)
 
-One spec per tag of [api](api.md) §4: `health`, `info`, `account`, `api-keys`, `users`, `credentials`,
+One spec per tag of [api](api.md) §4: `health`, `info` (also `getInstanceInfo.disclaimer`, DISC-007), `account`,
+`api-keys`, `users`, `credentials`, `disclaimer` (`DISC`: the settings with their merge and revision conflict,
+`published` and `formActive`, the preview with its placeholders; edits hold `withDisclaimer`), `opt-outs` (`OPTOUT`:
+create, list, get, update and delete of domain opt-outs under `*.example` and DNS-only ones with canonical values,
+every refusal (private, too broad, public suffix, reserved, a master host, the aggregate caps) and the 422 without
+`confirm`, which create nothing; the requests posted through the real form with list, get, approve (all, a subset,
+DNS-only, the CNAME default), reject, delete, the bulk delete of a client block, 409 for a decided request and the
+derived `expiresAt`; the `optOutRequested` notification with counts only; the opt-outs that add address coverage are
+in `optouts/`, §8.8),
 `groups` (`GROUP`: group administration and membership with their limits, spaces of every resource kind, names
 unique per space and qualified names, the space selectors of lists, references bound to a space, moves with their
 conflicts and cascades, group script runs and the restart secrets of another member, the policies of a group space
@@ -840,6 +905,9 @@ the tunnel URL.
 | `scan-health.spec.ts` | conditions rendering (`crashLoop` from a task whose connector is OOM-killed at import, before its handshake (`crashy` `exit` ends the connector after its handshake, which the runtime records as a `crash` analysis error and respawns), `workersPending` from an impossible node selector, `breakerTripped` with resume) |
 | `admin-nodes.spec.ts` | add node shows the token once with join commands, rotate and revoke, built-in node restrictions, node detail |
 | `admin-users.spec.ts` | create, edit, ban (the "cancel all their scans" box is pre-checked), unban, delete with job progress, self-protection |
+| `admin-disclaimer.spec.ts` | `/admin/disclaimer` ([ui](ui.md) §5.26, `UI-DISC`): edit, "Insert example", save and the conflict alert, the sandboxed preview iframe, the state card's reasons; every change holds `withDisclaimer` |
+| `admin-opt-outs.spec.ts` | `/admin/opt-outs` ([ui](ui.md) §5.27, `UI-OPTOUT`): the requests tab with its filter, the request modal (every field, `?request=`), the approve modal (subset, DNS-only, the confirmation warning), reject, delete and the bulk delete of a block; the opt-out list (add with line errors, edit, two-step remove); the enforcement tab (nodes, refresh, check); the sidebar badge of pending requests; hostile request text rendered as text |
+| `disclaimer-form.spec.ts` | a real browser loads the disclaimer page through Traefik and submits its form, which answers 200 with a reference (the referrer policy and the request-origin rules work together, DISC-004) |
 | `admin-groups.spec.ts` | the admin pages of groups ([ui](ui.md) §5.25): the groups list with its search and "New group", the group page with its settings, resources and members, and a delete that a group still holding resources refuses (409 `groupInUse`); every test creates and deletes its own groups and users |
 | `groups.spec.ts` | the dashboard of a group member (`UI-GROUP`, [ui](ui.md) §5.25): the wizard and `/scripts/new` creating in a group (also with `?group=`), the group filter, group badges and "Created by" on the tasks, scripts and scans lists, the account's groups; the new-scan form defaulting to the group of the revision's task (and `?group=personal`); "Move task", "Move script", "Move scan" and "Move credential" into a group and back, a taken name staying in the dialog, the credentials page showing one space at a time; and, on a fresh user, the editor asking for a restart after the user joined a group, which mounts the group workspace and opens its task folder |
 | `account.spec.ts` / `access.spec.ts` / `credentials.spec.ts` | profile, password, sessions (on `freshUser`); API key shown once with export, alias and API-key MCP snippets, OAuth MCP command, OAuth app revoke; credentials CRUD |
@@ -869,6 +937,7 @@ the tunnel URL.
 | `limits.spec.ts` | oversized result → non-retryable `validation`; too many files; analysis config over the limit fails scheduling; workers/processes above the instance caps → 400; test-run `limit`/`maxAttempts` bounds; concurrent waits and queries above their caps → 429. The build timeout and image-size cap are covered by vitest (pipeline driver with a fake `scantor task build`, §4.2) and `internal/taskpipe` integration tests, because a short build timeout on the shared stack would break every other build |
 | `cli.spec.ts` | CLI through the shim: `validate`, `push`, `dev run` (local) and `dev run --remote`, `scans start/watch/pause/resume/cancel`, `uploads create` with a list-template scan, `analyses query`, `export`, `files get`, `scripts init/push/run --follow/runs …` and `scantor push` of a script folder; `revisions bundle` (download verified against the API's SHA-256, the commands on stderr, reuse, `--force`, `--no-download`, `-o json`); `-o json` NDJSON; exit codes 0/1/2/3; `localhost` rewrite; the group scenario (`CLI-018`…`CLI-022`): an admin's `groups create` (members by email and id), `update`, `members add|remove` and `delete` (exit 2 with `groupInUse` and its counts), members' `groups list|get` and `whoami`, `push --group`, `revisions get`, `scans start` and `scans get` by qualified names (`%2F` through the shim and Traefik), `tasks move` and `scans move` with `--group` or `--personal`, and a non-member's `notFound` |
 | `bundles.spec.ts` | the recipient side of bundles ([runtime](runtime.md) §15.7–§15.9): a bundle of `tasks/echo` and of the `bundle-probe` fixture is downloaded, loaded into the remote node's DinD, which stands in for a machine with only Docker, and run there: defaults, results directory and file owners; config, settings, `--processes` and `--limit` overrides with secrets masked; `--describe` (human and `-o json`); a local file at an upload field; retries, failures and log tails; SIGINT and `docker stop`; a missing mount and a non-empty `--out`; streaming of an unlimited schedule and `-o json` events; a run under `--network none` |
+| `opt-outs.spec.ts` | DNS refusal of the opt-out list (OPTOUT-005): a DNS-only opt-out of `optout.scantor.test` makes the node resolver answer NXDOMAIN for `x.optout.scantor.test` and for the CNAME `to-optout.scantor.test` (`netprobe` mode `resolve` on a node whose resolver uses the fixtures DNS, as in `node-resolver.spec.ts`), and `info.resolver.stats.blocked` grows; DNS-only opt-outs never advance `requiredRevision`, so the spec runs in the parallel `e2e` project |
 | `debug.spec.ts` | `scantor dev debug` for every language: the debug port opens, `helpers/debug.ts` attaches and resumes, the analysis completes. For Go this proves that `dlv exec` passes fds 3/4 to the debuggee (otherwise the connector must use `SCANTOR_PROTOCOL_IN_FD`/`SCANTOR_PROTOCOL_OUT_FD`, [protocol](protocol.md) §10) |
 | `scaffold-matrix.spec.ts` | §6 |
 
@@ -876,7 +945,7 @@ the tunnel URL.
 
 | Spec | Covers |
 |---|---|
-| `tools.spec.ts` | `tools/list` equals the curated table of [mcp](mcp.md) §5 and [api](api.md) §10 (names, levels, annotations), names `^[a-z0-9_]{1,64}$`, descriptions present, read-only annotations follow GET/`x-read-only`, `destructiveHint` follows `DELETE`/`x-destructive`; level filtering of `tools/list` and `tools/call` (`scantor:read` sees no write tools; the admin tool only for admins with `scantor:admin`); `untrusted_data` wrapping; structured JSON errors; `wait` clamped to 50; `read_analysis_file` content paged with `offset`/`nextOffset`; `start_script_run` without `settings.limit` answers `confirmationRequired` |
+| `tools.spec.ts` | `tools/list` equals the curated table of [mcp](mcp.md) §5 and [api](api.md) §10 (names, levels, annotations), names `^[a-z0-9_]{1,64}$`, descriptions present, read-only annotations follow GET/`x-read-only`, `destructiveHint` follows `DELETE`/`x-destructive`; level filtering of `tools/list` and `tools/call` (`scantor:read` sees no write tools; the admin tool only for admins with `scantor:admin`); `untrusted_data` wrapping; structured JSON errors; `wait` clamped to 50; `read_analysis_file` content paged with `offset`/`nextOffset`; `start_script_run` without `settings.limit` answers `confirmationRequired`; the 12 disclaimer and opt-out tools only for admins, request text and opt-out values wrapped as `untrusted_data` with the note that names anonymous visitors of the disclaimer page, `destructiveHint` on `update_disclaimer`, `approve_opt_out_request`, `create_opt_out` and `update_opt_out`, and MCP approvals bound by the same rules and `confirm` (OPTOUT-008; `update_disclaimer` holds `withDisclaimer`) |
 | `oauth.spec.ts` | discovery documents; DCR with http loopback, private-use-scheme and allowed https redirects, https loopback redirects and non-loopback redirects outside `SCANTOR_MCP_ALLOWED_REDIRECT_ORIGINS` rejected at registration and at authorization; a CIMD `client_id` whose metadata host is private is refused (the positive CIMD path is a vitest unit test, §4.2); PKCE code flow; consent level selection; `scantor:admin` stripped for non-admins; refresh; `revokeOAuthApp` → next call 401; banned user → 401 |
 | `apikey.spec.ts` | `default` and `editor` API keys on `/mcp` (level `write`; `admin` only for an admin's `default` key); an admin's `editor` key has no admin tools; an invalid key gets 401 with the OAuth challenge ([mcp](mcp.md) §3.7) |
 | `agent-loop.spec.ts` | a serial loop using tools only: `create_task` (python, template `range`) → `read_task_file` (manifest, entry) → `write_task_files` (change `run`) → `test_task` (`wait=50`) → `publish_revision` (`wait`) → `start_scan` → `get_scan` (`wait`) until completed → `query_analyses` → `aggregate_analyses` → `export_scan` → `get_export`; asserts `{untrusted_data: …}` wrapping on analysis content and structured build errors after a deliberately broken edit |
@@ -921,6 +990,14 @@ fixes the mechanics:
   platform ids stay A's), and `{group}` is G in both maps. A factory in `authz/requests.ts` may add an `intoGroup`
   variant, a create or move whose target space is `{group}`, which the target-space cases use for the operations
   that take one (a `group` in the body or the query, `takesTargetSpace`).
+- The disclaimer page and opt-outs ([security](security.md) §7 case 18): the seed creates a DNS-only opt-out
+  `authz-<run>.example` (`blockAddresses: false`, which never advances `requiredRevision`) and posts one opt-out
+  request through the real form; their ids are ordinary parameters (`{optOutId}`, `{optOutRequestId}` in `PARAMS`,
+  never owner parameters), and the teardown deletes both. The admin's `valid` bodies change nothing shared
+  (`updateDisclaimer` re-sends the current values under `withDisclaimer`), the `safe` variants are refusals
+  (`rejectOptOutRequest` with a note of 1001 characters, `createOptOut` with `not a target`, `approveOptOutRequest`
+  with an unknown value, `updateOptOut` and `updateDisclaimer` with `{}`), the deletes run on throwaway copies, and
+  `deleteOptOutRequests` selects `198.51.100.0/24`, which holds no request of the suite.
 - `authz/requests.ts` is the parameter map and the body map: values for every path parameter name and a
   factory per `operationId` that receives the seeded ids. The matrix fails for an operation whose
   parameters, request body or required query parameters have no entry, so new routes cannot skip it.
@@ -956,13 +1033,14 @@ security.md cites (`tests/security/<name>.spec.ts`); the other mitigations are c
 | `insecure-secrets.spec.ts` | throwaway orchestrator containers ([security](security.md) CFG-2): public mode by a non-loopback `SCANTOR_PUBLIC_URL` or `SCANTOR_EDITOR_URL`, by `COMPOSE_PROFILES=traefik`, by a set `SCANTOR_TUNNEL_URL`, or by a non-loopback `SCANTOR_BIND_ADDRESS`/`SCANTOR_ADMIN_BIND_ADDRESS`; offenders: any variable ending in `-insecure-dev` (including one the orchestrator does not read) and short core secrets; plus an editor URL with the same origin as the public URL | in public mode: exit code 1 within 30 s and a log line naming each offending variable and no value; with `SCANTOR_ALLOW_INSECURE_DEFAULTS=true` the guard passes; all-loopback settings without Traefik pass; the same-origin editor URL always exits 1 |
 | `auth-endpoints.spec.ts` | better-auth surface | each endpoint outside the HTTP allowlist ([auth](auth.md) §2.5) → 404; no other better-auth endpoint than those of [api](api.md) §3 reachable with a session; session `Set-Cookie` attributes; the client IP of sign-ins through Traefik, straight to the dashboard listener and from `scantor-sandbox` (never a forwarded value); API keys rejected on `/api/auth/*`; the rate limits are in `rate-limits.spec.ts` |
 | `rate-limits.spec.ts` | throwaway orchestrators | the 11th sign-in within a minute with rotating `X-Forwarded-For` → 429 with `SCANTOR_TRUST_PROXY=false` and with `true` from a peer outside `SCANTOR_TRUSTED_PROXIES`; with the runner as the trusted proxy the rightmost entry is the client; the other per-IP auth budgets ([auth](auth.md) §2.7), so the suite's own budget (§9) is untouched |
-| `tunnel.spec.ts` | the stack's stand-in Cloudflare Tunnel (§7.3), containers on the internal networks and throwaway orchestrators ([security](security.md) TUN-1…TUN-3, TUN-7) | the tunnel host straight to the dashboard listener and any other host from the tunnel's peer → 421 `text/plain`, with a rate-limited warning per kind; Traefik has no route for the tunnel host; containers on `scantor-sandbox` and `scantor-scripts` → 421 (one there with the alias `cloudflared` would take the name over from the stand-in, so that case is in the chaos project, §8.7); the session IP and the access log's `clientIp` of a tunnel sign-in are the address the tunnel appended to `X-Forwarded-For`, never a client-supplied entry; the refused prefixes → 404 before the body limit (413 on the public URL) and before any credential (no principal in the access log); a throwaway attached to `scantor-tunnel` without `SCANTOR_TUNNEL_URL` treats the tunnel's peer as an ordinary client, redeployed with it the same requests are refused; invalid tunnel URLs and the `cloudflare-tunnel` profile without one exit 1 naming `SCANTOR_TUNNEL_URL` |
+| `tunnel.spec.ts` | the stack's stand-in Cloudflare Tunnel (§7.3), containers on the internal networks and throwaway orchestrators ([security](security.md) TUN-1…TUN-3, TUN-7) | the tunnel host straight to the dashboard listener and any other host from the tunnel's peer → 421 `text/plain`, with a rate-limited warning per kind; Traefik has no route for the tunnel host; containers on `scantor-sandbox` and `scantor-scripts` → 421 (one there with the alias `cloudflared` would take the name over from the stand-in, so that case is in the chaos project, §8.7); the session IP and the access log's `clientIp` of a tunnel sign-in are the address the tunnel appended to `X-Forwarded-For`, never a client-supplied entry; the refused prefixes → 404 before the body limit (413 on the public URL) and before any credential (no principal in the access log); a throwaway attached to `scantor-tunnel` without `SCANTOR_TUNNEL_URL` treats the tunnel's peer as an ordinary client, redeployed with it the same requests are refused; invalid tunnel URLs and the `cloudflare-tunnel` profile without one (and without a disclaimer URL) exit 1 naming `SCANTOR_TUNNEL_URL`; TUNNEL-019: a throwaway with only `SCANTOR_DISCLAIMER_URL` answers cloudflared's requests on `:3000` with 421, also from a stale address in the `scantor-tunnel` subnet ([security](security.md) TUN-9) |
+| `disclaimer.spec.ts` | the disclaimer listener through Traefik, the stand-in tunnel and from containers on `scantor-sandbox`; throwaway orchestrators for the limits and the unpublished states ([security](security.md) DSC-1…12) | DISC-003: another host name → 421 (port ignored), `/api/health`, `/_nuxt/x` and `/mcp` → 404, the headers (CSP, nosniff, `referrer-policy: same-origin`, HSTS, `cache-control: no-store`), 404 while unpublished, the disclaimer host on the dashboard listener → 421; DISC-004: form errors 400 with the values kept, 415, 413 at 64 KiB, 403 for `Origin: https://evil.example`, for `Origin: null` with `Sec-Fetch-Site: cross-site` and for a `scantor-sandbox` peer, the honeypot, the success reference, no hint about existing opt-outs; DISC-005 on a throwaway orchestrator with the shipped limit and 1000 seeded pending requests: the per-network and per-block hourly limits, the burst 429, the GET limit, the pending cap 503; DISC-006: the page through the stand-in tunnel |
 | `csrf.spec.ts` | cookie-authenticated mutations | foreign or missing `Origin` → 403; the editor origin is never trusted; API keys need no `Origin` |
 | `compose-lint.spec.ts`, `env-example.spec.ts` | the compose files and `.env.example` (no stack needed) | thin wrappers that run the rule functions of `scripts/lint-compose.mjs` and `scripts/lint-env.mjs` (§11), so the same rules fail `just lint` early and appear in the security project and TESTS.md |
 | `traefik.spec.ts` | the stack's Traefik | `http://` redirects to `https://`, the test CA's certificate is served for every host and the SNI TCP router, each host routes to its target, the dashboard API needs the tools cookie |
 | `secrets-masking.spec.ts` | `schema-zoo` with `writeOnly` fields | `"***"` in scans, test runs, analyses, exports and MCP; aggregations referencing a secret path rejected; values reach the task (asserted inside the task result as a hash); `getInstanceInfo` shows no secret values |
 | `editor-isolation.spec.ts` | two users (`freshUser`) with editors | the dashboard listener answers 421 for the editor host and the editor listener 421 for any other host; the editor origin answers nothing but the proxy and `/_auth`; a session code is single-use and bound to its user (B cannot reach A's editor); the `scantor_editor` cookie is host-only and HttpOnly and stops working after the editor is stopped or restarted; a request to the editor origin carrying only the dashboard session cookie is not authenticated; a foreign-`Origin` WebSocket upgrade → 403; `Set-Cookie` from code-server never reaches the browser; a code-server socket replaced by a symlink (to `/var/run/docker.sock`, via `docker exec` in the editor) is refused; a POST to the dashboard API with `Origin: <editor origin>` and a session cookie → 403; a master worker cannot connect to the editor container |
-| `sandbox.spec.ts` | `netprobe` on the built-in node and the remote node | the worker's `HostConfig` matches the hardening profile; master workers cannot reach mongo, mongo-express, the registry or the RabbitMQ management API (which rejects the scan user) without credentials; mode `env` shows no `SCANTOR_WORKER_TOKEN`; a test run of `netprobe` (network `scantor-egress`) reaches no platform service either; `169.254.169.254` unreachable where `egressDenyApplied` is true (skipped with a warning otherwise) |
+| `sandbox.spec.ts` | `netprobe` on the built-in node and the remote node | the worker's `HostConfig` matches the hardening profile; master workers cannot reach mongo, mongo-express, the registry or the RabbitMQ management API (which rejects the scan user) without credentials; mode `env` shows no `SCANTOR_WORKER_TOKEN`; a test run of `netprobe` (network `scantor-egress`) reaches no platform service either; `169.254.169.254` unreachable where `egressDenyApplied` is true (skipped with a warning otherwise); the netpol helper's container runs `node netpol-apply` with its input on stdin and keeps its hardening, and the opt-out table is checked next to the egress chain (SEC-029) |
 | `script-runs.spec.ts` | the `probe` script ([security](security.md) §6.20) | the script-run container's `HostConfig` (no added capability, no mounts, the network `scantor-scripts` only, the runtime healthcheck); from inside it RabbitMQ, a public address and a worker are unreachable; its token works only on its own scans (another scan → 404), not from outside the network (403) and not after the run ended (401); an admin cannot bind another user's scan (404); its secrets are masked in the log |
 | `downloads.spec.ts` | `hostile-output` files `x.html`, `x.svg`, `x.png` and a name with CR/LF/quotes | html/svg served as attachment with `application/octet-stream`; png inline as `image/png`; the name sanitised in `Content-Disposition`; unsigned GET → 403; a foreign-origin preflight refused; revision source downloads are `application/gzip` attachments; links expire; inline file reads (`readAnalysisFile`) answer only JSON, html/svg as `utf8` strings and png as `base64` |
 | `bundles.spec.ts` | a ready bundle of `tasks/echo`, unpacked with every layer ([security](security.md) §6.21) | no HKDF-derived value of `helpers/keys.ts`, API key (`sk_scantor_` + 64 letters), stack hostname, `SCANTOR_REGISTRY_PUBLIC_HOST`, `localhost:<registry port>/tasks` or owner, task or revision id in any byte; `manifest.json` `RepoTags` and the `index.json` annotations name only `localhost/scantor/<task>:<n>`; the image config has the entrypoint `/scantor/scantor runtime bundle`, the runtime healthcheck, `WorkingDir` `/work` and no `scantor.*`, `com.docker.compose.*` or `traefik.*` label; `/scantor/bundle.json` validates against `schemas/bundle.schema.json` |
@@ -983,8 +1061,10 @@ Docker-in-Docker engine mounted as `/var/run/docker.sock`, because the `api` com
 removes every editor container its own database does not know; and a RustFS. Every orchestrator on one
 infrastructure gets a database and a bucket of its own, so each starts with zero users. They mount none of
 the stack's volumes: their registry key files land in a container-local directory, so they never touch the
-main registry's JWKS. Their environment is the stack's `.env` without the Traefik profile, `SCANTOR_DOMAIN` and
-`SCANTOR_TUNNEL_URL`, so they are no public deployment unless a test makes them one; a throwaway that sets the tunnel
+main registry's JWKS. Their environment is the stack's `.env` without the Traefik profile, `SCANTOR_DOMAIN`,
+`SCANTOR_TUNNEL_URL` and `SCANTOR_DISCLAIMER_URL` (empty: a copied disclaimer URL would make every throwaway a public
+deployment and turn cloudflared peers on `:3000` into 421s; DISC-005 and TUNNEL-019 set it explicitly), so they are
+no public deployment unless a test makes them one; a throwaway that sets the tunnel
 URL joins `scantor-tunnel` (`helpers/tunnel.ts` `connectToTunnelNetwork`) and resolves the stand-in tunnel there as
 its `cloudflared` (`security/tunnel.spec.ts`), and its Docker daemon has no `scantor-sandbox` or `scantor-scripts`,
 so it excludes no subnet.
@@ -1014,6 +1094,18 @@ never timing. Cases run serially after all other projects.
 Excluded because they cannot be made deterministic in this environment: retry-failed racing late results,
 killing the orchestrator exactly between a `bulkWrite` and the counter update, disk alarms, clock-skew
 injection. They are covered by Go/vitest unit tests of the involved functions.
+
+### 8.8 Opt-outs (`optouts/`, serial)
+
+The specs that opt out addresses run in the serial project `optouts` after the parallel projects (§7.5) and hold
+`withAddressCoverage`: every such opt-out advances `requiredRevision`, which in strict mode briefly keeps workers off
+every node until both report the new revision, and their assertions on revisions and the nodes' tables would see each
+other's opt-outs.
+
+| Spec | Covers |
+|---|---|
+| `address-opt-outs.spec.ts` | OPTOUT-001 (the creation of ip, cidr and AS-number opt-outs) and OPTOUT-003: the refresh resolves `optout.scantor.test` through the fixtures DNS and expands `AS64496` (both families), `AS64497` (the private prefix dropped) and `AS64498` (a failure keeps the previous prefixes); additions are compiled without an admin step with `changedAt` set; `revision` and `requiredRevision` advance, and `requiredRevision` returns to null when no address is left; `checkOptOut` |
+| `enforcement.spec.ts` | OPTOUT-004: both nodes apply `inet scantor_optout`; one `netprobe` connect per container to an opted-out TEST-NET address fails with errno 113 on both nodes and the rule's `counter` grows; after the deletion the table no longer holds the element (no timing-based control: the kernel rate-limits ICMP errors, and a CI network may answer TEST-NET itself). OPTOUT-006: strict placement leaves a scan's workers pending with `optOutNotApplied` on a fake node that reports `failed` (`helpers/fake-daemon.ts`), and test runs wait and then fail. NODE-047: the `info.optOut` reports with `networks` and the stale `applied`, and the events `node.optOutFailed`/`node.optOutApplied` |
 
 ## 9. Isolation, idempotency and flake avoidance
 
@@ -1047,6 +1139,17 @@ Isolation and idempotency:
    and removes the group with everything in it at teardown (`deleteGroupAndResources`, or a member moves the
    resources into a personal space first); it never asserts on the list of all groups and never uses another
    test's group.
+9. The disclaimer page and the blocklist are master-wide singletons, and the parallel projects share one stack, so a
+   per-file serial `describe` serializes nothing. Global setup publishes one fixed page (enabled, Markdown, with
+   `{{optOutForm}}`); specs that change it hold `withDisclaimer` and leave it published with the form, and the states
+   "not configured", "unpublished" and "first save" are tested on throwaway orchestrators (§8.6). Opt-out requests
+   come from the real form through Traefik. In the parallel projects specs create only opt-outs that add no address
+   coverage (domains under `*.example`, which do not resolve, or DNS-only domains) and refusals that create nothing;
+   everything that opts out an address runs in the serial `optouts` project (§8.8). Every spec uses documentation
+   targets only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32, AS64496–AS64511, `*.scantor.test`,
+   `*.example`), varied by the worker index, never `172.17.0.1` or `*.scantor.localhost` (both refused anyway), and
+   deletes what it created in `finally`. Fake daemons report an `applied` opt-out table with a revision above any real
+   one, so they stay eligible whatever the blocklist.
 
 Flake avoidance (agentor's pitfalls):
 
@@ -1105,7 +1208,11 @@ Flake avoidance (agentor's pitfalls):
     gone. A test that breaks resolution and repairs it waits more than 5 s, the failure cache of the resolver.
     The node resolvers of the built-in node and of `remote-1` are shared: a spec reads them, and only the chaos
     project restarts them or changes their overrides (rule 4); everything else runs on throwaway DinD nodes or
-    a `FakeNode`.
+    a `FakeNode`. Every resolver's spec includes the opted-out domains, so each change of the domain list replaces
+    the resolver of every node, and a new node replaces its first resolver once it knows the list: a spec that
+    changes the list holds it shared (`withDomainListChange`, the `optOuts` fixture), a spec that relies on a
+    resolver's spec hash, container or probe answer holds it quiet (`quietDomainListFixture`) and reads the resolver
+    with `settledResolver` (report, only container and list agree).
 20. The stack's orchestrator trusts every address that `cloudflared` resolves to on a network it is attached to
     (outside `scantor-sandbox` and `scantor-scripts`) as the tunnel's peer, and Docker's DNS answers the name from
     the first of its networks that has it, which can be `scantor-sandbox` before `scantor-tunnel`. A container with
@@ -1157,6 +1264,15 @@ group filter, selects, badges and move dialogs. The admin pages of groups stay i
 principals in `AUTHZ`; lines of a resource kind's own area that spoke of "the caller's own" resources are
 reworded for spaces where they stay.
 
+Responsible scanning has four areas: `DISC` (the disclaimer page: settings, preview, the listener's host, path,
+header, form and limit rules, the page through the tunnel, `getInstanceInfo.disclaimer`), `OPTOUT` (the opt-out list
+and its enforcement: the admin API and MCP with their bounds, the requests, the refresh with its DNS and RIPEstat
+fakes, the nodes' tables and errno 113, DNS refusal, the strict gates, the notification), `UI-DISC` and `UI-OPTOUT`
+(the two admin pages). Lines of existing areas cover the cross-cutting parts: `NODE` (the `info.optOut` report and
+its events), `PLACE` (`optOutNotApplied`), `RT`, `CONN`, `TRUN`, `BRUN` and `DEV` (the disclaimer URL in task code),
+`MCP`, `CLI`, `PLAT` (the four metrics), `TUNNEL` (cloudflared with only a disclaimer URL), `OPS` (compose) and
+`SEC` (the netpol helper).
+
 Every change that adds or changes behaviour updates FEATURES.md, adds or adjusts tagged tests and
 regenerates the index in the same commit ([development](development.md) §13).
 
@@ -1166,7 +1282,10 @@ regenerates the index in the same commit ([development](development.md) §13).
   `orchestrator/app/**/*.vue`, `docs/guide/*.md` and `README.md` use a curated list of forbidden terms from
   [architecture](architecture.md) §2 ("replica" except MongoDB's "replica set", "concurrency", "dry run",
   "campaign", "control plane", "head node", "scan template", "worker machine", "scan token", "external URL" and
-  "external origin", which must be "tunnel URL"). Code is exempt:
+  "external origin", which must be "tunnel URL", and for responsible scanning "disclaimer template", "blacklist",
+  "abuse page" and "opt-out landing page" or "opt-out info page", which must be "disclaimer content", "blocklist" or
+  "opt-out list", and "disclaimer page"; the patterns are narrow, so scanning prose such as "the landing page of an
+  origin" stays allowed). Code is exempt:
   comments, fenced code blocks and inline code spans, identifiers (camelCase, snake_case) and env variable
   names.
 - `tests/scripts/lint-compose.mjs` (`just lint-compose`, part of `just lint`) parses the compose files
@@ -1190,7 +1309,11 @@ regenerates the index in the same commit ([development](development.md) §13).
   the network `scantor-tunnel` (a plain bridge named `scantor-tunnel`, not internal, which the orchestrator joins and
   no other service, the stand-in `tunnel` of the test stack override aside), bind its metrics and `/ready` to `--metrics 127.0.0.1:20241` in both its command and its
   healthcheck, get its token only as `TUNNEL_TOKEN=${SCANTOR_CLOUDFLARE_TUNNEL_TOKEN}` in its `environment` (never
-  `--token` on the command line, no `env_file`) and publish no ports, also not through `docker-compose.ports.yml`.
+  `--token` on the command line, no `env_file`) and publish no ports, also not through `docker-compose.ports.yml`. In both
+  files the orchestrator's attachment to `scantor` has a `gw_priority` of at least 1 and above its other networks (its
+  default route never crosses
+  the opt-out table of `scantor-sandbox`, [deployment](deployment.md) §4.1), and the router `scantor-disclaimer`
+  targets port 3002.
 - `tests/scripts/lint-env.mjs` (part of `just lint`, dependency-free) fails when a `SCANTOR_*` variable read
   by code (the Go `LoadConfig`s in `internal/*/config.go` and direct `Getenv`/`LookupEnv` calls,
   `server/utils/config.ts`, compose interpolations including `tests/docker/stack.tests.yml`, recipes,
@@ -1208,9 +1331,14 @@ regenerates the index in the same commit ([development](development.md) §13).
   base-image ENV contract (`SCANTOR_LANGUAGE`, `SCANTOR_CONNECTOR_CMD`, `SCANTOR_CHECK_CMD`, `SCANTOR_DEBUG_CMD`,
   `SCANTOR_DEBUG_PORT`, `SCANTOR_SCRIPT_CMD`) and the connector protocol variables of [protocol](protocol.md)
   (`SCANTOR_PROTOCOL_IN_FD`, `SCANTOR_PROTOCOL_OUT_FD`, `SCANTOR_PROTOCOL_VERSIONS`,
-  `SCANTOR_PROCESS_INDEX`).
+  `SCANTOR_PROCESS_INDEX`). A secure default of responsible scanning is pinned as well: `SCANTOR_OPT_OUT_ENFORCEMENT` ships as
+  `strict` ([security](security.md) OPT-8; `security/env-example.spec.ts` mirrors it). `SCANTOR_DISCLAIMER_URL` is
+  configuration (read by the orchestrator, the CLI and the runtime), never an internal contract variable, although the
+  runtime also sets it for connector processes.
 - `tests/scripts/*.test.mjs` (part of `just lint`, `node --test`, dependency-free) unit-test the scripts'
-  pure functions, for example the container check of `test-index.mjs`.
+  pure functions, for example the container check of `test-index.mjs`, and `helpers/file-lock.ts` (imported as
+  TypeScript through Node's type stripping: exclusive holders, the token rule of a release, takeover of a stale lock
+  or one whose holder died, the heartbeat, the exit cleanup, and that no other helper creates a lock file itself).
 - `authz/openapi-lint.spec.ts` (§8.5) enforces the OpenAPI extensions at runtime.
 
 ## 12. CI workflow (`.github/workflows/test.yml`)
@@ -1224,7 +1352,7 @@ same `just` recipes developers run.
 | `static` | `ubuntu-latest` | `actions/checkout@v7`, `extractions/setup-just@v4` (just 1.59.0), `just lint`, `just typecheck`, `just docs --check`, `just test-index --check` |
 | `unit` | `ubuntu-latest`, matrix `suite: [go, go-integration, orchestrator, orchestrator-integration, connectors, conformance]` | checkout, setup-just, `docker/setup-buildx-action@v4`, `just test-<suite>`; for `go-integration` first the dev-tagged `scantor` and base images (`docker/bake-action`, `load: true`, reading the GHA cache, with the same `COMMIT` as the `e2e-images` job) and the service images `rabbitmq:4.4-management` and `registry:3.1.2` (each pull with up to three attempts, like the recipe's own pulls of missing images), for `orchestrator-integration` the same way the `scantor` image the recipe bakes |
 | `e2e-images` | `ubuntu-latest`, `timeout-minutes: 60` | checkout; free disk space (`.github/scripts/free-disk-space.sh`: removes the preinstalled .NET, Android, GHC, CodeQL, Boost and Swift toolchains and images and moves Docker's `data-root` to `/mnt` when that disk has more room); setup-buildx; build the `test` bake group and `test-runner` with `docker/bake-action` (no output, `cache-from/to: type=gha` per target, `COMMIT` = `git rev-parse --short HEAD` like the justfile's `bake`), so the e2e groups only read the cache |
-| `e2e` | `ubuntu-latest`, `needs: e2e-images`, `timeout-minutes: 120`, matrix of groups (`fail-fast: false`): `api` (`--project=api --project=authz --project=security --project=mcp`), `e2e` (`--project=e2e`), `ui` (`--project=ui`), `chaos` (`--project=chaos --no-deps`) | checkout; free disk space; setup-just, setup-buildx; the same bake with `load: true` reading the cache; `just test-images-save` (writes `.test-images/*.tar`), `SCANTOR_TEST_IMAGES_DIR=/src/.test-images SCANTOR_TEST_WORKERS=4 CI=true just test-e2e <group args>`; on failure or cancellation upload `tests/playwright-report` and `tests/test-results` (with the stack's logs in `stack-logs/` when Playwright failed, §7.4) as `playwright-report-<group>` with `actions/upload-artifact@v7` (7 days) |
+| `e2e` | `ubuntu-latest`, `needs: e2e-images`, `timeout-minutes: 120`, matrix of groups (`fail-fast: false`): `api` (`--project=api --project=authz --project=security --project=mcp`), `e2e` (`--project=e2e`), `ui` (`--project=ui`), `optouts` (`--project=optouts --no-deps`), `chaos` (`--project=chaos --no-deps`) | checkout; free disk space; setup-just, setup-buildx; the same bake with `load: true` reading the cache; `just test-images-save` (writes `.test-images/*.tar`), `SCANTOR_TEST_IMAGES_DIR=/src/.test-images SCANTOR_TEST_WORKERS=4 CI=true just test-e2e <group args>`; on failure or cancellation upload `tests/playwright-report` and `tests/test-results` (with the stack's logs in `stack-logs/` when Playwright failed, §7.4) as `playwright-report-<group>` with `actions/upload-artifact@v7` (7 days) |
 | `latest` | `ubuntu-latest`, pushes to `main` only, `needs` `static`, `unit` and `e2e`; permissions `actions: read`, `packages: write` | `gh run list --workflow images.yml --commit <sha>` and `gh run watch` until the commit's image run ends; on success `docker buildx imagetools create -t …:latest …:sha-<short>` for the six platform images; a run cancelled by a newer push leaves `latest` alone (a notice), any other failure fails the job. `latest`, the shipped `SCANTOR_IMAGE_TAG`, therefore never names images whose tests did not pass ([development](development.md) §14) |
 
 The privileged DinD runner works on GitHub-hosted Linux runners. Images are built on the CI host (with
@@ -1241,8 +1369,8 @@ repository with 4 CPUs and 16 GB, and runs one worker per CPU. The whole suite o
 serial `chaos` project at the end, outlasted the job limit; the groups run in parallel, so the e2e stage takes as
 long as its slowest group. The groups name their projects instead of using Playwright's `--shard`, which splits
 only the top-level projects and runs every dependency project in full in each shard: `chaos` depends on all other
-projects, so every shard would repeat everything but `chaos`. `chaos` runs `--no-deps`; its dependencies only
-order it after the projects it would disturb on a shared stack. On CI only the retry of a failed test records a
+projects, so every shard would repeat everything but `chaos`. `chaos` and `optouts` run `--no-deps`; their
+dependencies only order them after the projects they would disturb on a shared stack. On CI only the retry of a failed test records a
 video (§7.5): encoding a 1080p video of every UI test kept the runner's CPUs busy, and closing a context waits
 for the encoder, so the context teardowns outlasted the test timeout. A pull request is mergeable only when every
 job passes.
@@ -1282,7 +1410,7 @@ job passes.
 5. **The simulated remote node is one `docker:29.9-dind` service running the node daemon inside it**
    (pool `remote`), joined with the exact `dockerRun` command of `createNode`, so the join snippet, pulls
    through the public registry host, TLS with the test CA and the public endpoint profile are exercised for
-   real, and the daemon's self-inspection (egress helper, free disk) works as on a real host.
+   real, and the daemon's self-inspection (netpol helper, free disk) works as on a real host.
 6. **Orchestrator unit tests with vitest** for pure server logic, alongside Go and connector unit tests.
 7. **Conformance runs through real task builds** (hidden `scantor conformance`), so the harness needs no
    per-language build logic.
@@ -1315,6 +1443,16 @@ job passes.
     ([data model](data-model.md) §5), so the per-worker tenant teardown cannot clean it. Each test (and the authz
     seed, by its run prefix) creates and deletes its groups itself, instead of a shared per-worker group whose
     leftovers would couple the tests of a worker.
+18. **Master-wide singletons get a lock, address coverage a serial project** (§8.8, §9): the disclaimer page is one
+    document per master, so global setup publishes one fixed page that every spec may rely on and the specs that edit
+    it serialize through `withDisclaimer` across processes; states the shared stack must never be in (no URL,
+    unpublished, the first save, the shipped submission limit with 1000 pending requests) run on throwaway
+    orchestrators. An opt-out that covers addresses changes placement for every node, so such specs run in their own
+    serial project after the parallel ones, with a CI group of their own; the parallel projects use domain opt-outs that
+    add no coverage. Fake daemons report an `applied` table with a very high revision, so they never become the reason
+    a scan waits. Enforcement is proven without timing (errno 113 per container and the rule's counter, then the
+    element's absence after the removal), because the kernel rate-limits ICMP errors and a CI network may answer
+    TEST-NET addresses itself.
 
 ## 15. Future extensions
 

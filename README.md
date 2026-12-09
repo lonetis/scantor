@@ -57,6 +57,10 @@ Python scripts.
   users, groups and nodes. Admins put users into groups whose members share tasks, scripts, scans, uploads and
   git credentials; every member's browser editor shows the group's folders next to their own, and each of these
   can move between a group and your personal space.
+- **Responsible scanning**: a public disclaimer page at its own host name tells the operators of scanned hosts
+  who scans them and takes their opt-out requests. Admins review the requests and keep an opt-out list of
+  addresses, ranges, domains and AS numbers; every node rejects its workers' connections to them in a firewall
+  table and refuses their domains in its DNS resolver, and task code puts the page's URL into its User-Agent.
 - **Self-hosted with Docker Compose**: prebuilt images on GHCR, optional Traefik with automatic
   wildcard TLS, and an optional Cloudflare Tunnel that serves the web UI, the API and the MCP server at a
   second URL without an open port, for example for claude.ai.
@@ -78,7 +82,7 @@ value with the output of `openssl rand -hex 24`.
 
 ### Development Setup
 
-Requirements: Docker Engine 29 or newer with the compose and buildx plugins, and
+Requirements: Docker Engine 29 or newer with the buildx plugin and the compose plugin 2.33 or newer, and
 [just](https://github.com/casey/just). No other toolchain is needed on the host.
 
 ```sh
@@ -97,7 +101,7 @@ its own Docker daemon, so the same recipes work inside it.
 
 ### Production Setup
 
-Requirements: a Linux host (amd64 or arm64) with Docker Engine 29 or newer and the compose plugin.
+Requirements: a Linux host (amd64 or arm64) with Docker Engine 29 or newer and the compose plugin 2.33 or newer.
 [`docker-compose.prod.yml`](docker-compose.prod.yml) pulls prebuilt images from GHCR; nothing is built on
 the host.
 
@@ -129,14 +133,23 @@ for example from claude.ai or through a firewall that allows outbound port 7844,
 Cloudflare dashboard, route its hostname to `http://orchestrator:3000` (never to Traefik) and set
 `SCANTOR_TUNNEL_URL` and `SCANTOR_CLOUDFLARE_TUNNEL_TOKEN`. The tunnel URL serves only the web UI, the API and the
 MCP server; the browser editor, file downloads (including those of `scantor dev run --remote`), the admin tools and
-nodes keep using the public URL. It works with or without Traefik.
+nodes keep using the public URL. It works with or without Traefik. A second route of the tunnel, from the host of
+the disclaimer page to `http://orchestrator:3002`, serves that page too; with only that route `SCANTOR_TUNNEL_URL` may
+stay empty.
 
 **Rootless Docker.** A host where you have only a rootless Docker daemon works with `.env` settings alone:
 the daemon socket (`SCANTOR_DOCKER_SOCKET`), unprivileged Traefik ports and, without the `br_netfilter` kernel
 module, `SCANTOR_ALLOW_UNISOLATED_NETWORKS=true`. The "DOCKER HOST" section of `.env.example` lists them. The
 built-in node's DNS resolver also needs RootlessKit without `--detach-netns`
 (`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` for the user's `docker.service`); otherwise its workers use
-Docker's DNS.
+Docker's DNS, and the built-in node cannot apply the opt-out list (with strict enforcement it then gets no workers
+while addresses are opted out).
+
+**Disclaimer page and opt-outs.** To tell the operators of scanned hosts who scans them, set
+`SCANTOR_DISCLAIMER_URL` (with Traefik `https://disclaimer.<domain>` and `SCANTOR_TRUST_PROXY=true`, or a host of a
+second tunnel route), then write and enable the page under **Admin → Disclaimer**; its opt-out requests arrive under
+**Admin → Opt-outs**. The "DISCLAIMER PAGE & OPT-OUTS" section of `.env.example` lists the settings, and the
+[responsible scanning](docs/guide/responsible-scanning.md) guide covers the page, the review and the enforcement.
 
 **Data locations.** By default every service keeps its data in a named Docker volume. To store a service's
 data elsewhere, for example MongoDB on one disk and RabbitMQ on another, set its variable in the "DATA LOCATIONS"
@@ -160,10 +173,10 @@ flowchart LR
 
   subgraph MASTER["🖥️ Master · public server"]
     traefik{{"<b>traefik</b> · optional<br/>0.0.0.0:443 · 0.0.0.0:80<br/>TLS for every public port"}}
-    cloudflared{{"<b>cloudflared</b> · optional<br/>Cloudflare Tunnel, no open port<br/>web UI · /api · /mcp"}}
+    cloudflared{{"<b>cloudflared</b> · optional<br/>Cloudflare Tunnel, no open port<br/>web UI · /api · /mcp<br/>disclaimer page"}}
     bnode["<b>node daemon</b><br/>the built-in node<br/>starts <b>workers</b> here"]
     bdns["<b>node resolver</b><br/>DNS of the workers here"]
-    orch["<b>orchestrator</b><br/>127.0.0.1:3000<br/>web UI · /api · /mcp<br/>127.0.0.1:3001<br/>browser editor origin"]
+    orch["<b>orchestrator</b><br/>127.0.0.1:3000<br/>web UI · /api · /mcp<br/>127.0.0.1:3001<br/>browser editor origin<br/>127.0.0.1:3002<br/>disclaimer page"]
     editor["<b>editor</b> · one per user<br/>code-server, no port<br/>edits <b>task</b> folders"]
     mongo[("<b>mongo</b><br/>127.0.0.1:27017 admin<br/>tasks · revisions · scans<br/>analyses + results")]
     mexp["<b>mongo-express</b><br/>127.0.0.1:8081 admin"]
@@ -185,8 +198,10 @@ flowchart LR
 
   targets(("🌐 scan<br/>targets"))
   dns(("🌐 upstream or<br/>root servers"))
+  operators(("🌐 operators of<br/>scanned hosts"))
 
   browser & cli & agent --> orch
+  operators -->|"disclaimer page<br/>opt-out requests"| orch
   traefik -.- orch
   cloudflared -.- orch
   bnode -->|"④ assignments"| orch
@@ -198,13 +213,13 @@ flowchart LR
   orch --> rustfs
   orch -->|"② push revision"| registry
 
-  rnode -->|"④ assignments"| orch
+  rnode -->|"④ assignments<br/>opt-out list"| orch
   rnode -->|"④ pull image"| registry
   rnode -->|"starts"| sched & RUNNER & rdns
   sched -->|"⑤ analyses"| rabbit
   RUNNER -->|"⑥ analyses · results"| rabbit
   RUNNER -->|"files"| rustfs
-  RUNNER -->|"⑥ scan"| targets
+  RUNNER -->|"⑥ scan<br/>never opted-out targets"| targets
   sched & RUNNER -->|"resolve names"| rdns
   rdns -->|"recursive · iterative"| dns
 
@@ -224,9 +239,13 @@ DNS instead. The master's built-in node runs workers and its node resolver exact
 and addresses are the defaults of [`.env.example`](.env.example), and every host port maps to the same container
 port. Public ports bind to `SCANTOR_BIND_ADDRESS`, admin ports to `SCANTOR_ADMIN_BIND_ADDRESS`. To reach the
 master from other machines, enable Traefik, which serves every public port on `:443` by host name (`<domain>`,
-`editor.`, `amqp.`, `s3.`, `registry.`), or bind the public ports to a reachable address. The optional
+`editor.`, `disclaimer.`, `amqp.`, `s3.`, `registry.`), or bind the public ports to a reachable address. The optional
 `cloudflared` connects out to Cloudflare and serves the web UI, `/api` and `/mcp` at a second URL, the tunnel URL,
-without any open port.
+and with a second route the disclaimer page, without any open port. The disclaimer page is the master's one page for
+the public, at a host name of its own: it tells the operators of scanned hosts who scans them and takes their
+opt-out requests. Every node daemon fetches the master's opt-out list with its assignments, rejects its workers'
+connections to opted-out addresses in a firewall table on the worker network and lets its node resolver refuse
+opted-out domains.
 
 1. A user writes a **task** in the browser editor, with the CLI or through an LLM agent, and publishes it.
 2. The orchestrator builds the task into the image of a new **revision** and pushes it to the registry.
@@ -257,6 +276,8 @@ without any open port.
 | **bundle run** | One `docker run` of a bundle outside the platform. It ends with plain result files in the folder mounted at `/work`. |
 | **space** | Where something lives and who can use it: your personal space, or the space of a group you are a member of. Every task, script, scan, upload and git credential is in one space, and names are unique per space. |
 | **group** | A set of users that admins manage. Every member has the same access to the group's space. A group's tasks and scripts are addressed as `<group>/<name>` (`team-a/echo`, `team-a/echo@3`); a bare name always means your personal space. |
+| **disclaimer page** | The one public page of the master, at a host name of its own: it tells the operators of scanned hosts who scans them, and its opt-out form takes their opt-out requests. Admins write it in Markdown or HTML. |
+| **opt-out** | An address, range, domain or AS number that no worker may reach, from an approved opt-out request or added by an admin. Every node enforces the opt-out list. |
 
 A task has three config levels, each a typed object whose fields should all have defaults:
 
@@ -552,6 +573,29 @@ editor shows the workspace of each of your groups next to your own, under `~/gro
 after you join a group to see it there, and leaving a group stops your editor. Admins set each group's worker
 limit and whether it may run privileged tasks.
 
+## Responsible scanning
+
+The operators of the hosts you scan should find out who scans them and be able to stop it. Admins publish the
+master's disclaimer page under **Admin → Disclaimer** (Markdown or HTML, with the placeholder `{{optOutForm}}` for
+the opt-out form), review the opt-out requests under **Admin → Opt-outs**, and add opt-outs directly; or with the
+CLI:
+
+```sh
+scantor disclaimer set --title "Research scans by Example University" --content @disclaimer.md --enable   # admins only
+scantor opt-outs requests list --state pending
+scantor opt-outs requests approve <optOutRequestId>
+scantor opt-outs create 198.51.100.0/24 example.org --note "asked by mail"
+scantor opt-outs blocklist                # the compiled list and which nodes enforce it
+```
+
+Every node rejects its workers' connections to opted-out addresses and refuses opted-out domains in its DNS
+resolver; with strict enforcement (`SCANTOR_OPT_OUT_ENFORCEMENT`), workers are placed only on nodes that enforce the
+current list. Domains and AS numbers are resolved again once a day. Task code reads the page's URL from its context
+(`ctx.disclaimer_url`, `ctx.disclaimerUrl`, `ctx.DisclaimerURL()`) and puts it into its User-Agent, as the
+[`origins`](tasks/origins) and [`http-status`](tasks/http-status) examples do. The [responsible
+scanning](docs/guide/responsible-scanning.md) guide covers the setup, the bounds of the list and what enforcement
+does not cover.
+
 ## Using scantor with LLM agents
 
 scantor has a built-in MCP server at `<your scantor URL>/mcp`. With it an agent such as Claude Code
@@ -599,3 +643,4 @@ MCP clients.
 | [MCP](docs/guide/mcp.md) | connect agents |
 | [Remote nodes](docs/guide/remote-nodes.md) | add Docker hosts as nodes |
 | [Bundles](docs/guide/bundles.md) | run a revision anywhere with only Docker |
+| [Responsible scanning](docs/guide/responsible-scanning.md) | publish a disclaimer page, review opt-out requests and enforce the opt-out list |

@@ -116,6 +116,13 @@ backoff. Return a result, not an error, when the failure is the measurement (an 
 refused connection). Respect the deadline: budget requests with the remaining time and pass the
 cancellation signal (TypeScript `ctx.signal`, Go `ctx`) to clients.
 
+**Identify the scanner.** Put the master's disclaimer URL into the User-Agent (or another free-text field) of every
+request, so the operators of scanned hosts find out who scans them and how to opt out: Python `ctx.disclaimer_url`
+(`None` without a published page), TypeScript and JavaScript `ctx.disclaimerUrl` (`null`), Go `ctx.DisclaimerURL()`
+(`""`), for example `f"{task_config.user_agent} (+{ctx.disclaimer_url})"` when it is set. Never fall back to a URL
+of your own. Targets an admin opted out are unreachable for workers ("No route to host", names that do not
+resolve): record them as unreachable results. Details: `scantor://guide/responsible-scanning`.
+
 **Dockerfile policy** (checked on every publish):
 
 - `ARG SCANTOR_BASE` before the first `FROM`, without a default; the final stage is
@@ -151,6 +158,9 @@ get_test_run {"testRunId": "…", "wait": 50}      # repeat while _wait is "time
   `analyses[].files`) inline: text as `encoding` `utf8`, anything else as `base64`, at most 96 KiB per call;
   while `truncated` is true, call it again with `"offset"` set to `nextOffset`.
 - Test runs skip the type check, so a publish can still fail in phase `check`.
+- Test runs (also `scantor dev run --remote` and `dev run` in the editor) get the master's disclaimer URL and
+  are covered by the opt-out list; a local `scantor dev run` gets `SCANTOR_DISCLAIMER_URL` from the CLI's
+  environment (none without it; an invalid value exits 2) and no opt-out applies to it.
 - CLI: `scantor dev run <dir> --limit 3` runs locally (`--remote` as a test run on the platform),
   `scantor validate <dir>` runs every publish check including the type check, `scantor dev debug <dir>`
   runs one analysis under a debugger. They need local Docker, except `scantor dev run --remote`.

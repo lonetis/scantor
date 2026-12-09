@@ -20,7 +20,9 @@ millions of **analyses**, and inspect, query and export the typed **results** th
 CLI, the REST API or MCP. **Scripts** evaluate the results and files of the scans of one space on the master in
 one container per run (§11.7, [scripts](scripts.md)). **Bundles** let a revision run outside the platform with only
 Docker (§11.8). Every task, script, scan, upload and git credential lives in a **space**: its creator's personal
-space, or the space of an admin-managed **group** whose members share it (§2.7, §11.10, D28).
+space, or the space of an admin-managed **group** whose members share it (§2.7, §11.10, D28). A master can publish
+one **disclaimer page** that tells the operators of scanned hosts who scans them and takes their **opt-out
+requests**; approved **opt-outs** are enforced on every node (§2.8, §11.11, D29, D30).
 
 Principles (in priority order when they conflict):
 
@@ -34,9 +36,10 @@ Principles (in priority order when they conflict):
    lives once in the runtime.
 4. **Level-triggered, idempotent control.** API handlers record intent; a reconciler converges
    infrastructure to that intent; every consumer of a message tolerates duplicates.
-5. **Configuration exclusively through environment variables**, documented only in `.env.example`. The one
-   exception is daemon overrides (D27): admin-set values for one running node daemon instance, never persisted
-   on the node.
+5. **Configuration exclusively through environment variables**, documented only in `.env.example`. Two
+   exceptions exist: daemon overrides (D27), admin-set values for one running node daemon instance, never persisted
+   on the node; and admin-managed instance data (D29), the disclaimer content and the opt-out list, which admins
+   change through the API and which live in MongoDB.
 6. **Extensibility without speculation.** Data models, wire formats and interfaces leave room for the
    items in each document's "Future extensions" section without implementing them.
 
@@ -64,7 +67,7 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 | **assignment** | One entry of a node's desired worker set as returned by `GET /api/node/assignments`. | job, lease |
 | **placement** | The deterministic function that maps desired workers to nodes (hard filters, then stable spread). | scheduling (reserved for `schedule`) |
 | **managed labels** | The Docker labels scantor sets at container creation on every container it creates; they override image labels with the same key ([security](security.md)). | |
-| **tunnel** | The optional Cloudflare Tunnel of the master: the compose service `cloudflared` (profile `cloudflare-tunnel`) connects outbound to Cloudflare and forwards the requests for the tunnel URL straight to `orchestrator:3000`, never through Traefik. Only the dashboard, the REST API and `/mcp` are reachable through it (§11.9). | ingress, external access, Cloudflare proxy |
+| **tunnel** | The optional Cloudflare Tunnel of the master: the compose service `cloudflared` (profile `cloudflare-tunnel`) connects outbound to Cloudflare and forwards the requests for the tunnel URL straight to `orchestrator:3000`, never through Traefik, and, with a second route, the requests for the disclaimer URL's host to `orchestrator:3002`. Only the dashboard, the REST API, `/mcp` and the disclaimer page are reachable through it (§11.9, §11.11). | ingress, external access, Cloudflare proxy |
 | **tunnel URL** | `SCANTOR_TUNNEL_URL`: the https origin served through the tunnel, a second origin of the dashboard listener. `SCANTOR_PUBLIC_URL` stays the canonical origin; the editor, S3, the registry, AMQP, nodes and the links in logs and notifications keep their own variables and endpoint profiles (§8) and never use the tunnel URL. | external URL, external origin, public URL |
 | **tunnel request** | A request on the dashboard listener whose socket peer is the `cloudflared` service **and** whose `Host` is the host of the tunnel URL. A request with only one of the two is refused with 421 ([auth](auth.md) §4.5). | |
 
@@ -127,7 +130,7 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 |---|---|
 | **ingestor** | Orchestrator component that consumes `scantor.results.ingest` and `scantor.dead.ingest`, writes analysis docs with guarded upserts, maintains live counters, runs the circuit breaker and triggers completion. |
 | **reconciler** | Orchestrator component that converges infrastructure to recorded intent: scan topology in RabbitMQ, placement and node assignments, node liveness, scheduler supervision, recounts, completion, stall detection, conditions, garbage collection. Level-triggered every 10 s and on MongoDB change streams. |
-| **job** | A resumable, leased unit of background work in the `jobs` collection (revision build, test run, script run, scan delete, retry-failed, export, task delete, script delete, user purge, group delete, notification, bundle), executed by the jobs runner. |
+| **job** | A resumable, leased unit of background work in the `jobs` collection (revision build, test run, script run, scan delete, retry-failed, export, task delete, script delete, user purge, group delete, notification, bundle, opt-out refresh, opt-out preview), executed by the jobs runner. |
 | **lock** | A lease document in the `locks` collection that makes a singleton loop safe if a second orchestrator ever runs. |
 | **recount** | The authoritative aggregation of analysis statuses for one scan; live counters are only hints. |
 | **completion** | The single idempotent conditional update that moves a scan from `running` to `completed` or `failed`. |
@@ -169,27 +172,48 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 | **qualified name** | `<group>/<name>`, the name of a task or script of a group space (`team-a/echo`; revision `team-a/echo@3`), sent as one path segment with the `/` escaped (`team-a%2Fecho`). A bare name always means the caller's personal space, for admins too. | |
 | **move** | Rebinding a task, script, scan, upload or git credential into another space the mover may create in (one of the mover's groups or the mover's own personal space). Derived documents follow; the creator stays (§11.10). | transfer, copy |
 
+### 2.8 Responsible scanning
+
+| Term | Definition | Not |
+|---|---|---|
+| **disclaimer page** | The one public page of a master, served at the disclaimer URL by the orchestrator's disclaimer listener (container port 3002) and rendered from the disclaimer content. It tells the operators of scanned hosts who scans them and how to opt out. It is published while the disclaimer URL is set, an admin enabled it and its content is not empty (§11.11). | landing page, abuse page, info page |
+| **disclaimer content** | The admin-written Markdown or HTML source of the disclaimer page (with a title for the Markdown layout), with the placeholders `{{optOutForm}}`, `{{disclaimerUrl}}` and `{{visitorIp}}`. One document per master (`meta` `disclaimer`), changed through the API. | template (reserved for schedule templates), source code |
+| **disclaimer URL** | `SCANTOR_DISCLAIMER_URL`: the origin of the disclaimer page, on a host name of its own (Traefik `disclaimer.<SCANTOR_DOMAIN>`, any host through a tunnel route to `orchestrator:3002`, or the direct port). While the page is published, task code gets it as `SCANTOR_DISCLAIMER_URL` (`ctx.disclaimer_url`, `ctx.disclaimerUrl`, `ctx.DisclaimerURL()`) to put into its user agent. | landing URL |
+| **opt-out form** | The script-free form that the `{{optOutForm}}` placeholder renders. Submissions are accepted only while the page is published and its content contains the placeholder ("form active"). | — |
+| **opt-out request** | One submission of the opt-out form: 1–32 opt-out targets, an optional name, email and message, the submitter's client address and user agent. `pending` until an admin approves (all or some targets) or rejects it; decided requests expire after `SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS`. | ticket, complaint |
+| **opt-out target** | An IPv4 or IPv6 address, a CIDR range, a domain (which covers its subdomains) or an AS number (`AS64500`), in canonical form. Private and special ranges, ranges broader than /8 (IPv4) or /16 (IPv6), local names, public suffixes and reserved AS numbers are refused on every channel. | — |
+| **opt-out** | One entry of the opt-out list: a target that no worker may reach, created by approving a request or by an admin directly. A domain opt-out is refused by the node resolvers and, with `blockAddresses`, also blocks the addresses the domain resolves to; an AS number blocks the prefixes it announces. | exclusion, block rule |
+| **opt-out list** | All opt-outs of the master (collection `optOuts`). | deny list (that is `SCANTOR_NODE_EGRESS_DENY`), blacklist, exclusion list |
+| **blocklist** | The compiled opt-out list that nodes enforce: aggregated IPv4 and IPv6 prefixes (addresses, ranges, the addresses of domains with address blocking, the prefixes of AS numbers, minus the master's own addresses) and domain names, with a `revision`, a `requiredRevision` (advanced only when the address coverage grows) and a `sha256` (`meta` `optOutBlocklist`). | deny list, firewall list, blacklist |
+| **opt-out refresh** | The job (`optOutRefresh`) that resolves domain opt-outs (A and AAAA) and expands AS-number opt-outs (announced prefixes, RIPEstat) once a day and on every change, and compiles the blocklist. Previews of pending requests are a separate, budgeted job (`optOutPreview`). | sync |
+| **opt-out table** | The nftables table `inet scantor_optout` that every node daemon's netpol helper installs on its worker bridges; it rejects packets from workers to the blocklist's prefixes ([nodes](nodes.md) §9.3). | firewall rule, deny chain |
+| **enforcement mode** | `SCANTOR_OPT_OUT_ENFORCEMENT`: `strict` (placement uses only nodes that enforce the required revision, daemons start worker containers only once their table covers it, test runs wait for the built-in node) or `bestEffort` (nodes that cannot enforce still get workers; the dashboard warns). | — |
+
 ## 3. System overview
 
 ```
    users (browser, CLI, MCP agents)                     remote nodes (outbound only)
         │ https (public URL or tunnel URL)                  │ https / amqps / s3 / registry
+        │      operators of scanned hosts: https (disclaimer URL, Traefik or tunnel)
         ▼                                                   ▼
- ┌──────────────────────────── master ───────────────────────────────────────────┐
+ ┌──────────────────────────── master ─────────────────────────────────────────────┐
  │  traefik (optional, :443 HTTP + TCP SNI)                                        │
  │  cloudflared (optional, outbound only): tunnel URL ─► orchestrator:3000         │
+ │                           disclaimer host (second route) ─► orchestrator:3002   │
  │      │                                                                          │
- │  orchestrator ── UI · REST /api · /mcp · editor origin · registry token server   │
- │      │  ingestor · reconciler · jobs runner · task-pipeline driver ·            │
- │      │  workspace helper runner · editor manager · metrics                      │
+ │  orchestrator ── UI · REST /api · /mcp · editor origin · registry token server  │
+ │      │  disclaimer page (:3002) · ingestor · reconciler · jobs runner ·         │
+ │      │  task-pipeline driver · workspace helper runner · editor manager ·       │
+ │      │  opt-out refresh · metrics                                               │
  │      ├── MongoDB (rs0)   RabbitMQ (vhost scantor)   RustFS (bucket)   registry  │
  │      │                                                                          │
  │      └── host Docker daemon ── builds · helpers · editors · test & script runs  │
- │                                                                                  │
+ │                                                                                 │
  │  built-in node daemon (scantor node) ── host Docker daemon ── master workers    │
- │                                                    └── node resolver (DNS)      │
- └──────────────────────────────────────────────────────────────────────────────────┘
-        remote node: scantor node ── local Docker daemon ── remote workers, node resolver (DNS)
+ │                                   └── node resolver (DNS) · opt-out table       │
+ └─────────────────────────────────────────────────────────────────────────────────┘
+        remote node: scantor node ── local Docker daemon ── remote workers,
+                     node resolver (DNS), opt-out table on the worker bridge
         worker = task image + injected runtime + connector processes
 ```
 
@@ -209,7 +233,7 @@ until a shared store exists (§14), so they run in one process. Everything below
 | **auth** | `api` | better-auth (`/api/auth/*`, Mongo adapter, admin, passkey, api-key, jwt, mcp, cimd plugins; one instance per configured origin, public URL and tunnel URL, [auth](auth.md) §2.2) plus one global middleware that resolves the typed principal for every request and enforces route prefixes, the operation registry built from the runtime OpenAPI document (deny by default), scopes, bans, CSRF origin checks and body caps ([auth](auth.md) §5). A user principal carries the user's group memberships, read fresh for every request and never cached (a failed read is 503 `unavailable`, never 401). | better-auth collections, `groups` |
 | **ingestor** | `ingestor` | Consumes `scantor.results.ingest` (results and attempt events) and `scantor.dead.ingest` (dead-lettered analyses and poison results). Guarded upserts, duplicate handling, live counters, rate window, circuit breaker, completion trigger ([queue](queue.md)). | `analyses`, `scans`, `events` |
 | **reconciler** | `reconciler` | Level-triggered loops (10 s tick + change streams, under `locks`): scan topology ensure/remove, `creating → running`, placement and node assignment revisions, node offline detection and lost workers, scheduler supervision and epochs, periodic recount and completion, stall detection and gap fill, scan conditions, boot sweeps (orphan RabbitMQ users and queues, orphan helper/test-run/build/editor containers), GC (draft images after `SCANTOR_DRAFT_IMAGE_RETENTION`, leftover `scantor-bundle/*` tags of stopped bundle steps, tombstones, registry garbage collection every `SCANTOR_REGISTRY_GC_INTERVAL` under the `registryGc` lock, [deployment](deployment.md) §14.1; the tasks GC also finishes or rolls back interrupted task moves, §11.10), editor reaper (idle timeout, editor-key expiry, and mounted groups the user is no longer a member of). | `scans`, `workers`, `nodes`, `editors`, `locks` |
-| **jobs runner** | `api` (kinds `revisionBuild`, `testRun`, `scriptRun`, `bundle`) and `reconciler` (kinds `scanDelete`, `scanRetryFailed`, `export`, `taskDelete`, `scriptDelete`, `userPurge`, `groupDelete`, `notification`) | Claims queued jobs with a lease, executes them with a resumable cursor, retries with backoff, enforces per-kind concurrency (`SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY`) and a per-space cap where a kind defines one (`scriptRun`: `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`; `export`: `SCANTOR_USER_MAX_CONCURRENT_QUERIES`; one `bundle` job), keyed by the job's space, so the jobs of one group space share the cap whoever started them. | `jobs` |
+| **jobs runner** | `api` (kinds `revisionBuild`, `testRun`, `scriptRun`, `bundle`) and `reconciler` (kinds `scanDelete`, `scanRetryFailed`, `export`, `taskDelete`, `scriptDelete`, `userPurge`, `groupDelete`, `notification`, `optOutRefresh`, `optOutPreview`) | Claims queued jobs with a lease, executes them with a resumable cursor, retries with backoff, enforces per-kind concurrency (`SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY`) and a per-space cap where a kind defines one (`scriptRun`: `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`; `export`: `SCANTOR_USER_MAX_CONCURRENT_QUERIES`; one `bundle` job), keyed by the job's space, so the jobs of one group space share the cap whoever started them. | `jobs` |
 | **task-pipeline driver** | `api` (the publish request, `revisionBuild` / `testRun` jobs) | Stores the revision snapshot from a workspace helper in S3 synchronously at publish (§11.1 step 6); streams the stored snapshot (`revisionBuild`) or a live helper snapshot (`testRun`) into `scantor task build` (spawned as a subprocess of the orchestrator, talking to the host Docker daemon), stores NDJSON build events as the build log, records structured errors and the describe output. Drives `scantor script build` for script runs the same way, and `scantor task bundle` for bundles (the `bundle` job, §11.8), streaming the archive from fd 3 into S3. Never uses dockerode for builds. | `revisions`, `testRuns`, `scriptRuns`, `bundles`, S3 `snapshots/`, `build-logs/`, `script-runs/`, `bundles/` |
 | **workspace helper runner** | `api` | Starts throwaway helper containers (`scantor workspace <op>`, ops in §4.2) as uid 1000:1000 with one space's workspace subpath only (`<userId>` or `groups/<groupId>`; `services/helpers/space.ts` is the only mapping from a document's space to it), `--network none` (git ops: `scantor-egress`), read-only rootfs, `--cap-drop ALL`, pids/memory/time limits (`SCANTOR_HELPER_PIDS_LIMIT`, `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_TIMEOUT`), at most `SCANTOR_HELPER_CONCURRENCY` at once and `SCANTOR_HELPER_CONCURRENCY_PER_USER` per acting user (across the personal and group workspaces), a per-space read/write lock, managed labels; moves data over stdin/stdout only. Exceptions: `prepare` (root, §7), `init`/`purge` (whole volumes, §7), `move` (the whole `scantor-workspaces` volume under the exclusive locks of both spaces, §11.10) and `list`/`read --archive`, which read a revision snapshot from stdin and mount no volume ([editor](editor.md) §9). | volumes `scantor-workspaces`, `scantor-editor-home` |
 | **editor manager** | `api` | Starts, idles out and stops per-user editor containers, each mounting the user's personal workspace and the group workspaces of the user's groups at its start, and stops an editor at once when its user leaves a mounted group or the group is deleted (the `editor` membership hook, stop reason `groupsChanged`); serves the editor origin on a **dedicated HTTP listener on container port 3001** that accepts only the `SCANTOR_EDITOR_URL` host (421 otherwise) and relays HTTP and WebSocket bytes to the user's code-server unix socket; mints a new per-user `editor` API key (`sk_scantor_editor_…`, lifetime `SCANTOR_EDITOR_API_KEY_TTL`) at every editor start and revokes it at every stop (the reaper stops an editor 5 minutes before `editors.apiKeyExpiresAt`); one-time-code cookie handoff ([editor](editor.md) §6–§8). | `editors`, better-auth `apikey` |
@@ -217,7 +241,9 @@ until a shared store exists (§14), so they run in one process. Everything below
 | **notifications** | every component that writes events (the event sink); `reconciler` (the `notification` jobs) | Push notifications through the one ntfy server of `SCANTOR_NTFY_URL` (§11.6): an event sink maps each written event onto a trigger, creates one `notification` job per subscribed recipient of the subject's space (its owner, or every current member of a group) through a 30 s settings cache, and the job re-checks the recipient's access and publishes the message with the recipient's topic and token ([api](api.md) §4.3). | `notificationSettings`, `events`, `jobs`, `groups` |
 | **groups** | `api` (routes `/api/groups`) and `reconciler` (job `groupDelete`) | Admin-managed groups and their members (`groups.memberIds`, [data model](data-model.md) §4.22), the membership hooks (`registerGroupMembershipHook`, `server/utils/groups.ts`) that domain areas register for a member's removal and a group's deletion (the editor stops), the `groupDelete` job (check that the space is empty, stop the members' editors, purge the group workspace, delete the space's finished jobs and events, delete the group) and user-purge step 5 (remove the user from every group, §11.10). | `groups` |
 | **script runner** | `api` (job `scriptRun`, the script runtime API) and `reconciler` (job `scriptDelete`, component task `scripts-gc` under the `scriptsGc` lock) | Snapshots a script folder at run start, builds it (`scantor script build`), runs it in one hardened container `scantor-s-<id>` on the internal network `scantor-scripts` with the runtime injected, follows its log into `scriptRunLogs`, adopts the container after an orchestrator restart, enforces the timeout, serves `/api/script-runtime/*` (analysis streams, file URLs, progress, checkpoints, outputs, the outcome) and garbage-collects stale runs, orphan containers, old images and expired runs, and settles interrupted script moves (§11.7, [scripts](scripts.md)). | `scripts`, `scriptRuns`, `scriptRunLogs`, S3 `script-runs/` |
-| **metrics** | `api` | `/api/metrics` in Prometheus text format (admin principal, typically an admin API key): scans by state, queue ready/unacked/delayed per scan, ingest rate and lag, workers by state, node heartbeat age, RabbitMQ alarms, jobs by kind/state, HTTP requests ([deployment](deployment.md)). | in-memory + RabbitMQ management API |
+| **disclaimer listener** | `api` | Serves the disclaimer page on a **dedicated `node:http` listener on container port 3002**, started only while `SCANTOR_DISCLAIMER_URL` is set: it answers only the disclaimer URL's host name (421 otherwise), `GET`/`HEAD /` (the page rendered from the disclaimer content, cached per revision) and `POST /opt-out` (the opt-out form: urlencoded, at most 64 KiB, request-origin checks, refusal of `scantor-sandbox` peers, a honeypot, per-client-network limits), and 404 for every other path; no `/api`, `/mcp` or `/_nuxt` (§11.11, [security](security.md) §6.26). The admin routes `/api/disclaimer` edit the disclaimer content. | `meta` (`disclaimer`), `optOutRequests` |
+| **opt-out refresh** | `reconciler` (component task `opt-out-refresh` under the `optOutRefresh` lock; jobs `optOutRefresh`, `optOutPreview`) and `api` (routes `/api/opt-outs`, `/api/opt-out-requests`, `/api/node/opt-out`) | The opt-out list and its blocklist (§11.11): admin routes to review opt-out requests and to change opt-outs; a 15 s loop that creates the `optOutRefresh` job daily, after every change and for pending or failed resolutions, and the `optOutPreview` job for pending requests without previews; the refresh job resolves domains (A, AAAA) and expands AS numbers (RIPEstat) without ever shrinking on one observation, compiles the blocklist (aggregated, capped by exclusion, minus the master's own addresses), and wakes every node's assignments long-poll on a new revision; the preview job computes the previews of pending requests within a fixed budget. Delivers the blocklist descriptor in the assignments and the full list at `/api/node/opt-out`, and gates placement and test runs on the nodes' reports in strict mode ([nodes](nodes.md) §9, §12). | `optOuts`, `optOutRequests`, `meta` (`optOutBlocklist`), `jobs`, `nodes` |
+| **metrics** | `api` | `/api/metrics` in Prometheus text format (admin principal, typically an admin API key): scans by state, queue ready/unacked/delayed per scan, ingest rate and lag, workers by state, node heartbeat age, RabbitMQ alarms, jobs by kind/state, HTTP requests, opt-out requests and opt-outs, opt-out form submissions and the nodes that enforce the opt-out list ([deployment](deployment.md)). | in-memory + RabbitMQ management API |
 
 Orchestrator boot order (the process exits non-zero on any failure before step 7):
 
@@ -225,15 +251,17 @@ Orchestrator boot order (the process exits non-zero on any failure before step 7
    parse every variable (invalid security-relevant values abort). The deployment is **public** when the host
    of `SCANTOR_PUBLIC_URL` or `SCANTOR_EDITOR_URL` is not loopback (`localhost`, `*.localhost`,
    `127.0.0.0/8`, `::1`), `COMPOSE_PROFILES` contains `traefik` or `cloudflare-tunnel`, `SCANTOR_TUNNEL_URL`
-   is set, or `SCANTOR_BIND_ADDRESS` / `SCANTOR_ADMIN_BIND_ADDRESS` is not a loopback address. In public mode,
+   is set, the host of `SCANTOR_DISCLAIMER_URL` is set and not loopback, or `SCANTOR_BIND_ADDRESS` /
+   `SCANTOR_ADMIN_BIND_ADDRESS` is not a loopback address. In public mode,
    refuse to start when **any** environment value ends in `-insecure-dev`, a core secret (`SCANTOR_SECRET`,
    `SCANTOR_MONGO_PASSWORD`, `SCANTOR_RABBITMQ_PASSWORD`, `SCANTOR_S3_SECRET_KEY`, `SCANTOR_MONGO_EXPRESS_PASSWORD`,
    `SCANTOR_MONGO_EXPRESS_SECRET`, and `SCANTOR_MONGO_ANALYTICS_PASSWORD` while the analytics user exists)
    is shorter than 16 characters, or `SCANTOR_ADMIN_PASSWORD` is set and shorter than 16 characters, unless
    `SCANTOR_ALLOW_INSECURE_DEFAULTS=true`. Always refuse when `SCANTOR_EDITOR_URL` has the same origin as
-   `SCANTOR_PUBLIC_URL`, when `SCANTOR_TUNNEL_URL` breaks one of its rules, and when `COMPOSE_PROFILES`
-   contains `cloudflare-tunnel` while `SCANTOR_TUNNEL_URL` is empty ([auth](auth.md) §4.5). Only variable names
-   are logged.
+   `SCANTOR_PUBLIC_URL`, when `SCANTOR_TUNNEL_URL` or `SCANTOR_DISCLAIMER_URL` breaks one of its rules (the
+   disclaimer URL's host name differs from every other host name of the master, [deployment](deployment.md) §10.3),
+   and when `COMPOSE_PROFILES` contains `cloudflare-tunnel` while both `SCANTOR_TUNNEL_URL` and
+   `SCANTOR_DISCLAIMER_URL` are empty ([auth](auth.md) §4.5). Only variable names are logged.
 2. Connect MongoDB (replica set `rs0`, wait until primary), run migrations under the `migrations` lock (schema
    version 2, `spaces`, backfills the space fields of §2.7 and replaces the per-user unique indexes by per-space
    ones; there is no downgrade), ensure all indexes ([data model](data-model.md)), ensure the read-only `scantor_query` user and, while
@@ -266,7 +294,7 @@ Orchestrator boot order (the process exits non-zero on any failure before step 7
    - when `SCANTOR_IMAGE_PREFIX` is not empty, start a background pull of the editor image.
 7. Start the components selected by `SCANTOR_COMPONENTS` (the reconciler begins with its boot sweeps) and
    serve container port 3000 (dashboard, `/api`, `/mcp`) and, where the `api` component runs, container
-   port 3001 (editor origin).
+   port 3001 (editor origin) and, while `SCANTOR_DISCLAIMER_URL` is set, container port 3002 (disclaimer page).
 
 Nitro listens on port 3000 from process start, while steps 1–6 run. Until boot completes, `/api/*`
 answers 503 `unavailable` except `/api/health`, `/api/docs` and `/api/docs/openapi.json`: boot builds the
@@ -282,7 +310,7 @@ Orchestrator shutdown (SIGTERM, SIGINT; compose `stop_grace_period: 30s`):
 
 1. At the signal the components stop, in reverse start order: loops end, jobs runners requeue their
    running jobs (an interrupted build goes back to `queued`, [data model](data-model.md) §6.4), the
-   ingestor stops consuming, the editor listener closes. The shutdown signal aborts first, so node offline
+   ingestor stops consuming, the editor and disclaimer listeners close. The shutdown signal aborts first, so node offline
    detection ends at once, and API waits ([api](api.md) §1.9) and node assignments long-polls answer at
    once with the current state. A signal during boot runs no further boot step and starts no component.
 2. Meanwhile Nitro's graceful shutdown stops accepting connections and drains the open requests, which
@@ -303,8 +331,8 @@ costs about 5 MB in every injection and bundle ([development](development.md) §
 
 | Role | Command | Who runs it | Where it runs |
 |---|---|---|---|
-| CLI | `scantor <command>` (`init`, `validate`, `dev run`, `dev debug`, `push`, `tasks …`, `revisions …`, `scripts …`, `scans …`, `analyses …`, `export`, `exports …`, `files get`, `uploads …`, `credentials …`, `groups …`, `jobs …`, `nodes …`, `templates list \| estimate`, `whoami`, `instance`, `version`) | users, CI, agents | host (native binary or docker shim `scantor.sh`), editor container |
-| node daemon | `scantor node` (`node healthcheck`; hidden: `node egress-apply` of the egress helper, `node resolver serve \| healthcheck \| probe` of the node resolver, [nodes](nodes.md) §6.11) | operators; the daemon starts its egress helper, node resolver and resolver probe itself | built-in node service on the master; `docker run … ghcr.io/lonetis/scantor node` on remote nodes; the hidden commands in containers of the daemon's own image |
+| CLI | `scantor <command>` (`init`, `validate`, `dev run`, `dev debug`, `push`, `tasks …`, `revisions …`, `scripts …`, `scans …`, `analyses …`, `export`, `exports …`, `files get`, `uploads …`, `credentials …`, `groups …`, `jobs …`, `nodes …`, `disclaimer get \| set \| preview`, `opt-outs list \| get \| create \| update \| delete \| check \| blocklist \| refresh`, `opt-outs requests list \| get \| approve \| reject \| delete`, `templates list \| estimate`, `whoami`, `instance`, `version`) | users, CI, agents | host (native binary or docker shim `scantor.sh`), editor container |
+| node daemon | `scantor node` (`node healthcheck`; hidden: `node netpol-apply` of the netpol helper, which applies the egress deny chain and the opt-out table from one JSON document on stdin, [nodes](nodes.md) §9; `node resolver serve \| healthcheck \| probe` of the node resolver, [nodes](nodes.md) §6.11) | operators; the daemon starts its netpol helper, node resolver and resolver probe itself | built-in node service on the master; `docker run … ghcr.io/lonetis/scantor node` on remote nodes; the hidden commands in containers of the daemon's own image |
 | runtime | `scantor runtime` (hidden; modes `worker`, `local`, `describe`, `check`, `script`, `bundle`) | node daemon (workers), task pipeline (describe/check), CLI `dev run` and test runs (local), `scriptRun` job (script); `bundle` is the entrypoint of bundle images, the one runtime command users start themselves (through `docker run`, §11.8) | inside task and script-run containers at `/scantor/scantor`; baked into bundle images at the same path |
 | task pipeline | `scantor task pack \| check-static \| build \| bundle` (hidden; NDJSON events, structured errors `{phase, file?, line?, message}`; `bundle` derives the bundle image of a revision image and writes its archive to a file descriptor, [tasks](tasks.md) §9.11) | orchestrator (subprocess; `bundle` only from the `bundle` job), CLI `validate`/`push`/`dev run` | orchestrator container; user host |
 | script pipeline | `scantor script build` (hidden; pack → static → build of a script folder, same events and exit codes, never pushed; [scripts](scripts.md) §4) | orchestrator (subprocess of the `scriptRun` job) | orchestrator container |
@@ -361,7 +389,7 @@ reload. A Go change is picked up by `just up` (a cached rebuild); host-built bin
 
 | Image | Built from | Contents |
 |---|---|---|
-| `ghcr.io/lonetis/scantor` | root `Dockerfile` | `alpine:3.24` with the static `scantor` binary at `/usr/local/bin/scantor` (entrypoint) + `git` and CA certificates; CLI, node daemon, workspace helpers, runtime source for injection. Default user root (the node daemon needs the Docker socket); helper containers override it (§7) |
+| `ghcr.io/lonetis/scantor` | root `Dockerfile` | `alpine:3.24` with the static `scantor` binary at `/usr/local/bin/scantor` (entrypoint) + `git`, CA certificates, `iptables` and `nftables` (the netpol helper, [nodes](nodes.md) §9); CLI, node daemon, workspace helpers, runtime source for injection. Default user root (the node daemon needs the Docker socket); helper containers override it (§7) |
 | `ghcr.io/lonetis/scantor-orchestrator` | `orchestrator/Dockerfile` | Node 26 (alpine), built Nuxt output, the `scantor` binary at `/usr/local/bin/scantor` (git operations run in workspace helpers, not here) |
 | `ghcr.io/lonetis/scantor-editor` | `editor/Dockerfile` (stages `toolchain`, `editor`) | code-server 4.141.0, Go 1.27, Node 26, Python 3.14, uv, basedpyright, gopls, delve, connectors at the base-image paths, `scantor` CLI; the `toolchain` stage is reused by `.devcontainer/` |
 | `ghcr.io/lonetis/scantor-base-python` | `connectors/python/Dockerfile` | Python 3.14 slim, connector + pinned deps (`PIP_CONSTRAINT`), `PYTHONHASHSEED=0`, ENV contract |
@@ -387,9 +415,9 @@ temporary tags `scantor-bundle/<uuid>:src|build` of a running bundle step; their
 | registry | `registry:3.1.2` | CNCF distribution with native token auth (realm `${SCANTOR_PUBLIC_URL}/api/registry/token`, service `scantor-registry`, issuer `scantor`, JWKS from the shared volume), `REGISTRY_HTTP_SECRET` from the derived `http-secret` file, storage delete enabled (task deletion removes manifests; blobs are reclaimed by registry GC). |
 | mongo-express | `mongo-express:1.0.2-20-alpine3.19` | Read-only DB browser, connected as the read-only analytics user (root only with `SCANTOR_MONGO_EXPRESS_READONLY=false`), bound to `SCANTOR_ADMIN_BIND_ADDRESS`, behind Traefik forwardAuth when Traefik is on ([deployment](deployment.md) §4.7). |
 | traefik | `traefik:v3.7` | Optional (compose profile `traefik`): TLS termination, HTTP routers and TCP HostSNI routers (AMQPS, optional Mongo) on :443, forwardAuth for admin GUIs ([deployment](deployment.md)). |
-| cloudflared | `cloudflare/cloudflared:2026.11.1` | Optional (compose profile `cloudflare-tunnel`): the tunnel. Connects outbound to Cloudflare (port 7844) with `SCANTOR_CLOUDFLARE_TUNNEL_TOKEN` (its only credential) and forwards the requests for the tunnel URL to `http://orchestrator:3000`; network `scantor-tunnel` only, which it shares with the orchestrator alone, no published ports ([deployment](deployment.md) §4.10, §10.2). |
+| cloudflared | `cloudflare/cloudflared:2026.11.1` | Optional (compose profile `cloudflare-tunnel`): the tunnel. Connects outbound to Cloudflare (port 7844) with `SCANTOR_CLOUDFLARE_TUNNEL_TOKEN` (its only credential) and forwards the requests for the tunnel URL to `http://orchestrator:3000` and, with a second route, those for the disclaimer URL's host to `http://orchestrator:3002`; network `scantor-tunnel` only, which it shares with the orchestrator alone, no published ports ([deployment](deployment.md) §4.10, §10.2, §10.3). |
 | node | scantor image, command `scantor node` | The built-in node daemon (Docker socket, `SCANTOR_NODE_BUILTIN=true`). |
-| orchestrator | `scantor-orchestrator` | Docker socket (builds, helpers, editors, test runs, registry GC exec), all infra credentials; container ports 3000 (dashboard) and 3001 (editor origin). |
+| orchestrator | `scantor-orchestrator` | Docker socket (builds, helpers, editors, test runs, registry GC exec), all infra credentials; container ports 3000 (dashboard), 3001 (editor origin) and 3002 (disclaimer page, only while `SCANTOR_DISCLAIMER_URL` is set). Its attachment to `scantor` has `gw_priority: 1`, so its default route never uses `scantor-sandbox`, whose bridge carries the opt-out table (§6.1). |
 
 The orchestrator connects with `SCANTOR_MONGO_URL` (host part, no credentials) as `SCANTOR_MONGO_USER` /
 `SCANTOR_MONGO_PASSWORD` (database `SCANTOR_MONGO_DB`), the RabbitMQ admin user
@@ -431,13 +459,14 @@ Flat layout; Go module at the repo root.
 .
 ├── go.mod, go.sum              Go module github.com/lonetis/scantor (binary + internal packages)
 ├── embed.go                    package scantor: //go:embed of schemas/, scaffolds/, docs/guide/
-├── Dockerfile                  image ghcr.io/lonetis/scantor (static binary + git)
+├── Dockerfile                  image ghcr.io/lonetis/scantor (static binary + git, iptables, nftables)
 ├── docker-bake.hcl             the single image build definition (used by just, the test runner and CI)
 ├── cmd/scantor/                main package: cobra root command
 ├── internal/
 │   ├── cli/                    CLI commands (cobra), output formats (-o json), exit codes
-│   ├── node/                   node daemon: hello, assignments long-poll, container reconcile, status, egress helper,
-│   │                           node resolver manager and probe, daemon configuration and overrides
+│   ├── node/                   node daemon: hello, assignments long-poll, container reconcile, status, netpol helper
+│   │                           (egress deny chain, opt-out table), opt-out list fetch, node resolver manager and
+│   │                           probe, daemon configuration and overrides
 │   ├── resolver/               the node resolver process (zdns, zmap/dns server, cache, guard); the only zdns importer
 │   ├── runtime/                worker/local/describe/check/script/bundle runtime; shared types at the root,
 │   │                           sub-packages bootstrap, amqpx, pool, runner, scheduler, worker, local, describe, check,
@@ -489,13 +518,14 @@ Flat layout; Go module at the repo root.
 │   ├── server/middleware/      request id, client IP and tunnel classification, security headers, refused tunnel
 │   │                           prefixes, body caps, principal resolution
 │   ├── server/plugins/         00.boot (foundation boot steps, §4.1), 10.components, 20–89 domain plugins (their
-│   │                           boot steps and component tasks; 20.editor-listener on port 3001, 25.groups, 30.tasks,
-│   │                           35.scripts, 36.bundles, 40.scans, 50.results, 60.nodes, 70.editor, 80.notifications), 99.start (runs the boot, starts
+│   │                           boot steps and component tasks; 20.editor-listener on port 3001, 22.disclaimer on
+│   │                           port 3002, 25.groups, 30.tasks, 35.scripts, 36.bundles, 40.scans, 45.opt-outs,
+│   │                           50.results, 60.nodes, 70.editor, 80.notifications), 99.start (runs the boot, starts
 │   │                           SCANTOR_COMPONENTS), csp.ts (CSP render hook, [ui](ui.md) §13)
 │   ├── server/services/        domain logic per area: scans, tasks, revisions, test-runs, analyses, exports,
 │   │                           ingestor, reconciler, placement, nodes, runtime, registry, jobs, pipeline, helpers,
 │   │                           editor, tools, query, metrics, mcp, notifications, scripts, script-runs,
-│   │                           script-runtime, bundles, groups, … ([development](development.md) §7)
+│   │                           script-runtime, bundles, groups, disclaimer, opt-outs, … ([development](development.md) §7)
 │   ├── server/utils/           config, errors, zod helpers, pagination, principal, operations, authz (ownership
 │   │                           helpers by space), groups (memberships, membership hooks), spaces (policies per
 │   │                           space), keys, secrets, redact, startup-guard, tunnel, mongo, s3, amqp, labels, boot,
@@ -550,6 +580,7 @@ There is no `images/` directory: each Dockerfile lives with its component.
                               │
 ┌──────────────────────────── network: scantor (internal compose network) ─────────────────────────┐
 │ orchestrator   mongo   rabbitmq   rustfs   registry   mongo-express   traefik   node (built-in)  │
+│ orchestrator attachment with gw_priority 1: its default route never uses scantor-sandbox         │
 │ NOT attached: cloudflared                                                                        │
 └───────┬──────────────────────┬────────┬──────────────────────────────────────────────────────────┘
         │ (also attached)      │        │
@@ -558,9 +589,11 @@ There is no `images/` directory: each Dockerfile lives with its component.
 │ master workers scantor-w-*      editors scantor-editor-*                                         │
 │ NOT attached: mongo, mongo-express, registry, traefik, cloudflared, node daemon                  │
 │ gateway :53 ◄── node resolver scantor-dns-* (host network; DNS of the master workers only)       │
+│ bridge in the opt-out table (inet scantor_optout) of the built-in node                           │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌──── network: scantor-egress (created at orchestrator boot; bridge, enable_icc=false, no services) ┐
 │ git workspace helpers (scantor-h-*)      test-run containers (scantor-t-*)                        │
+│ bridge in the opt-out table of the built-in node (test runs wait for it in strict mode)           │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌──── network: scantor-scripts (compose network, internal: true; no route to the internet) ─────────┐
 │ orchestrator (alias orchestrator)  rustfs (alias rustfs)   script-run containers (scantor-s-*)    │
@@ -568,10 +601,11 @@ There is no `images/` directory: each Dockerfile lives with its component.
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌──── network: scantor-tunnel (compose network, bridge with egress; only these two members) ────────┐
 │ orchestrator (alias orchestrator)   cloudflared (profile cloudflare-tunnel; outbound to           │
-│ Cloudflare's edge on port 7844, forwards the tunnel URL's requests to orchestrator:3000)          │
+│ Cloudflare's edge on port 7844, forwards the tunnel URL's requests to orchestrator:3000 and      │
+│ the disclaimer host's requests to orchestrator:3002)                                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
   network none:  workspace helpers except git ops (scantor-h-*), describe/check containers (scantor-b-*)
-  BuildKit RUN steps: the daemon's build network (egress deny list applies)
+  BuildKit RUN steps: the daemon's build network (egress deny list applies, the opt-out table does not)
   code-server: no network listener at all (unix socket in scantor-editor-sockets)
 
 Remote node host:
@@ -579,8 +613,10 @@ Remote node host:
 │ remote workers scantor-w-*  → outbound only to SCANTOR_PUBLIC_URL, AMQP/S3 public URLs, internet │
 │ workers of different scans and users on one node cannot reach each other                         │
 │ gateway :53 ◄── node resolver scantor-dns-* (host network; DNS of this network's workers only)   │
+│ bridge in the opt-out table (inet scantor_optout) of the node                                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
-  host network:  egress helper (scantor-netpol-*, one-shot), node resolver (scantor-dns-*) on every node
+  host network:  netpol helper (scantor-netpol-*, one-shot; egress deny chain and opt-out table),
+                 node resolver (scantor-dns-*) on every node
 ```
 
 Networks that scantor creates itself (`scantor-egress`, `scantor-workers`) carry the managed labels with
@@ -595,6 +631,17 @@ alone and no route can reach the data stores, the admin GUIs or the built-in nod
 Every node applies the egress deny list `SCANTOR_NODE_EGRESS_DENY` (cloud metadata ranges) with a one-shot
 `NET_ADMIN` host-network helper on the `DOCKER-USER` chain. It is best effort: when it cannot be applied
 the daemon logs a warning and reports `egressDenyApplied: false` ([nodes](nodes.md)).
+
+The same helper (the netpol helper, `scantor node netpol-apply`, input on stdin) installs the opt-out table: the
+nftables table `inet scantor_optout`, whose forward chain rejects every packet that enters from one of the node's
+worker bridges (`scantor-workers` on a remote node; `scantor-sandbox` and `scantor-egress` on the built-in node) towards
+a prefix of the blocklist, except conntrack replies, the node's exempt addresses (the master's endpoint hosts) and DNS
+(port 53 only) to the host nameservers Docker's embedded DNS uses, with `icmpx admin-prohibited` ([nodes](nodes.md) §9.3; §11.11). The table matches bridges, not
+containers, so editors on `scantor-sandbox` and test runs and git helpers on `scantor-egress` are covered too, while
+BuildKit `RUN` steps, host-network containers (the node resolver, the netpol helper itself) and the host are not. The
+orchestrator is attached to `scantor-sandbox` as well; its `scantor` attachment carries `gw_priority: 1`, so its own
+outbound traffic (RIPEstat, the DNS lookups of the opt-out refresh, ntfy) leaves through `scantor` and never crosses the
+table. The node resolver refuses the blocklist's domain names (NXDOMAIN with EDE 15, [nodes](nodes.md) §6.11.10).
 
 Every node also runs a node resolver (D26, [nodes](nodes.md) §6.11): a host-network container bound only to port 53 of
 its worker network's gateway, never to a wildcard address. Workers keep exactly one network and Docker's embedded DNS
@@ -615,6 +662,7 @@ Docker's DNS, so a task can resolve names differently in a test run than in a sc
 | **Z2 user code, master** | master workers, editors, test-run containers, script-run containers, describe/check containers, BuildKit RUN steps, workspace helpers | only their own scan's credentials (per-scan AMQP user, presigned URLs, worker token), their own run's script-run token, or the editor user's editor API key; never infra root credentials |
 | **Z3 remote node** | remote node daemon, its node resolver and its workers | a node sees everything about the scans placed on it (configs including secrets, worker tokens, per-scan AMQP credentials); only add nodes you trust like the master. Master admins can change the node's daemon overrides within what the node operator allows (`SCANTOR_NODE_OVERRIDES`, D27) |
 | **Z4 users** | browsers, CLI, MCP clients, through the public URL or the tunnel URL | the resources of their spaces (their personal space and the spaces of their groups); admins everything |
+| **Z5 anonymous visitors** | anyone who reaches the disclaimer URL (operators of scanned hosts, crawlers, attackers), through Traefik, the tunnel or the direct port | nothing: they read the published disclaimer page and submit opt-out requests, which stay `pending` until an admin decides; no principal, no cookie, no API, and no answer tells them whether a target is opted out or is a host of the master ([security](security.md) T26) |
 
 Members of a group trust each other like collaborators on a shared repository: every member's editor mounts the
 group workspace read-write as the same uid 1000, so code one member puts there runs in another member's editor, with
@@ -624,7 +672,11 @@ The tunnel (`cloudflared`) belongs to no zone that holds platform credentials: i
 and its requests are Z4 requests. It shares a network (`scantor-tunnel`) with the orchestrator only, so whatever its
 routes in the Cloudflare account say, it reaches nothing else. The orchestrator trusts it for one thing, the
 rightmost `X-Forwarded-For` entry (the client address Cloudflare's edge saw), and refuses every request from it whose
-`Host` is not the tunnel host ([auth](auth.md) §4.3, §4.5).
+`Host` is not the tunnel host ([auth](auth.md) §4.3, §4.5). With only a disclaimer URL (no tunnel URL), every request
+from it on the dashboard listener is 421, so a route to the wrong port never exposes the dashboard.
+
+The text of opt-out requests (targets, name, email, message, user agent) is Z5 input: admins and their MCP agents read
+it as untrusted data ([mcp](mcp.md) §4.6), and the values of opt-outs approved from it stay untrusted too.
 
 ### 6.3 Reachability
 
@@ -635,18 +687,19 @@ reachable.
 |---|---|---|---|---|---|---|---|---|
 | browser / CLI / MCP | public URL, user principal | – (opt-in TCP route, read-only user) | – | admin tools only | presigned GET only (public URL) | – | – | – |
 | browser / CLI / MCP through the tunnel URL | tunnel URL (Cloudflare → `cloudflared`), user principal; machine, editor and tools prefixes 404 (§11.9) | – | – | – | – (presigned URLs point at the public S3 URL) | – | – | – |
-| cloudflared | `orchestrator:3000` (forwards tunnel requests; no principal of its own) | – | – | – | – | – | – | outbound to Cloudflare |
+| cloudflared | `orchestrator:3000` (forwards tunnel requests; no principal of its own) and `orchestrator:3002` (the disclaimer page) | – | – | – | – | – | – | outbound to Cloudflare |
+| anonymous visitor | the disclaimer listener only (`orchestrator:3002` through Traefik's `disclaimer.<SCANTOR_DOMAIN>`, the tunnel or `SCANTOR_DISCLAIMER_PORT`): `GET /`, `POST /opt-out`; no principal | – | – | – | – | – | – | – |
 | orchestrator | – | cred (app user + `scantor_query`) | cred (admin) | cred (admin) | cred (root keys) | cred (orchestrator credential) | socket | yes |
 | built-in node daemon | `SCANTOR_INTERNAL_URL`, node principal | – | – | – | – | via host daemon at `localhost:${SCANTOR_REGISTRY_PORT}`, node principal | socket | via daemon (GHCR pulls) |
-| master worker | `SCANTOR_INTERNAL_URL`, worker principal (`/api/runtime/*` only) | – | cred (`scan-<scanId>`) | net only (untagged users get 401) | presigned PUT only | – | – | yes, minus deny list |
-| editor | `SCANTOR_INTERNAL_URL`, its user's `editor` API key | – | net only | net only | net only | – | – | yes |
-| test-run container | – | – | – | – | – | – | – | yes, minus deny list |
+| master worker | `SCANTOR_INTERNAL_URL`, worker principal (`/api/runtime/*` only); the disclaimer listener answers its form POSTs 403 | – | cred (`scan-<scanId>`) | net only (untagged users get 401) | presigned PUT only | – | – | yes, minus deny list and opt-out list |
+| editor | `SCANTOR_INTERNAL_URL`, its user's `editor` API key | – | net only | net only | net only | – | – | yes, minus opt-out list |
+| test-run container | – | – | – | – | – | – | – | yes, minus deny list and opt-out list |
 | script-run container | `SCANTOR_INTERNAL_URL`, script-run principal (`/api/script-runtime/*` only, peer in `scantor-scripts`) | – | – | – | presigned GET and UploadPart only (`SCANTOR_S3_INTERNAL_URL`) | – | – | – |
-| git workspace helper | – | – | – | – | – | – | – | yes (https only) |
+| git workspace helper | – | – | – | – | – | – | – | yes (https only), minus opt-out list |
 | other workspace helpers, describe/check | – | – | – | – | – | – | – | – |
 | remote node daemon | `SCANTOR_PUBLIC_URL`, node principal | – | – | – | – | `SCANTOR_REGISTRY_PUBLIC_HOST`, node principal | its local socket | yes |
-| remote worker | `SCANTOR_PUBLIC_URL`, worker principal | – | cred via `SCANTOR_AMQP_PUBLIC_URL` | – | presigned PUT via `SCANTOR_S3_PUBLIC_URL` | – | – | yes, minus deny list |
-| node resolver (built-in and remote) | – | – | – | – | – | – | – | DNS only (port 53, UDP and TCP): its upstream servers or, iterative, the authoritative servers, minus private ranges and the deny list (servers of the node's environment excepted); the host nameservers for local names |
+| remote worker | `SCANTOR_PUBLIC_URL`, worker principal | – | cred via `SCANTOR_AMQP_PUBLIC_URL` | – | presigned PUT via `SCANTOR_S3_PUBLIC_URL` | – | – | yes, minus deny list and opt-out list |
+| node resolver (built-in and remote) | – | – | – | – | – | – | – | DNS only (port 53, UDP and TCP): its upstream servers or, iterative, the authoritative servers, minus private ranges and the deny list (servers of the node's environment excepted; the opt-out table does not apply to the host network); the host nameservers for local names |
 
 Workers resolve names through their node's resolver: Docker's embedded DNS in the worker forwards every name it does
 not know itself to the resolver at the worker network's gateway, port 53, which answers only sources in that network's
@@ -657,17 +710,20 @@ servers (mode `recursive`) or to the root and authoritative servers (mode `itera
 the resolver is not `ready`, new workers keep Docker's DNS (the host's nameservers).
 
 Host-published ports bind to `SCANTOR_BIND_ADDRESS` (dashboard `SCANTOR_PORT` → orchestrator container
-port 3000, editor origin `SCANTOR_EDITOR_PORT` → orchestrator container port 3001, AMQP
+port 3000, editor origin `SCANTOR_EDITOR_PORT` → orchestrator container port 3001, disclaimer page
+`SCANTOR_DISCLAIMER_PORT` → orchestrator container port 3002, AMQP
 `SCANTOR_AMQP_PORT`, S3 `SCANTOR_S3_PORT`, registry `SCANTOR_REGISTRY_PORT`) or to
 `SCANTOR_ADMIN_BIND_ADDRESS` (mongo, mongo-express, RabbitMQ management, RustFS console).
 `SCANTOR_BIND_ADDRESS` must include loopback, because the master's host Docker daemon pushes to and pulls
 from `localhost:${SCANTOR_REGISTRY_PORT}`. With Traefik, public traffic enters only through :443
-([deployment](deployment.md) §1); the Traefik editor router targets container port 3001. The dashboard
-listener answers 421 for the editor host and the editor listener answers 421 for every other host. With a tunnel
-URL, the dashboard listener also answers 421 for the tunnel host from any peer but `cloudflared`, and for any other
-host from `cloudflared` ([auth](auth.md) §4.5). The tunnel adds no published port, and its route targets
-`orchestrator:3000` directly, never Traefik, whose entrypoints overwrite `X-Forwarded-For` ([deployment](deployment.md)
-§10.2).
+([deployment](deployment.md) §1); the Traefik editor router targets container port 3001 and the Traefik disclaimer
+router (`disclaimer.<SCANTOR_DOMAIN>`) container port 3002. The dashboard listener answers 421 for the editor host and
+for the disclaimer host name, the editor listener answers 421 for every other host, and the disclaimer listener for
+every host name but the disclaimer URL's (ports ignored). With a tunnel URL, the dashboard listener also answers 421
+for the tunnel host from any peer but `cloudflared`, and for any other host from `cloudflared`; with only a disclaimer
+URL, for every request from `cloudflared` ([auth](auth.md) §4.5). The tunnel adds no published port, and its routes
+target `orchestrator:3000` and `orchestrator:3002` directly, never Traefik, whose entrypoints overwrite
+`X-Forwarded-For` ([deployment](deployment.md) §10.2, §10.3).
 
 Remote transport must be TLS unless every resolved address of the host is loopback, RFC 1918, CGNAT
 (`100.64.0.0/10`, private overlays such as WireGuard/Tailscale) or IPv6 ULA (`fc00::/7`), or
@@ -696,7 +752,7 @@ scantor set **and** their name prefix.
 | `testRun` | `scantor-t-<testRunId>` | jobs runner (`testRun`) | draft image + injected runtime | worker hardening profile, never privileged | `scantor-egress` |
 | `scriptRun` | `scantor-s-<scriptRunId>` | jobs runner (`scriptRun`) | local script image by id + injected runtime (`runtime script`) | image user; `CapDrop ALL`, no `CapAdd`, `no-new-privileges`, `Init`, `PidsLimit 4096`, memory + 256 MiB, `OomScoreAdj 1000`, `local` logs 5 × 50 MiB, restart policy `no`, no mounts, never privileged ([scripts](scripts.md) §6.4) | `scantor-scripts` |
 | `editor` | `scantor-editor-<userId>` | editor manager | scantor-editor | 1000:1000, `CapDrop ALL`, read-only rootfs, no Docker socket; the personal workspace, and a root-owned tmpfs `/home/coder/groups` holding one subpath mount `groups/<groupId>` per group of the user at the start ([editor](editor.md) §4) | `scantor-sandbox` |
-| `egressHelper` | `scantor-netpol-<nodeId>` | node daemon (one-shot) | the daemon's own scantor image | 0:0, `CapDrop ALL` + `CapAdd` `NET_ADMIN`, `NET_RAW`, read-only rootfs; tmpfs `/run`, bind `/run/xtables.lock` when present, `local` logs 1 MiB, `UsernsMode host` only under userns-remap ([nodes](nodes.md) §9) | host |
+| `egressHelper` | `scantor-netpol-<nodeId>` | node daemon (one-shot; the netpol helper: `scantor node netpol-apply` applies the egress deny chain and the opt-out table from one JSON document on its stdin) | the daemon's own scantor image | 0:0, `CapDrop ALL` + `CapAdd` `NET_ADMIN`, `NET_RAW`, read-only rootfs; tmpfs `/run`, bind `/run/xtables.lock` when present, `local` logs 1 MiB, `UsernsMode host` only under userns-remap ([nodes](nodes.md) §9) | host |
 | `resolver` | `scantor-dns-<nodeId>-<hash12>` (first 12 hex digits of its spec hash, label `scantor.spec-hash`) | node daemon (long-running, one per node; two only during a replacement) | the daemon's own scantor image (`scantor node resolver serve`) | 0:0, `CapDrop ALL` + `CapAdd` `NET_BIND_SERVICE`, `no-new-privileges`, read-only rootfs, tmpfs `/run`, memory 2 × cache + 768 MiB, `PidsLimit 1024`, restart policy `no` (the daemon restarts it), `UsernsMode host` only under userns-remap, no mounts ([nodes](nodes.md) §6.11) | host, bound only to `<worker network gateway>:53` |
 | `resolverProbe` | `scantor-dnsprobe-<nodeId>` | node daemon (one-shot) | the daemon's own scantor image (`scantor node resolver probe`) | 65534:65534, `CapDrop ALL`, `no-new-privileges`, read-only rootfs, 64 MiB, `PidsLimit 128`, `local` logs 1 MiB | the worker network (`HostConfig.Dns` = the gateway: the workers' path) |
 
@@ -707,7 +763,7 @@ images declare the same check in their image config ([tasks](tasks.md) §9.11), 
 ([editor](editor.md) §4), and the node resolver runs `scantor node resolver healthcheck`
 (`container.ResolverHealthcheck`: a fresh state file, a bound listener and a passing upstream check; its output is the
 resolver's stats line, [nodes](nodes.md) §6.11). The one-shot `build` and `resolverProbe` containers set `NONE`, so a
-task image's `HEALTHCHECK` never runs; helpers and the egress helper use the scantor image, which declares none.
+task image's `HEALTHCHECK` never runs; helpers and the netpol helper use the scantor image, which declares none.
 Health is informational, reported by Docker only, and no component restarts a container because of it, with one
 exception: the node resolver. Its health gates its blue/green replacement and whether new workers use it, and the
 daemon restarts a resolver that stays unhealthy for reasons other than its upstream servers or a bind error.
@@ -746,6 +802,8 @@ never usable through the tunnel, and nodes and workers never use the tunnel URL:
 column, and the registry token realm, node join commands, the setup link and notification links stay on
 `SCANTOR_PUBLIC_URL`. The editor and the CLI inside it use `SCANTOR_INTERNAL_URL`. Script-run containers always use
 the internal profile: `SCANTOR_INTERNAL_URL` and presigned URLs of `SCANTOR_S3_INTERNAL_URL` ([scripts](scripts.md) §9).
+The disclaimer URL is handed to task code unchanged on every profile (bootstrap `disclaimer`, §11.11): it names the
+master's public page for the operators of scanned hosts and is never an endpoint that nodes or workers call.
 
 ## 9. Identity, credentials and key derivation
 
@@ -816,21 +874,26 @@ secret (API keys and node tokens are stored as hashes and survive); it is a disa
 - Byte sizes: a non-negative integer with an optional binary suffix `KiB`, `MiB`, `GiB`, `TiB`.
 - Invalid values for security-relevant variables abort startup; other invalid values log a warning and fall
   back to the default.
-- Daemon overrides (D27) are the one exception to environment-only configuration: an admin sets them through
+- Two exceptions to environment-only configuration exist. **Daemon overrides** (D27): an admin sets them through
   the API for one running node daemon instance, they reach it with its assignments and end when that instance
   stops, and nothing persists them on the node. They replace only the keys of `schemas/daemon-overrides.json`,
   within the environment bounds, and only those the node operator allows with `SCANTOR_NODE_OVERRIDES`
-  ([nodes](nodes.md) §6.12). `.env.example` stays the only documentation of every default.
+  ([nodes](nodes.md) §6.12). **Admin-managed instance data** (D29): the disclaimer content (whether the page is
+  enabled, its format, title and content) and the opt-out list live in MongoDB and change only through the API
+  (dashboard, CLI, MCP), like users, groups and nodes. Everything that shapes the deployment stays in the
+  environment: the disclaimer URL, the enforcement mode, the DNS servers and the RIPEstat URL of the opt-out
+  refresh, the request retention and the submission limit. `.env.example` stays the only documentation of every
+  default.
 - The orchestrator reads variables only in `server/utils/config.ts`; each Go component has exactly one
   `LoadConfig` built on `internal/envconf`. No other code reads the environment.
 - Which variables each Go role reads:
 
 | Role | Variables |
 |---|---|
-| CLI | credentials `SCANTOR_URL`, `SCANTOR_TOKEN` (the only credential source: no login command, no credentials file); `SCANTOR_CA_CERT` (custom CA for `SCANTOR_URL`); mode selectors `SCANTOR_DEV_MODE` (`local`\|`remote`), `SCANTOR_WORKSPACE` (set in the editor: inside this tree `scantor push` only publishes) and `SCANTOR_GROUP_WORKSPACES` (set in the editor: below it, `<group>/<task>` and `<group>/.scripts/<name>` are the folders of the group's task `<group>/<task>` and script `<group>/<name>`, on which `push`, `dev run` and `scripts run` act); for local builds and runs (`validate`, `dev run`, `dev debug`) the optional overrides `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` (template data sources), `SCANTOR_IMAGE_PREFIX` + `SCANTOR_IMAGE_TAG` (image references, §4.2) and `SCANTOR_MAX_WORKERS_PER_SCAN`, `SCANTOR_MAX_PROCESSES_PER_WORKER` (manifest rule M8, [tasks](tasks.md) §3.2). The CLI section of `.env.example` lists them all |
+| CLI | credentials `SCANTOR_URL`, `SCANTOR_TOKEN` (the only credential source: no login command, no credentials file); `SCANTOR_CA_CERT` (custom CA for `SCANTOR_URL`); mode selectors `SCANTOR_DEV_MODE` (`local`\|`remote`), `SCANTOR_WORKSPACE` (set in the editor: inside this tree `scantor push` only publishes) and `SCANTOR_GROUP_WORKSPACES` (set in the editor: below it, `<group>/<task>` and `<group>/.scripts/<name>` are the folders of the group's task `<group>/<task>` and script `<group>/<name>`, on which `push`, `dev run` and `scripts run` act); for local builds and runs (`validate`, `dev run`, `dev debug`) the optional overrides `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` (template data sources), `SCANTOR_DISCLAIMER_URL` (handed to task code by `dev run`, §11.11), `SCANTOR_IMAGE_PREFIX` + `SCANTOR_IMAGE_TAG` (image references, §4.2) and `SCANTOR_MAX_WORKERS_PER_SCAN`, `SCANTOR_MAX_PROCESSES_PER_WORKER` (manifest rule M8, [tasks](tasks.md) §3.2). The CLI section of `.env.example` lists them all |
 | task pipeline (`scantor task …`, `scantor script build`, `scantor templates …`) | the CLI overrides above plus the pipeline limits of [tasks](tasks.md) §9.10, `SCANTOR_PUBLIC_URL` and `SCANTOR_REGISTRY_PUBLIC_HOST` (registry hosts rejected by Dockerfile rule D5, [tasks](tasks.md) §8.2; a native CLI leaves them unset and the server re-checks on publish) and, for `build --push` and for the pull of `bundle --pull` only, `SCANTOR_REGISTRY_PUSH_PASSWORD`: the derived password of the registry `orchestrator` credential (HKDF label `registry-push`, §9), which the bundle step sends only to the registry host of `--pull` and never writes into an image. The subprocess never receives `SCANTOR_SECRET` (least privilege). `SCANTOR_REGISTRY_PUSH_PASSWORD` is an internal contract set only by the orchestrator, like `SCANTOR_WORKER_TOKEN`, and is not configuration. The orchestrator passes its own values to every subprocess; a native CLI leaves them unset and the binary uses compiled-in defaults equal to the `.env.example` defaults |
 | node daemon | `SCANTOR_URL`, `SCANTOR_NODE_TOKEN` or (built-in node) `SCANTOR_NODE_BUILTIN=true` + `SCANTOR_SECRET`, the daemon variables of [nodes](nodes.md) §2 (`SCANTOR_NODE_MAX_WORKERS`, `_DIND`, `_EGRESS_DENY`, `_PIDS_LIMIT`, `_SHM_SIZE`, `_NOFILE`, `_WORKER_LOG_MAX_SIZE`, `_WORKER_LOG_MAX_FILES`, `_IMAGE_RETENTION`, `_PULL_TIMEOUT`, the node resolver's `SCANTOR_NODE_DNS_MODE`, `_DNS_UPSTREAMS`, `_DNS_ROOT_SERVERS`, `_DNS_LOCAL_DOMAINS`, `_DNS_CACHE_SIZE`, `_DNS_MAX_LOOKUPS`, `_DNS_UPSTREAM_QPS`, `_DNS_AUTHORITATIVE_QPS`, and `SCANTOR_NODE_OVERRIDES`; `SCANTOR_NODE_OFFLINE_AFTER`, `_STATUS_INTERVAL`, `_ASSIGNMENTS_WAIT` and `_MIN_FREE_DISK` are orchestrator variables delivered in the hello `config`), `SCANTOR_CA_CERT`, `SCANTOR_ALLOW_INSECURE_TRANSPORT`, `SCANTOR_LOG_LEVEL`, `SCANTOR_LOG_FORMAT` ([nodes](nodes.md) §2); everything else comes from the hello response and the assignments, which also carry the daemon overrides (D27). The node resolver reads no `SCANTOR_*` variable: the daemon passes its whole configuration (log level and format included) as `--config`, and its container environment holds only `GOMAXPROCS` and `GOMEMLIMIT` ([nodes](nodes.md) §6.11) |
-| runtime | only what the node daemon puts into the worker environment (`SCANTOR_URL`, `SCANTOR_WORKER_TOKEN`, optional `SCANTOR_CA_CERT` and `SCANTOR_ALLOW_INSECURE_TRANSPORT`, and `SCANTOR_DIND=1` on DinD workers) plus the base-image ENV contract; everything else comes from `/api/runtime/bootstrap` (worker mode) or the local spec (local mode). Script mode reads only `SCANTOR_SCRIPT_CMD` and passes the container environment (`SCANTOR_URL`, `SCANTOR_SCRIPT_TOKEN`) unchanged to the script. Bundle mode reads its configuration from `/scantor/bundle.json` and its flags, plus the optional `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` and `SCANTOR_CA_CERT` that a recipient passes with `docker run -e` ([runtime](runtime.md) §3.2) |
+| runtime | only what the node daemon puts into the worker environment (`SCANTOR_URL`, `SCANTOR_WORKER_TOKEN`, optional `SCANTOR_CA_CERT` and `SCANTOR_ALLOW_INSECURE_TRANSPORT`, and `SCANTOR_DIND=1` on DinD workers) plus the base-image ENV contract; everything else comes from `/api/runtime/bootstrap` (worker mode) or the local spec (local mode). Script mode reads only `SCANTOR_SCRIPT_CMD` and passes the container environment (`SCANTOR_URL`, `SCANTOR_SCRIPT_TOKEN`) unchanged to the script. Bundle mode reads its configuration from `/scantor/bundle.json` and its flags, plus the optional `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL`, `SCANTOR_DISCLAIMER_URL` and `SCANTOR_CA_CERT` that a recipient passes with `docker run -e` ([runtime](runtime.md) §3.2). In worker, local and bundle mode the runtime sets `SCANTOR_DISCLAIMER_URL` on its connector processes from the bootstrap, the local spec or that variable, and removes an image's own value when there is none (§11.11) |
 
 ## 11. Flows
 
@@ -1273,7 +1336,10 @@ request hook   security headers of the tunnel origin: HSTS, frame-src 'none', no
 1. A request is a tunnel request only when both marks hold: the socket peer resolves to the compose service
    `cloudflared` (only addresses on a network the orchestrator is attached to count, and never those in
    `scantor-sandbox` and `scantor-scripts`) and `Host` is the tunnel host. One mark alone is a routing mistake or a forgery and gets 421, before any route runs. Without
-   `SCANTOR_TUNNEL_URL` no request is a tunnel request. The loopback listener of the MCP bridge is always public;
+   `SCANTOR_TUNNEL_URL` no request is a tunnel request; while `SCANTOR_DISCLAIMER_URL` is set without it, every request
+   on the dashboard listener from `cloudflared` or from any other peer in a `scantor-tunnel` subnet gets 421 (the
+   tunnel then serves only the disclaimer page, whose route targets `orchestrator:3002`, §11.11), and a request whose
+   `Host` is the disclaimer host name gets 421 from any peer. The loopback listener of the MCP bridge is always public;
    `nuxt dev` has no socket peer and decides by `Host` alone ([auth](auth.md) §4.5).
 2. Through the tunnel, users reach the dashboard, the REST API with user principals, `/api/auth/*`, the discovery
    documents and `/mcp`; admins keep their admin power there. The machine APIs, the registry token, the editor
@@ -1361,6 +1427,90 @@ delete   deleteGroup → 409 groupInUse while the space holds resources │ dele
    `groupDelete` job (reconciler, one at a time) stops the members' editors, purges `groups/<groupId>`, deletes the
    space's finished jobs and its events, and deletes the group. A failure clears the mark, so the group reappears.
 
+### 11.11 Disclaimer page, opt-out requests and enforcement
+
+```
+admin      updateDisclaimer {enabled?, format?, title?, content?, revision?} → meta disclaimer (revision + 1)
+visitor    https://<disclaimer host>/ ─► Traefik disclaimer.<domain> │ tunnel route │ SCANTOR_DISCLAIMER_PORT
+           ─► orchestrator:3002 (disclaimer listener; only while SCANTOR_DISCLAIMER_URL is set)
+           host name ≠ disclaimer host → 421 │ GET limiter → published ? page (cached per revision) : 404
+POST /opt-out  burst limiter → sandbox or scripts peer 403 → Origin / Sec-Fetch-Site 403 → urlencoded, ≤ 64 KiB
+           → parse (400, values kept) → honeypot (200, nothing stored) → submitOptOutRequest
+           (per client network and block per hour → 429; 1000 pending → 503) → optOutRequests.insert pending
+           → optOut.requested (at most once per 15 min) → job optOutPreview → 200 with the reference
+reconciler opt-out-refresh loop (15 s, lock optOutRefresh) → job optOutPreview (pending requests without preview)
+           → job optOutRefresh (daily full; after every change; pending and failed resolutions)
+admin      approveOptOutRequest {targets?, note?, confirm?} → master hosts, caps (400), broad selection without
+           confirm (422 confirmationRequired) → optOuts.upsert per target → entriesRev + 1 → job optOutRefresh
+           → request approved
+job        optOutRefresh: resolve domains (A, AAAA), expand AS numbers (RIPEstat) → compile: aggregate,
+           caps by exclusion, minus the master's addresses → meta optOutBlocklist {revision, requiredRevision,
+           sha256} → changed: assignmentsRev + 1 on every node, long-polls woken
+daemon     assignments optOut {revision, requiredRevision, sha256, enforcement} │ null → GET /api/node/opt-out
+           → netpol helper: nft -f - (table inet scantor_optout on the worker bridges)
+           → node resolver: --opt-out-domains (replaced only when the domain list changes)
+           → hello / status info.optOut {state, revision, sha256, v4, v6, domains, error, networks}
+strict     placement: only nodes reporting applied with revision ≥ requiredRevision (optOutNotApplied)
+           daemon: no worker start until its table covers it │ test runs: wait for the built-in node
+```
+
+1. **Publishing.** The disclaimer listener runs only while `SCANTOR_DISCLAIMER_URL` is set; its host name differs
+   from every other host name of the master, and the listener answers only that host name (421 otherwise; ports are
+   ignored, because Traefik, the tunnel and the direct port reach it on different ports). The page is **published**
+   while the URL is set, an admin enabled it and the content is not empty; the opt-out form is **active** while the
+   page is published and its content contains `{{optOutForm}}`. Approved opt-outs stay enforced whatever the page
+   does: removing the placeholder or the page never re-exposes anyone who opted out, and admins create opt-outs
+   directly with or without a disclaimer URL.
+2. **Rendering.** Markdown is rendered with `marked` inside a built-in, script-free layout with the title; HTML is
+   served as the admin's complete document. Raw HTML is not sanitized (admins write it); the page's own CSP has no
+   `script-src`, so no script ever runs. The placeholders are replaced after rendering: `{{optOutForm}}` by the form or
+   the outcome of a submission (first occurrence only), `{{disclaimerUrl}}` and `{{visitorIp}}` by escaped values.
+   The rendered page is cached per revision, so an anonymous request costs one substitution pass ([api](api.md) §9).
+3. **Submissions** are anonymous ([security](security.md) T26): the burst limiter runs before any other work, peers
+   inside `scantor-sandbox` and `scantor-scripts` (task code, editor terminals, script runs) are refused, a cross-site `Sec-Fetch-Site` or a foreign `Origin` is refused,
+   bodies are urlencoded and capped at 64 KiB, and the accepted requests are limited per client network (IPv4 address,
+   IPv6 /64) and per block (IPv4 /24, IPv6 /48) per hour (`SCANTOR_OPT_OUT_SUBMISSION_LIMIT`), with at most 1000
+   pending requests; the limits are counted again after the insert, so concurrent submissions never all pass. A request stores the canonical targets, the optional contact data, the client address with its
+   network and block, and the user agent; decided requests expire after `SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS`. No
+   answer reveals whether a target is already opted out or is a host of the master.
+4. **Review.** Admins see every request with previews (the addresses a domain resolves to and whether its CNAME
+   chain leaves it, the number of prefixes of an AS number, the IPv4 addresses a target covers, a master host it
+   covers; counts only, never an AS number's prefixes),
+   computed by the budgeted `optOutPreview` job so that anonymous input never delays a compile. An approval selects
+   all or some targets, decides per domain whether its addresses are blocked too (off by default when the CNAME chain
+   leaves the domain), and needs `confirm: true` for a broad selection (more than 65 536 IPv4 addresses, an IPv6 range
+   shorter than /32, any AS number). Targets that cover a master host are refused, and so is anything beyond the
+   aggregate caps of the blocklist. Admins reject requests with a note, delete them, and delete every pending request
+   of one client block at once.
+5. **Refresh and compile.** The `optOutRefresh` job resolves domains and expands AS numbers daily and after every
+   change; what each successful lookup keeps is compiled without an admin step (the owner of an opted-out domain can
+   only make scantor scan less). It never shrinks on one observation: a failed lookup keeps the previous data per
+   family, and an empty answer replaces non-empty data only after it persisted (20 h for a domain family, 1 h for an
+   AS number). The compile aggregates the prefixes, excludes the largest domain and AS-number contributors while a cap
+   is exceeded, and subtracts the master hosts' current addresses, so the blocklist never blocks the master. A new
+   `sha256` increments `revision`; `requiredRevision` advances only when the address set grows and returns to null
+   when no address remains, so removals and domain-only changes never gate anything ([data model](data-model.md)
+   §4.16).
+6. **Delivery.** Assignments carry the descriptor (null while the blocklist is empty); a daemon fetches the full
+   list from `GET /api/node/opt-out` when the revision changes, keeps it across sessions, and passes it to its netpol
+   helper and its node resolver. A restarted daemon leaves the installed table and the running resolver untouched
+   until its first assignments response tells it the current list ([nodes](nodes.md) §9.4).
+7. **Enforcement.** The opt-out table rejects worker packets to the blocklist's prefixes (`EHOSTUNREACH`, errno 113;
+   beyond the kernel's ICMP rate limit a silent drop) and the node resolver answers NXDOMAIN with EDE 15 for opted-out
+   names. In `strict` mode (`SCANTOR_OPT_OUT_ENFORCEMENT`) placement uses only nodes whose report enforces
+   `requiredRevision` (pending reason `optOutNotApplied`), a daemon starts a worker container (creates it, restarts it
+   after an exit, starts a created one) only once its table covers its current bridges at that revision, and test
+   runs wait for the built-in node while it is online with a current report that enforces the revision (at most
+   120 s, then a `platform` error; checked again, with another wait of up to 120 s, right before the container
+   starts); `bestEffort` drops these gates and leaves the warnings. Running workers keep running when their node later
+   stops enforcing (one that exits is not started again until the node enforces again); DNS refusal never gates.
+8. **Task code** gets the published disclaimer URL as `SCANTOR_DISCLAIMER_URL` (bootstrap `disclaimer`, the test run's
+   local spec, the CLI's variable in a local `dev run`, the recipient's `-e` in bundle runs); the runtime removes an
+   image's own value, and a bundle resets it in its own image, so task code cannot claim another page. Bundle runs and
+   a local `scantor dev run` are not enforced, and neither are BuildKit `RUN` steps, host-network containers or the
+   node resolver's own queries ([security](security.md) §9). `scantor dev run --remote` and the editor's `dev run`
+   are test runs: they get the master's URL, are covered by the built-in node's table and wait in strict mode.
+
 ## 12. Key decisions
 
 | # | Decision | Rationale |
@@ -1386,13 +1536,15 @@ delete   deleteGroup → 409 groupInUse while the space holds resources │ dele
 | D19 | The connector is the authoritative validator; ajv runs only at scan and test-run start (with defaults), and the UI validates forms in the browser for feedback only (`@cfworker/json-schema`, [ui](ui.md) §6.1). | No double validation per analysis; the scan records exactly what ran. |
 | D20 | Restart clones into a new scan; delete is tombstoned. | No id reuse, no mixing of old and new in-flight messages, no resurrection by late results. |
 | D21 | All platform JSON is camelCase; ids are uuid v4 strings except analysis ids. | One convention across TS, Go, Python and Mongo. |
-| D22 | Environment-only configuration, documented only in `.env.example`; insecure dev secrets refused in public deployments. The one exception is daemon overrides (D27): admin-set, per daemon instance, never persisted on the node. | Project rule; secure by default. |
+| D22 | Environment-only configuration, documented only in `.env.example`; insecure dev secrets refused in public deployments. Two exceptions exist: daemon overrides (D27), admin-set, per daemon instance, never persisted on the node; and admin-managed instance data (D29), the disclaimer content and the opt-out list, stored in MongoDB and changed through the API. | Project rule; secure by default. |
 | D23 | Scripts are revision-less folders run on the master in one container per run, on an internal network with a run-scoped token, reading scans through a dedicated streaming API. | Evaluations iterate quickly on large data sets at internal bandwidth; the container can read only the chosen scans of its script's space and reach nothing else ([scripts](scripts.md) §15). |
 | D24 | Bundles bake the runtime into a derived revision image, a deliberate exception to D2. | A recipient has only Docker, so nothing could inject the runtime; the bundle records `scantorVersion`, a create rebuilds when it differs from the orchestrator's, and runtime fixes reach a bundle only when it is recreated ([runtime](runtime.md) §15.7). |
-| D25 | An optional Cloudflare Tunnel serves only the dashboard, the REST API and `/mcp` at a second https origin, `SCANTOR_TUNNEL_URL`. Its route targets `orchestrator:3000`, never Traefik, and cloudflared shares a network (`scantor-tunnel`) with the orchestrator alone; a tunnel request is recognised by socket peer and `Host` together; better-auth runs one instance per origin. | A master behind a firewall becomes reachable for users and web-hosted MCP clients without open ports, while the editor, S3, the registry, AMQP, the admin tools and the nodes stay on their own URLs. Per-origin instances keep the issuer, MCP resource, CSRF origin and passkey rpID exact for each origin. Traefik's entrypoints overwrite `X-Forwarded-For`, so a route through Traefik would lose the client address (§11.9). The tunnel's routes live in the Cloudflare account, out of scantor's sight, so the network, not the route, bounds what the tunnel can reach. |
+| D25 | An optional Cloudflare Tunnel serves only the dashboard, the REST API and `/mcp` at a second https origin, `SCANTOR_TUNNEL_URL` (and, with a second route to `orchestrator:3002`, the disclaimer page, D29). Its route targets `orchestrator:3000`, never Traefik, and cloudflared shares a network (`scantor-tunnel`) with the orchestrator alone; a tunnel request is recognised by socket peer and `Host` together; better-auth runs one instance per origin. | A master behind a firewall becomes reachable for users and web-hosted MCP clients without open ports, while the editor, S3, the registry, AMQP, the admin tools and the nodes stay on their own URLs. Per-origin instances keep the issuer, MCP resource, CSRF origin and passkey rpID exact for each origin. Traefik's entrypoints overwrite `X-Forwarded-For`, so a route through Traefik would lose the client address (§11.9). The tunnel's routes live in the Cloudflare account, out of scantor's sight, so the network, not the route, bounds what the tunnel can reach. |
 | D26 | Every node runs one node resolver: a host-network container of the daemon's own image (`scantor node resolver serve`, zdns linked into the single binary) bound only to port 53 of the worker network's gateway, in mode `recursive` (upstream servers), `iterative` (from the root servers) or `disabled` (Docker's DNS). Workers created while it is `ready` get it as their only `HostConfig.Dns` server, fixed for their life; the master's endpoint hosts and private names go through the host nameservers. Its health gates its blue/green replacement and the worker DNS choice, the one exception to "health is informational". | Thousands of worker processes per cluster share one cache and one fan-out per node instead of one stub per process, iterative mode gives scans resolution independent of a provider, and the upstream rate limits keep a fast scan from being blocked. Readiness requires a working upstream check and a probe through the workers' own path, so a firewalled node or a mistyped upstream falls back to Docker's DNS instead of failing every lookup. Port 53 is forced because Docker's `Dns` has no port; binding only the gateway never opens a resolver on the LAN. |
 | D27 | Daemon overrides: an admin replaces selected values of the daemon configuration (worker limits and settings, log level, every `dns.*` value) of one running daemon instance through `PATCH /api/nodes/{nodeId}/daemon-overrides`; they reach the daemon with its assignments and end when the instance stops (a hello with a new instance clears them). The daemon reports its whole daemon configuration (values and sources, never secrets), and the node operator limits the overridable keys with `SCANTOR_NODE_OVERRIDES`. | Admins tune capacity and name resolution of running nodes from the UI, the CLI or an agent without touching the node host, while the node's environment stays the operator's persistent source of truth: a restart restores it, security variables are never overridable, and an operator can refuse overrides entirely. |
 | D28 | Spaces and groups (§2.7, §11.10): every task, script, scan, upload and git credential lives in exactly one space, the personal space of a user or the group space of an admin-managed group whose members all have the same access. Documents carry an internal `spaceId` (the user id or the group id) and `groupId`; derived documents carry their parent's, and `userId` stays the immutable creator. Authorization, caps, quotas, notifications and purges key on the space, never on `userId`. A reference in a create must lie in the target space. A group's tasks and scripts live in its own group workspace with names unique per group and are addressed as `<group>/<name>`. Group resources outlive their creator, and a group that holds resources cannot be deleted. Members and admins move a resource into another space they may create in, and its derived documents follow. | Sharing without copying: a group's tasks, revisions, scans and results stay one set of documents that every current member reaches, and leaving a group revokes access with the next request. One `spaceId` field keeps every access check a single indexed equality or `$in` over the caller's spaces in the one place that decides access (`authz.ts`), with the 404 rule unchanged; the extra `groupId` tells a group space from a personal one without a lookup. Keeping `userId` as the creator preserves the creator in every view, the analyses query scope (`{scanId, userId}`) and the immutability of `userId` ([data model](data-model.md) §7, invariant 10), while nothing authorizes by it. Same-space references keep one space's code from reading another space's uploads or pulling with another space's git token. A separate group workspace, not a folder in a member's workspace, keeps group code alive when its creator leaves and gives each group its own cap and lock. Resources outliving their creator keep a member's departure or deletion from breaking the group's work. Moves rebind instead of copying, so revisions, test runs, bundles, script runs and results move with one metadata cascade plus at most one folder rename. |
+| D29 | Admin-managed instance data: the disclaimer content (enabled, format, title, content, with an optimistic `revision`) and the opt-out list live in MongoDB (`meta` `disclaimer`, `optOuts`, `optOutRequests`) and change only through the admin API (dashboard, CLI, MCP), a second exception to environment-only configuration next to daemon overrides (D27). The deployment-shaped values stay in the environment: `SCANTOR_DISCLAIMER_URL` (the page's own host, served by a dedicated listener on container port 3002 like the editor's, D14), the enforcement mode, the opt-out refresh's DNS servers and RIPEstat URL, the request retention and the submission limit. | Operators of scanned hosts write in at any time, and admins must answer them from the dashboard or an agent without a redeploy; an opt-out list that changes with every approval is data, not configuration. Keeping the URL, the mode and the data sources in the environment keeps the attack surface (a public listener, a host name, an enforcement weakening) under the operator's control and visible in `.env`. A host of its own and a dedicated listener keep the anonymous page off the dashboard origin: no session cookie, no `/api`, no SPA, its own CSP without scripts, and 421 for every other host on both listeners. |
+| D30 | Opt-out enforcement: the orchestrator compiles the opt-out list into one blocklist (aggregated prefixes and domain names with a `revision`, a `requiredRevision` that advances only when the address coverage grows, and a `sha256`), delivers its descriptor with the assignments and the list at `GET /api/node/opt-out`; every node daemon installs it as the nftables table `inet scantor_optout` on its worker bridges through the netpol helper (input on stdin) and hands the domains to its node resolver, which refuses them; daemons report `info.optOut`. `SCANTOR_OPT_OUT_ENFORCEMENT=strict` gates placement (`optOutNotApplied`), worker starts on the daemon and test runs on the nodes' reports; `bestEffort` only warns. | One compile in one place keeps every node on the same, bounded list, and a revision makes "enforces at least this list" a single comparison in placement and in the daemon. nftables interval sets match hundreds of thousands of prefixes in one lookup and replace atomically in one transaction, which `DOCKER-USER` rules per prefix cannot. Matching the worker bridges, not addresses or containers, covers every container on them, including editors and test runs, and leaves the host and the platform's own traffic alone; the exempt sets and the compile's subtraction of the master's addresses keep an opt-out from cutting the platform off. Gating only on growing coverage means a removal never stops a scan. `strict` closes every window in which a node that does not enforce the list could scan, because a deployment must never scan a target that opted out; `bestEffort` serves deployments with nodes that cannot apply nftables (rootless Docker with a detached network namespace). |
 
 ## 13. Decisions made in this document
 
@@ -1498,6 +1650,27 @@ items stand as written. Items 13–16 record round-1 rulings that this document 
     `SCANTOR_GROUP_WORKSPACES`, and the bound of every `{task}` and `{script}` reference (`QUALIFIED_NAME_MAX_LENGTH`,
     two names and the separator). No new principal, scope, container kind or network exists; the user principal
     gains its memberships, and the scope `owner` now means a user acting on resources of their spaces.
+25. **Disclaimer page and opt-outs** (D29, D30, §2.8, §11.11): the collections `optOuts` and `optOutRequests` and the
+    `meta` documents `disclaimer` and `optOutBlocklist` ([data model](data-model.md) §4.16, §4.23, §4.24); the
+    orchestrator's disclaimer listener on container port 3002 (component `api`, plugin `22.disclaimer.ts`), its
+    Traefik router `scantor-disclaimer` (`disclaimer.<SCANTOR_DOMAIN>`, so `disclaimer` joins the fixed Traefik
+    subdomains), the ports-overlay port `SCANTOR_DISCLAIMER_PORT` and an optional second tunnel route; the 421 for
+    the disclaimer host name on the dashboard listener and, with only a disclaimer URL, for every `cloudflared`
+    request there; the routes under `/api/disclaimer`, `/api/opt-outs` and `/api/opt-out-requests` (tags
+    `disclaimer` and `opt-outs`, admin scope, 12 admin MCP tools) and the node route `GET /api/node/opt-out`; the
+    assignments field `optOut`, the report `info.optOut` in hello, status and the `Node` representation, the resolver
+    stats `optOutDomains` and `blocked`, the bootstrap field `disclaimer` and the local-spec field `disclaimerUrl`,
+    `InstanceInfo.disclaimer`; the job kinds `optOutRefresh` and `optOutPreview` (reconciler), the lock
+    `optOutRefresh`, the job subject kind `optOut`; the pending reason `optOutNotApplied`; the events
+    `optOut.requested`, `node.optOutFailed` and `node.optOutApplied` and the admin trigger `optOutRequested`; four
+    metrics ([deployment](deployment.md) §13.1); the variables `SCANTOR_DISCLAIMER_URL`, `SCANTOR_DISCLAIMER_PORT`,
+    `SCANTOR_OPT_OUT_ENFORCEMENT`, `SCANTOR_OPT_OUT_DNS_SERVERS`, `SCANTOR_OPT_OUT_ASN_URL`,
+    `SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS` and `SCANTOR_OPT_OUT_SUBMISSION_LIMIT`; the orchestrator's
+    `gw_priority: 1` on `scantor`; the hidden command `scantor node netpol-apply` (stdin), which replaces
+    `node egress-apply` in the same container kind `egressHelper`; the node resolver flag `--opt-out-domains`; the
+    connector accessors `ctx.disclaimer_url`, `ctx.disclaimerUrl` and `ctx.DisclaimerURL()`; the CLI groups
+    `disclaimer` and `opt-outs`; the guide `responsible-scanning`. No new principal, scope, error code, container
+    kind or network exists; `confirmationRequired` (422) gains two routes.
 
 ## 14. Future extensions
 
@@ -1527,3 +1700,7 @@ items stand as written. Items 13–16 record round-1 rulings that this document 
 | Group quotas beyond the per-space caps (a storage quota, workspace cap or script-run cap set per group) | Storage, workspace and job caps are already measured per space, and a group document already carries its space's policies (`canRunPrivileged`, `maxWorkers`), read by `spacePolicy`; per-group values would be more fields read in the same place. |
 | Cross-space script evaluation (one run reading the scans of several of the starter's spaces) | A run's scans are checked against its space in two helpers only (`loadScansForScriptRun` at start, `loadRunScan` on every runtime request); a run would record its spaces and check them, with the starter's current memberships, in the same two places. |
 | Renaming a group | Documents reference a group only by id (`groupId`), and group names are resolved at read time; the name lives only in qualified names, editor mount paths (`/home/coder/groups/<name>`, so running editors of members would restart) and notification titles. |
+| Opt-outs per scan or per space, and scheduler-side skipping | Opt-outs are master-wide; a `spaceId` on `optOuts` and a second, per-space blocklist would scope them, and the runtime could skip opted-out analysis configs before `run` from a list in the bootstrap (today the network decides, [nodes](nodes.md) §16). |
+| Verified opt-out requests (a confirmation mail, a DNS TXT or `/.well-known` proof of control) | Requests already have a state machine with `pending`; a `verifiedAt` field and a verification step in the form flow would add proof without changing approvals. |
+| Other prefix sources for AS numbers (BGP feeds, RPKI, a local mirror) | AS numbers are expanded through one seam (`AsnSource`, `services/opt-outs/sources.ts`) whose base URL is already a variable. |
+| Per-node resolution of opted-out domains | Domains are resolved once on the master; a node could resolve its own view and add the addresses to its table, since the daemon already holds the domain list and installs the table itself. |

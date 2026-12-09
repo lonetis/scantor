@@ -98,7 +98,9 @@ orchestrator/app/
                                   focus), ui-prefs.ts (§14 store shape), bundles.ts (§5.9 bundle helpers),
                                   tunnel.ts (the copy of the tunnel notices, §3.2), groups.ts (group filter
                                   values and their list query, space queries, qualified labels, editor links,
-                                  the new-scan group default, the move texts, §5.25)
+                                  the new-scan group default, the move texts, §5.25), opt-outs.ts (kind
+                                  labels, coverage and preview texts, the confirmation warnings, error labels,
+                                  §5.27)
 ```
 
 Types and validation schemas are shared with the server, never duplicated in `app/`:
@@ -125,7 +127,7 @@ Pages call their composables directly; there is no event relaying through layout
 | Tasks | `TaskTable`, `TaskHeader`, `TaskWorkspaceCard`, `TaskFilesBrowser`, `RevisionTable`, `RevisionFacts`, `BuildLog`, `BuildErrors`, `DescribeView`, `PublishModal`, `BundleModal`, `TestRunPanel`, `TestRunAnalysisSlideover`, `WizardSourceStep`, `WizardLanguageStep`, `WizardTemplateStep`, `WizardNameStep`, `WizardGitStep`, `WizardUploadStep`, `GitCredentialModal` (§5.7) |
 | Scans | `ScanTable`, `ScanHeader`, `ScanControls`, `ScanProgress`, `ScanStats`, `ScanHealth`, `ConditionItem`, `ScanSettingsCard`, `ScanResultsTable`, `ResultsFilterBar`, `AnalysisSlideover`, `AttemptsTable`, `FileChip`, `QueryConsole`, `ExportsPanel`, `ExportModal`, `ScaleModal`, `RestartModal`, `WorkersTable`, `InflightTable`, `WorkerLogsModal`, `EventTimeline`, `NewScanForm`, `RevisionPicker`, `SettingsFields`, `EstimateBadge` |
 | Scripts | `ScriptTable`, `ScriptRunsTable`, `ScriptRunForm`, `ScriptScanPicker`, `ScriptSecretsField`, `ScriptRunRestartModal`, `RunScriptModal`, `FilesBrowser` (shared with `TaskFilesBrowser`) |
-| Admin | `NodeTable`, `NodeFormModal`, `NodeJoinModal`, `NodeResolverCard`, `NodeDaemonConfigTable`, `NodeDaemonOverridesModal`, `UserTable`, `UserFormModal`, `BanUserModal`, `GroupTable`, `GroupFormModal`, `GroupMembersTable`, `UserPicker`, `ToolCard`, `JobsTable` |
+| Admin | `NodeTable`, `NodeFormModal`, `NodeJoinModal`, `NodeResolverCard`, `NodeDaemonConfigTable`, `NodeDaemonOverridesModal`, `UserTable`, `UserFormModal`, `BanUserModal`, `GroupTable`, `GroupFormModal`, `GroupMembersTable`, `UserPicker`, `ToolCard`, `JobsTable`, `DisclaimerPreview` (§5.26), `OptOutRequestTable`, `OptOutRequestModal`, `OptOutApproveModal`, `OptOutRejectModal`, `OptOutTable`, `OptOutFormModal`, `OptOutEnforcement` (§5.27) |
 | Account | `ProfileSection`, `PasswordSection`, `PasskeysSection`, `SessionsSection`, `EditorSection`, `ApiKeysSection`, `McpAccessSection`, `OAuthAppsSection`, `CredentialsTable`, `CredentialFormModal` |
 | Catalog | `TemplateCard` |
 
@@ -146,6 +148,7 @@ Pages call their composables directly; there is no event relaying through layout
 │ │ CLI & MCP access · Git credentials       │ │                                                                   │
 │ │ ── Admin ── (admins only)                │ │                                                                   │
 │ │ Nodes (offline n) · Users · Groups ·     │ │                                                                   │
+│ │ Disclaimer · Opt-outs (pending n) ·      │ │                                                                   │
 │ │ Admin tools                              │ │                                                                   │
 │ │ ── (bottom) API docs ↗                   │ │                                                                   │
 │ │ #footer: UserMenu (avatar, name, admin   │ │                                                                   │
@@ -182,14 +185,19 @@ Defined once in `app/utils/navigation.ts` (a `.ts` file, hence the icon scan glo
 | Admin | Nodes | `/admin/nodes` | `i-lucide-server` | offline nodes (color error) | admins |
 | | Users | `/admin/users` | `i-lucide-users` | – | admins |
 | | Groups | `/admin/groups` | `i-lucide-group` | – | admins |
+| | Disclaimer | `/admin/disclaimer` | `i-lucide-scroll-text` | – | admins |
+| | Opt-outs | `/admin/opt-outs` | `i-lucide-shield-ban` | pending opt-out requests (color warning) | admins |
 | | Admin tools | `/admin/tools` | `i-lucide-wrench` | – | admins (through the tunnel without the tool cards, §5.20) |
 | (bottom) | API docs ↗ | `/api/docs` (new tab) | `i-lucide-book-open` | – | all |
 
-The Scans and Nodes badges come from the singleton `useSidebarCounts()` (one poll, §9). The header holds
-the wordmark (`AppLogo`, at full size down to the minimum sidebar width) and the `ThemeToggle`; collapsed,
-it holds only the standalone S in the link named "scantor overview" (§1). The footer
-`UserMenu` is a `UDropdownMenu` with "Account" (`/account`), "CLI & MCP access" and "Sign out". Sign-out
-calls `signOut()` and then hard-reloads to `/login` (resets every module-level singleton).
+The Scans, Nodes and Opt-outs badges come from the singleton `useSidebarCounts()` (one poll, §9; for admins also
+the `pendingRequests` count of `getOptOutBlocklist`, never the requests themselves with the submitters' data, shown
+exactly up to 200 and as "200+" above). The
+Disclaimer and Opt-outs links are always visible to admins, whether or not `SCANTOR_DISCLAIMER_URL` is set: the
+opt-out list works without a page. The header holds the wordmark (`AppLogo`, at full size down to the minimum
+sidebar width) and the `ThemeToggle`; collapsed, it holds only the standalone S in the link named "scantor
+overview" (§1). The footer `UserMenu` is a `UDropdownMenu` with "Account" (`/account`), "CLI & MCP access" and
+"Sign out". Sign-out calls `signOut()` and then hard-reloads to `/login` (resets every module-level singleton).
 
 Through the tunnel (`origin === 'tunnel'`) a "Tunnel URL" badge (`i-lucide-cloud`, warning, subtle; the icon
 alone while collapsed; `data-testid="tunnel-badge"`) sits above "API docs" on every page. Its tooltip, also its
@@ -229,20 +237,24 @@ again); **tunnel** `false` = not offered through the tunnel (the server refuses 
 | `/admin/users` | `pages/admin/users.vue` | admin | `listUsers`, `createUser`, `updateUser`, `setUserPassword`, `banUser`, `unbanUser`, `deleteUser`, `getJob` |
 | `/admin/groups` | `pages/admin/groups/index.vue` | admin | `listGroups`, `createGroup`, `deleteGroup` |
 | `/admin/groups/:groupId` | `pages/admin/groups/[groupId].vue` | admin | `getGroup`, `updateGroup`, `listUsers` (member search), `addGroupMember`, `removeGroupMember`, `deleteGroup` |
+| `/admin/disclaimer` | `pages/admin/disclaimer.vue` | admin | `getDisclaimer`, `updateDisclaimer`, `previewDisclaimer` |
+| `/admin/opt-outs` | `pages/admin/opt-outs.vue` | admin | `listOptOutRequests`, `getOptOutRequest`, `approveOptOutRequest`, `rejectOptOutRequest`, `deleteOptOutRequest`, `deleteOptOutRequests`, `listOptOuts`, `createOptOut`, `updateOptOut`, `deleteOptOut`, `getOptOutBlocklist`, `refreshOptOuts`, `checkOptOut`, `getJob` |
 | `/admin/tools` | `pages/admin/tools.vue` | admin | `getInstanceInfo` (`adminTools`), `createToolsSession` (navigation), `listJobs`, `getHealth` |
 
 Route parameters always use ids (`taskId`, `scanId`, `scriptId`, `runId`, `groupId` uuids, `revision` number),
 because a bare task *name* resolves only in the caller's personal space, the same name repeats across spaces, and
-admins open other users' tasks. A typed personal task name in the address bar still works (the API accepts it). The
-UI never puts a qualified name `<group>/<name>` into an API path (its `/` would travel as `%2F`, which proxies may
-refuse): `useTaskChoices` resolves one with `listTasks?group=<group>&q=<name>` and an exact name match (§7). Query
-parameters carry tab, drawer and filter state: `?tab=<tab>` on task and scan detail, `?analysis=<seq>` opens the
-analysis drawer, `?revision=<ref>` preselects the revision on `/scans/new` (`<task>@<N>`, with `<task>` an id, a
-personal name or `<group>/<name>`), `?task=<name>` or `?script=<name>` on `/editor`, plus `&group=<group name>` for
-a group's folder, `?created=1` and `?scan=<id>[,…]` on script detail, `?redirect=<path>` on `/login`. `?group=` is
-the group filter of `/tasks`, `/scripts` and `/scans` (`all`, `personal`, `mine`, a group id or a group name,
-§5.25), the space shown on `/account/credentials` (`personal` or a group id) and the preselected space of
-`/tasks/new`, `/scripts/new` and `/scans/new` (a group id).
+admins open other users' tasks. A typed personal task name in the address bar still works (the API accepts it).
+The UI never puts a qualified name `<group>/<name>` into an API path (its `/` would travel as `%2F`, which proxies
+may refuse): `useTaskChoices` resolves one with `listTasks?group=<group>&q=<name>` and an exact name match (§7).
+Query parameters carry tab, drawer and filter state: `?tab=<tab>` on task and scan detail, `?analysis=<seq>` opens
+the analysis drawer, `?revision=<ref>` preselects the revision on `/scans/new` (`<task>@<N>`, with `<task>` an id,
+a personal name or `<group>/<name>`), `?task=<name>` or `?script=<name>` on `/editor`, plus `&group=<group name>`
+for a group's folder, `?created=1` and `?scan=<id>[,…]` on script detail, `?redirect=<path>` on `/login`,
+`?tab=edit|preview` on `/admin/disclaimer`, `?tab=requests|list|enforcement` on `/admin/opt-outs` with
+`&request=<optOutRequestId>` opening one request. `?group=` is the group filter of `/tasks`, `/scripts` and
+`/scans` (`all`, `personal`, `mine`, a group id or a group name, §5.25), the space shown on `/account/credentials`
+(`personal` or a group id) and the preselected space of `/tasks/new`, `/scripts/new` and `/scans/new` (a group
+id).
 
 ### 4.1 Route middleware (`auth.global.ts`)
 
@@ -741,8 +753,10 @@ A note links to the authoring guides ([templates](templates.md) is the internal 
   mode, version, last seen (relative), warnings: egress deny not applied (`info.egressDenyApplied ===
   false`), "Network not isolated" (`info.networkIsolated === false`, [nodes](nodes.md) §6.8), clock offset > 2 s,
   node resolver `failed`, `degraded` or `unreachable` ("Node resolver <state>: <the readable text of its error
-  code>", from `info.resolver`, [nodes](nodes.md) §6.11.5). The capacity tooltip names the admin worker limit when
-  one is set.
+  code>", from `info.resolver`, [nodes](nodes.md) §6.11.5), "Opt-out list not applied (<error>)" (`info.optOut.state
+  === 'failed'`) and "Opt-out list stale (<error>)" (`applied` with an error, [nodes](nodes.md) §9.4; the readable
+  error text from `nodeOptOutErrorText`). A missing report is shown on the node page and the Enforcement tab (§5.27),
+  not in the table. The capacity tooltip names the admin worker limit when one is set.
 - Navbar "Add node" → `NodeFormModal` (name slug, pool default `shared`, labels `KeyValueEditor` ≤ 32, the optional
   admin worker limit "Admin worker limit", whose help says "Persistent cap: the node's capacity is the smaller of this
   and the daemon's max workers. Empty = no limit.") → `createNode` → `SecretRevealModal` showing the token **once**
@@ -758,8 +772,13 @@ A note links to the authoring guides ([templates](templates.md) is the internal 
   SCANTOR_SECRET"). The actions button's tooltip is its name, "Node actions for <name>" (§11 rule 1).
 - Node detail: info `dl` (all `info` fields, `networkIsolated` as "Worker network" or, on the built-in node, "Test-run
   network": isolated, not isolated or – for daemons that do not report it; "Admin worker limit" is the admin worker
-  limit ("none" when unset), "Reported max workers" `info.maxWorkers`; instance version and start, lease), workers on
-  the node (`listNodeWorkers`: scan link, role, state, processes, restarts), node events (`listNodeEvents`).
+  limit ("none" when unset), "Reported max workers" `info.maxWorkers`; instance version and start, lease; "Opt-out
+  list": a `StatusBadge` of kind `nodeOptOut` with the revision, the IPv4, IPv6 and domain counts, the networks the
+  table covers and the error, or `NODE_OPT_OUT_MISSING_TEXT` without a report: "Opt-out enforcement not reported yet:
+  the daemon has not learnt the list since it started, or it is older than opt-out enforcement and needs an upgrade"),
+  workers on the node (`listNodeWorkers`: scan link, role, state, processes, restarts), node events
+  (`listNodeEvents`). The "Opt-out list" row adds "Node resolver refuses <n> opted-out domains" (with "· <m> queries
+  refused") while `info.resolver.stats.optOutDomains > 0`.
 - Node detail, "Node resolver" card (`NodeResolverCard`, from `info.resolver`, [nodes](nodes.md) §6.11.5): a region
   (`section` named by its `h2` "Node resolver", test id `node-resolver`) with the state badge (status kind
   `resolver`, §10), mode ("· kept for existing workers" while a disabled resolver still serves workers), address
@@ -1060,6 +1079,102 @@ being deleted. Membership is never cached with the account.
   (the server answers 404 for them), and "Delete group" becomes "Resume deletion" without the in-use guard. A group
   that does not exist shows "Group not found" with "It does not exist."
 
+### 5.26 Disclaimer page (`/admin/disclaimer`)
+
+The admin view of the master's public disclaimer page ([architecture](architecture.md) §11.11, [api](api.md) §4.24).
+`definePageMeta({ admin: true })`, title "Disclaimer page · scantor". The page is never polled: `useDisclaimer` loads
+`getDisclaimer` on mount and on "Refresh" only, because a poll could not merge with what the admin types.
+
+- **Navbar**: "Refresh", "Open disclaimer page" (only while `url` is set; `safeHttpUrl`, new tab,
+  `rel="noopener noreferrer"`) and "Save disclaimer page" (primary, disabled unless the form differs from the loaded
+  page).
+- **State card** (`data-testid="disclaimer-state"`): the URL, or the info alert "SCANTOR_DISCLAIMER_URL is not set: the
+  page is not served"; a `published` badge; "Opt-out form active" or "inactive" with the reason (no
+  `{{optOutForm}}`, or the page is not published); "updated <RelativeTime> by <IdChip>".
+- **Editor card**: `USwitch` "Enabled" (aria-label "Enable the disclaimer page"), `USelect` "Format" (Markdown, HTML),
+  `UInput` "Title" (maxlength 200, hint "used by the Markdown layout"), `UTextarea` "Content" (`font-mono text-xs`,
+  `spellcheck=false`, `autoresize`, a byte counter "<n> of 128 KiB" from `utf8Length`), the placeholder list with a
+  `CopyButton` per placeholder ("Copy {{optOutForm}}", "Copy {{disclaimerUrl}}", "Copy {{visitorIp}}") and "Insert
+  example", which fills an empty content with `DISCLAIMER_EXAMPLE_MARKDOWN` (`shared/utils/disclaimer.ts`) and is
+  disabled while the content is not empty.
+- **Tabs** `UTabs` "Edit" / "Preview" (`:content="false"`, `?tab=edit|preview`). The Preview tab renders
+  `DisclaimerPreview`: `POST /api/disclaimer/preview` with the unsaved format, title and content when the tab opens and
+  500 ms after each edit, shown as `<iframe sandbox="" :srcdoc="html" title="Disclaimer preview"
+  data-testid="disclaimer-preview">` (§13).
+- **Saving**: the form is filled once per load (the `settingsFor` pattern of the group page); "Save disclaimer page"
+  sends only the changed fields plus the loaded `revision` (`updateDisclaimer`, `toast: false`). A 409 `invalidState`
+  shows the inline alert "Changed by another admin" with a "Reload" button, other errors an inline alert; success
+  shows the toast "Disclaimer page saved" and takes over the returned page. Saving with the form inactive is allowed;
+  the state card says why.
+- The page renders no admin HTML in its own document (no `v-html`) and installs no `beforeunload` guard.
+
+### 5.27 Opt-outs (`/admin/opt-outs`)
+
+The opt-out requests of the disclaimer page, the opt-out list and its enforcement on the nodes
+([architecture](architecture.md) §11.11, [api](api.md) §4.25). `definePageMeta({ admin: true })`, title "Opt-outs ·
+scantor"; `UTabs` (aria-label "Opt-out tabs") `requests` (default), `list` and `enforcement` in `?tab=`. Everything a
+visitor wrote (targets, name, email, message, user agent) is untrusted: it is rendered as text only (`stripEscapes`),
+never linkified (§13). Mutations of `useOptOutActions` use `toast: false` and throw `ApiError` for inline errors.
+
+- **Requests tab**: toolbar `USelect` "Filter by state" (Pending, the default; Approved; Rejected; Any) and `UInput`
+  "Search opt-out requests" (`q`, debounced). `OptOutRequestTable` (aria-label "Opt-out requests", `get-row-id`):
+  targets (kind chip and mono value, the first three, then "+n more"), contact (email, else name), message
+  (truncated), client block (mono), submitted (`RelativeTime`), state (`StatusBadge` kind `optOutRequest`), decided.
+  The row menu "Opt-out request actions for <first target>": "View opt-out request" (`OptOutRequestModal`), "Approve
+  opt-out request" and "Reject opt-out request" (pending only), "Delete opt-out request" (`ConfirmModal`, color
+  error, "Deletes the request and the submitter's data; opt-outs it created stay."), and for pending requests "Delete
+  pending requests from <clientBlock>" (`ConfirmModal`, color error, with the count of that block's pending requests
+  from `listOptOutRequests?state=pending&clientBlock=`) → `deleteOptOutRequests`. Polled every 30 s.
+- **`OptOutRequestModal`** (`data-testid="opt-out-request"`; opened by the row action and by
+  `?tab=requests&request=<optOutRequestId>`, which loads `getOptOutRequest`): every field read-only (state, the
+  targets with their previews: addresses, prefix count, IPv4 count or "IPv6 range", the CNAME chain,
+  "covers master host <host>", an error; name, email, message, client IP, client network and block, user agent,
+  created, decided by and at, the decision note, the linked opt-outs from the request's `optOuts` as "<kind> <value>"
+  links to the list tab searched for the value (`optOutListLocation`: `?tab=list&q=<value>`, so the dialog closes once
+  the route lands; an id missing from `optOuts` shows as "<short id> (removed)", `linkedOptOuts`), plus "Approve
+  opt-out request" and "Reject opt-out request" while pending. It shows the row it was opened from until the fresh
+  copy arrives, but not after a 404 (`useOptOutRequest` `notFound`, `shownOptOutRequest`): then it says "Opt-out
+  request not found", offers no action and emits `missing`, and the page drops the row and refreshes the counts.
+- **`OptOutApproveModal`**: opens with the row's copy and reads the request again (`getOptOutRequest`): the fresh
+  previews replace the old ones and a switch the admin has not changed takes the fresh default
+  (`rebaseApproveChoices`; changed switches and the checkboxes stay). A request that is gone (404, emits `missing`)
+  or decided meanwhile cannot be approved and the dialog says so. One `UCheckbox` per target (checked; label "<kind> <value>"), for domains a `USwitch`
+  "Block the addresses of <value>" (on, but off when the preview has a CNAME chain that leaves the domain, with the
+  hint "The domain is an alias of <last target>; blocking its addresses may block other sites"), the preview line
+  (domain addresses, "<n> prefixes · <ipv4Addresses> IPv4 addresses" for an AS number, "<n> addresses" or "IPv6
+  range" for ranges, "failed: <error>", "covers master host <host>" as an error line), the warnings of
+  `coverageWarnings` when the selection needs confirmation ("This covers <n> IPv4 addresses", "This includes an IPv6
+  range shorter than /32", "AS numbers cover every prefix their operator announces", [api](api.md) §4.25) and
+  `UTextarea` "Note" (≤ 1000). "Approve opt-out request" (`approveRequestBody`) states each domain's `blockAddresses`
+  always, so the server stores what the dialog shows; `targets` is left out only when every target is selected and
+  none is a domain; `confirm: true` when a warning was shown. The warnings come from the shared
+  `optOutCoverageOf`/`needsOptOutConfirmation` (`shared/utils/opt-out-targets.ts`), so they appear exactly when the
+  server asks for a confirmation. Server issues (`targets.<i>.value`) appear under their target.
+- **`OptOutRejectModal`**: "Note" and "Reject opt-out request".
+- **Opt-out list tab**: toolbar `USelect` "Filter by kind" (Any, IP address, CIDR range, Domain, AS number) and
+  "Search opt-outs"; the navbar's "Add opt-out" opens `OptOutFormModal` in create mode (`UTextarea`, one target per
+  line, parsed with `parseOptOutTargetLines` so invalid lines show as "Line <n>: <message>" before anything is sent;
+  the switch "Block resolved addresses" for domains; "Note"; one `createOptOut` per target, with `confirm: true` after
+  the same warnings as the approve modal; per-target errors stay in the modal). `OptOutTable` (aria-label "Opt-out
+  list", `get-row-id`): kind, value (mono), covers (as the CLI's COVERS column; a domain or AS number whose
+  `resolution.changedAt` is set gets the tooltip "addresses changed <relative time>"), resolution (`StatusBadge` kind
+  `optOutResolution`, relative time and the error text of `resolution.error` in red; apart from it, in amber,
+  `exclusionText(resolution.excluded)`: "excluded by a cap: the blocklist would hold too many prefixes" or "excluded by
+  a cap: the blocklist would cover too many addresses"), source (a link "request" to
+  `?tab=requests&request=<optOutRequestId>` from `optOutRequestLink`, "request deleted" when `optOutRequestState` is
+  null although `optOutRequestId` is set, or "added by <IdChip>"; no read per row), created; the row menu "Edit opt-out" (`OptOutFormModal` in edit mode: address blocking of a
+  domain, note) and a two-step "Remove opt-out <value>" button (the `GroupMembersTable` pattern). Polled every 60 s.
+- **Enforcement tab** (`OptOutEnforcement`, `data-testid="opt-out-enforcement"`, from `getOptOutBlocklist`): revision
+  and required revision, the mode ("strict" or "best effort" with a one-line explanation; `gating` reads "placement
+  waits for enforcing nodes"), the counts (opt-outs, IPv4 and IPv6 prefixes, IPv4 addresses, domains, excluded),
+  `compiledAt`, `refreshedAt`, an error alert for a failed compile, the pending requests, and "Refresh domains and AS
+  numbers" (`refreshOptOuts`, then the job through `getJob`, `useOptOutRefreshJob`: the job this tab started until it
+  settles, then the blocklist's active `refresh` job, so a later refresh still shows queued and running). The node table (aria-label "Opt-out enforcement
+  by node"): node, state (`StatusBadge` kind `nodeOptOut`), an enforcing badge (mode-independent), current, revision,
+  IPv4, IPv6, domains, networks and the readable error (`nodeOptOutErrorText`); a node without a report reads
+  `NODE_OPT_OUT_MISSING_TEXT` ("Opt-out enforcement not reported yet: …"). The "Check target" form (`UInput` and "Check target" →
+  `checkOptOut`) shows "covered" or "not covered" and the matches. Polled every 15 s while the tab is open.
+
 ## 6. JSON-Schema form renderer
 
 `SchemaForm` renders a JSON Schema (draft 2020-12, the subset defined in [tasks](tasks.md)) as a form and
@@ -1150,7 +1265,7 @@ field, on the nearest rendered ancestor, or as a form-level alert when no field 
 | `usePoll(fn, {intervalMs, enabled})` | polling with visibility pause, in-flight skip and error backoff (§9) |
 | `useCursorList(fetchPage)` | generic `Load more` / infinite loading over `nextCursor` or `afterSeq`, with reset on filter change and an epoch guard against stale responses; `loading` covers the first page and "Load more", `refreshing` a re-read of the loaded pages (polls; the "Refresh" button spins on either); a re-read that a "Load more" page overtakes is dropped, so the page stays and the next poll re-reads all pages; a re-read covers at most `maxRefreshPages` pages, and the items loaded beyond them stay behind the re-read ones (joined by `key`, default `id`) with the cursor |
 | `useTaskChoices()` | items of a searchable task select (new-scan picker, scans-list task filter): `listTasks?q=<typed text>` debounced 300 ms, labels `<group>/<name>` for group tasks (`taskChoiceLabel`), the chosen task kept as an item, `resolve(ref)` through `getTask` for an id or a personal name and through `listTasks?group=<group>&q=<name>` with an exact name match for a qualified name (never a `%2F` path) |
-| `useSidebarCounts()` | singleton poll for the Scans and Nodes badges (scans of the caller's spaces, `mine=true`) |
+| `useSidebarCounts()` | singleton poll for the Scans, Nodes and Opt-outs badges (scans of the caller's spaces, `mine=true`; for admins the offline nodes and the pending opt-out requests from `getOptOutBlocklist` `pendingRequests`, `pendingOptOutsLabel`: the count, "200+" above 200) |
 | `useGroups()` | singleton list of the groups the caller can choose (`listGroups`, the caller's groups, admins every group; up to 5 pages of 200; groups being deleted hidden), polled and re-read when a page that uses it mounts with a stale list (§9); `byId`, `nameOf`, `refresh` |
 | `useAdminGroups(search)`, `useGroup(groupId)` | the admin groups list (cursor paging, name-prefix search, create, delete) and one group with its members and the admin mutations (`updateGroup`, `addGroupMember`, `removeGroupMember`, `deleteGroup`); mutations throw `ApiError` for inline errors |
 | `useGroupFilter({initial, spacesOnly, syncQuery})` | the group filter of a list page: `?group=` over the remembered value, sanitising against the loaded groups, the address bar following the filter (`syncQuery`), and the list query (`group`, `userId` or `mine`) through `groupFilterQuery` (§5.25) |
@@ -1164,6 +1279,8 @@ field, on the nearest rendered ancestor, or as a form-level alert when no field 
 | `useSchemaForm(schema)` | subset detection, validator cache (`@cfworker/json-schema`), error mapping |
 | `useUiPrefs()` | versioned localStorage store (§14) |
 | `useFollowScroll(container, lineCount)` | "Follow log" of `LogView` and `BuildLog`: scrolls to the end on mount and on new lines while following, pauses when scrolled up |
+| `useDisclaimer()` | the disclaimer page: `load()` (`getDisclaimer`, on mount and "Refresh" only, never polled), `save(changes)` (`updateDisclaimer` with the loaded `revision`, `toast: false`, throws `ApiError`), `preview(body)` (`previewDisclaimer`) (§5.26) |
+| `useOptOutRequests(filters, {enabled})`, `useOptOutList(filters, {enabled})`, `useOptOutRequest(id)`, `useOptOutBlocklist({enabled})`, `useOptOutRefreshJob(blocklist, onSettled)`, `useOptOutActions()` | the opt-out pages (§5.27): the request and opt-out lists over `useCursorList` with `usePoll` (each loads and polls only while `enabled`, i.e. while its tab is open); one request (`getOptOutRequest`) with `request`, `error` (only of the last finished read of the current id) and `notFound` (`request` null after a 404); the blocklist (`useApiFetch` with a poll); `useOptOutRefreshJob` returns `{jobId, state, active, follow}`: it follows the refresh job the tab started until it settles, then the blocklist's `refresh`; `useOptOutActions` holds the mutations `approve`, `reject`, `deleteRequest`, `deleteRequestsOfBlock`, `countPendingOfBlock`, `create`, `update`, `remove`, `refresh` and `check`, all `toast: false`, throwing `ApiError`. The links between requests and opt-outs come from the representations (`OptOut.optOutRequestState`, `OptOutRequest.optOuts`), never from a read per id |
 | `useCopy()` | `writeClipboard` (`utils/clipboard.ts`: the Clipboard API, then an `execCommand('copy')` fallback whose result is checked) + toast "Copied", or "Copy failed" when both refuse (VueUse's `useClipboard` never reports a refusal) |
 
 ## 8. Central fetch wrapper and errors
@@ -1231,10 +1348,14 @@ per consumer; stops on unmount.
 | Script run log (`getScriptRunLogs`) | 2 s | until the page is `complete` |
 | Editor (`getEditor`) | 2 s while `starting`/`stopping`, otherwise 30 s | editor page |
 | Nodes list (`listNodes` without `include`), node detail (`getNode` with the daemon configuration and the node resolver report) | 10 s | page visible |
-| Sidebar counts | 15 s | always (signed in) |
+| Sidebar counts | 15 s | always (signed in); admins also read the offline nodes and the pending opt-out requests |
 | Groups (`useGroups`, `listGroups`) | 60 s | from the first page that uses it; a page that mounts re-reads it when the last read is older than 15 s, and a move dialog re-reads it when it opens |
 | Admin groups list | 60 s; 10 s while a group is being deleted | page visible |
 | Admin group page (`getGroup`) | 10 s | page visible |
+| Disclaimer page (`getDisclaimer`) | never | loaded on mount and "Refresh"; the preview re-renders 500 ms after an edit while its tab is open |
+| Opt-out requests (`listOptOutRequests`) | 30 s | requests tab open |
+| Opt-out list (`listOptOuts`) | 60 s | list tab open |
+| Opt-out enforcement (`getOptOutBlocklist`) | 15 s | enforcement tab open |
 
 ## 10. Theme and look
 
@@ -1265,6 +1386,9 @@ per consumer; stops on unmount.
 | node | `pending` neutral · `online` success · `offline` error · `revoked` neutral; cordoned → extra warning badge |
 | resolver | `starting` info · `ready` success · `degraded` warning · `unreachable` warning · `failed` error · `disabled` neutral |
 | daemonConfigSource | `env` info · `default` neutral · `override` warning |
+| optOutRequest | `pending` warning (`i-lucide-clock`) · `approved` success (`i-lucide-check`) · `rejected` neutral (`i-lucide-x`) |
+| optOutResolution | `pending` neutral (`i-lucide-clock`) · `resolved` success (`i-lucide-check`) · `failed` error (`i-lucide-circle-alert`) |
+| nodeOptOut | `applied` success · `failed` error · `disabled` neutral |
 | export / job | `queued` neutral · `running` info · `ready`/`succeeded` success · `failed` error · `cancelled` neutral |
 | bundle | `queued` neutral · `running` info · `ready` success · `failed` error (as exports) |
 | editor | `starting` info · `running` success · `stopping` warning · `stopped` neutral |
@@ -1285,28 +1409,32 @@ of the contract:
    own icon-only buttons get their tooltip from `SidebarCollapseButton`, `NumberInput` and `CloseButton`;
    a menu trigger nests the tooltip inside the menu (`UDropdownMenu` > `UTooltip` > `UButton`), because
    `UDropdownMenu` renders no element that could carry the tooltip trigger.
-2. Canonical names (tests depend on them): "Refresh", "Open navigation", "Collapse sidebar", "Use system
-   theme", "Use light theme", "Use dark theme", "Sign in", "Sign in with passkey", "Sign out", "New task",
-   "New scan", "Open in editor", "Publish revision", "Start scan", "Pull from git", "Download workspace",
-   "Delete task", "Start test run", "Cancel test run", "Pause scan", "Resume scan", "Scale scan", "Cancel
-   scan", "Retry failed analyses", "Restart scan", "Delete scan", "Export results", "Scan actions", "Run
-   query", "Show worker logs", "Follow log", "Edit as JSON", "Show value", "Add item", "Copy to clipboard",
-   "Add node", "Node actions", "Rotate token", "Revoke token", "Edit overrides", "Reset overrides", "Create
-   key", "Stop editor", "Approve",
+2. Canonical names (tests depend on them): "Refresh", "Open navigation", "Collapse sidebar", "Use system theme",
+   "Use light theme", "Use dark theme", "Sign in", "Sign in with passkey", "Sign out", "New task", "New scan",
+   "Open in editor", "Publish revision", "Start scan", "Pull from git", "Download workspace", "Delete task",
+   "Start test run", "Cancel test run", "Pause scan", "Resume scan", "Scale scan", "Cancel scan", "Retry failed
+   analyses", "Restart scan", "Delete scan", "Export results", "Scan actions", "Run query", "Show worker logs",
+   "Follow log", "Edit as JSON", "Show value", "Add item", "Copy to clipboard", "Add node", "Node actions",
+   "Rotate token", "Revoke token", "Edit overrides", "Reset overrides", "Create key", "Stop editor", "Approve",
    "Deny", "Run script", "Download script", "Delete script", "Cancel script run", "Run again", "Resume",
-   "Download source", "Try on 100 analyses", "Run on all", "Add secret", "Back to the script", "Back to the scripts",
-   "Bundle", "Create bundle", "Download bundle", "Try again", "Filter by group", "Move task", "Move script", "Move
-   scan", "Move credential", "Restart editor", "New group", "Create group", "Save group", "Delete group", "Add
-   member", "Back to groups", "Search groups"; radio labels on the consent page: "Read only", "Read and write",
-   "Admin". Where the same control repeats within a region, the canonical name is followed by its context ("Add item to
-   <field>", "Remove item <n> from <field>", "Show value of <field>", "User actions for <email>", "Group actions for
-   <name>", "Move credential <name>", "Remove <email> from <group>"), so
-   tests match these names by their canonical prefix.
+   "Download source", "Try on 100 analyses", "Run on all", "Add secret", "Back to the script", "Back to the
+   scripts", "Bundle", "Create bundle", "Download bundle", "Try again", "Filter by group", "Move task", "Move
+   script", "Move scan", "Move credential", "Restart editor", "New group", "Create group", "Save group", "Delete
+   group", "Add member", "Back to groups", "Search groups", "Save disclaimer page", "Open disclaimer page",
+   "Insert example", "View opt-out request", "Approve opt-out request", "Reject opt-out request", "Delete
+   opt-out request", "Delete pending requests", "Add opt-out", "Edit opt-out", "Remove opt-out", "Refresh
+   domains and AS numbers", "Check target"; radio labels on the consent page: "Read only", "Read and write",
+   "Admin". Where the same control repeats within a region, the canonical name is followed by its context ("Add
+   item to <field>", "Remove item <n> from <field>", "Show value of <field>", "User actions for <email>", "Group
+   actions for <name>", "Move credential <name>", "Remove <email> from <group>", "Opt-out request actions for
+   <target>", "Delete pending requests from <clientBlock>", "Remove opt-out <value>"), so tests match these
+   names by their canonical prefix.
 3. Non-interactive regions that tests assert on carry `data-testid`: `scan-progress`, `scan-stats`,
    `scan-health`, `condition-<type>`, `build-log`, `build-errors`, `test-run-log`, `analysis-slideover`,
    `secret-reveal`, `unpublished-badge`, `script-run-form`, `script-run-progress`, `script-run-error`,
    `script-run-result`, `script-run-outputs`, `script-run-log`, `script-run-dropped-lines`, `group-badge`,
-   `personal-badge`, `editor-groups`, `editor-restart-notice`. Table rows carry `data-row-id="<id>"` (analyses:
+   `personal-badge`, `editor-groups`, `editor-restart-notice`, `disclaimer-state`, `disclaimer-preview`,
+   `opt-out-enforcement`, `opt-out-request`. Table rows carry `data-row-id="<id>"` (analyses:
    `data-row-id="<seq>"`, schema tables: the property path, query results: `seq`, `id` or `_id`, pending
    reasons: the reason); `UTable` cannot set row attributes, so `useTableRowIds` writes the attribute onto
    each rendered row. Tables of resources also bind that id as `get-row-id` (`tableRowId`, which they pass to
@@ -1410,6 +1538,16 @@ page loads it with its `integrity` hash and `crossorigin="anonymous"`, so a chan
 request is for the Inter and mono fonts the bundle loads from `https://fonts.scalar.com`. The editor host has its
 own headers ([editor](editor.md) §8.8).
 
+**The disclaimer page** is not a dashboard response. The orchestrator serves it on its own listener (container port
+3002, [api](api.md) §9) with its own headers: `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https:
+data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, so it runs no script at all, plus `nosniff`,
+`Referrer-Policy: same-origin` (never `no-referrer`, under which browsers send `Origin: null` with the form's POST),
+HSTS for an https disclaimer URL and `Cache-Control: no-store` ([security](security.md) DSC-1…12). The dashboard shows
+the admin's content only in the preview of §5.26: an `<iframe sandbox="">` whose `srcdoc` is the server's rendering.
+The empty `sandbox` gives the frame an opaque origin without scripts, forms, popups or top navigation, so admin-written
+HTML can neither read the dashboard nor act in it; a `srcdoc` document inherits the dashboard's policy, so images of
+other hosts do not load in the preview (the live page's policy allows `https:` images).
+
 Rendering rules that keep untrusted content harmless: no `v-html` anywhere (lint
 rule `vue/no-v-html` as an error), logs are ANSI-stripped text (`stripAnsi`, which also applies bare
 carriage returns), result strings, JSON keys and strings, and error, event and condition messages are shown
@@ -1481,6 +1619,12 @@ presigned URLs with forced `Content-Disposition`/`Content-Type` ([architecture](
 16. **Scan pages read the revision through the scan** (`getScanRevision`), because a scan's task may lie in a space
     the caller cannot access (a moved scan, a group scan of a personal task, an ex-member's task), while the pinned
     revision belongs to the scan.
+17. **The disclaimer page is edited in the dashboard but rendered only by the server** (§5.26): the preview is the
+    server's own rendering in a sandboxed `srcdoc` iframe, so the dashboard never puts admin HTML into its document
+    (no `v-html`, no client-side Markdown renderer); it is the server's own rendering of the live page, except that
+    images of other hosts do not load there, because the `srcdoc` frame inherits the dashboard's policy (§13). The two admin pages are
+    always in the sidebar for admins, independent of `SCANTOR_DISCLAIMER_URL`, because the opt-out list is enforced
+    with or without a page; text that anonymous visitors wrote is shown as text only and never linkified.
 
 ## 16. Backbone dependencies
 
@@ -1499,7 +1643,11 @@ member names); the list selectors `group`, `userId` and `mine`; `group` on the c
 `uploadTask`, `createUpload`, `listUploads` and `listCredentials`; the move routes; `getScanRevision`;
 `getEditor.groups` and `restartRequired`, and `group` on `createEditorSession` with the `409 invalidState`
 `details.restartRequired`; `pullGitTask {credentialId}` with the `409 invalidState` reason `credentialNotInSpace`;
-`secrets` on `restartScriptRun`.
+`secrets` on `restartScriptRun`. For responsible scanning: the `disclaimer` and `opt-outs` operations
+([api](api.md) §4.24, §4.25) with `previewDisclaimer` returning the rendered document, `revision` on
+`updateDisclaimer`, `confirm` and `confirmationRequired` on `approveOptOutRequest` and `createOptOut`,
+`deleteOptOutRequests?state=pending&clientBlock=`, `Node.info.optOut` and the resolver's `stats.optOutDomains`,
+`getInstanceInfo.disclaimer`, and the pending reason `optOutNotApplied`.
 
 ## 17. Future extensions
 

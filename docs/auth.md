@@ -483,11 +483,14 @@ header that clients cannot inject:
 3. It sets `x-scantor-client-ip` to that address. better-auth uses
    `advanced.ipAddress.ipAddressHeaders: ['x-scantor-client-ip']` for rate limiting and `session.ipAddress`,
    and scantor uses the same value in logs and its own limits. The editor listener (port 3001) computes the
-   client IP of its `/_auth` failure limit the same way.
+   client IP of its `/_auth` failure limit the same way, and so does the disclaimer listener (port 3002) for the
+   limits of the disclaimer page and the opt-out form, which key on the client network of that address (an IPv4
+   address or an IPv6 /64) and its block (an IPv4 /24 or an IPv6 /48) ([security](security.md) §6.26).
 
 The trusted proxies are `SCANTOR_TRUSTED_PROXIES` while `SCANTOR_TRUST_PROXY=true` (IP addresses, CIDR ranges
 and host names, in compose the service name `traefik`), plus the compose service name `cloudflared` while
-`SCANTOR_TUNNEL_URL` is set, whatever `SCANTOR_TRUST_PROXY` says (`server/utils/trusted-proxy.ts`). Host names
+`SCANTOR_TUNNEL_URL` or `SCANTOR_DISCLAIMER_URL` is set, whatever `SCANTOR_TRUST_PROXY` says
+(`server/utils/trusted-proxy.ts`): a tunnel route may serve the disclaimer page alone. Host names
 are resolved when the `api` component starts, every 30 seconds, and at most every 5 seconds after a forwarded
 request from an unknown peer (for `cloudflared`: after a request with the tunnel host, §4.5), because a restarted
 proxy can get another address; a failed lookup keeps the previous addresses. Addresses inside the
@@ -501,7 +504,11 @@ Set `SCANTOR_TRUST_PROXY=true` when the dashboard is served through Traefik (the
 Traefik's entrypoints do not trust incoming forwarded headers, so they overwrite `X-Forwarded-For` with the
 real peer. Without it every request through Traefik counts as Traefik's own address, so all users share one
 rate-limit bucket. The orchestrator logs a warning at boot when `SCANTOR_TRUST_PROXY=true` and
-`COMPOSE_PROFILES` contains neither `traefik` nor `cloudflare-tunnel`.
+`COMPOSE_PROFILES` contains neither `traefik` nor `cloudflare-tunnel`, and when `SCANTOR_DISCLAIMER_URL` is set with
+the `traefik` profile but `SCANTOR_TRUST_PROXY=false`: every visitor of the disclaimer page would then have Traefik's
+address, so the submission limits would apply to all visitors together. Rootless Docker's builtin port driver and
+docker-proxy (IPv6, hairpin) hide client addresses the same way on the direct ports; serve the page through Traefik
+with `SCANTOR_TRUST_PROXY=true` or through the tunnel ([deployment](deployment.md) §10.3).
 
 Through the tunnel, Cloudflare's edge appends the address of the connecting client to `X-Forwarded-For` and
 cloudflared forwards the header, so the rightmost entry is the address the edge saw; `Cf-Connecting-IP` and the
@@ -542,11 +549,21 @@ controls, and `createSetupPasskeyToken` returns 400 `passkeysDisabled`.
 when it is not an `https` origin (another scheme, a path other than `/`, a query or credentials), when its host
 (with the port) equals the host of `SCANTOR_PUBLIC_URL` or `SCANTOR_EDITOR_URL`, when its host is `localhost` or
 an IP literal, or, while `SCANTOR_DOMAIN` is set, when it is one of the hosts Traefik routes (`<domain>`,
-`<SCANTOR_DASHBOARD_SUBDOMAIN>.<domain>` and the fixed `editor.`, `registry.`, `s3.`, `amqp.`, `mongo.`,
-`rabbitmq.`, `mongo-express.`, `rustfs.` and `traefik.` hosts). Startup also aborts when `COMPOSE_PROFILES`
-contains `cloudflare-tunnel` while the URL is empty: cloudflared would then be an ordinary client, and the whole
-dashboard listener, machine prefixes included, would answer through the tunnel. A URL without the profile is a
-boot warning. `SCANTOR_CLOUDFLARE_TUNNEL_TOKEN` is read only by cloudflared, never by the orchestrator.
+`<SCANTOR_DASHBOARD_SUBDOMAIN>.<domain>` and the fixed `editor.`, `disclaimer.`, `registry.`, `s3.`, `amqp.`,
+`mongo.`, `rabbitmq.`, `mongo-express.`, `rustfs.` and `traefik.` hosts). Startup also aborts when `COMPOSE_PROFILES`
+contains `cloudflare-tunnel` while both this URL and `SCANTOR_DISCLAIMER_URL` are empty: cloudflared would then be an
+ordinary client, and the whole dashboard listener, machine prefixes included, would answer through the tunnel. With
+only `SCANTOR_DISCLAIMER_URL` the tunnel serves the disclaimer page alone (its route targets `orchestrator:3002`), and
+every request from cloudflared on the dashboard listener is refused (below). A URL without the profile is a boot
+warning. `SCANTOR_CLOUDFLARE_TUNNEL_TOKEN` is read only by cloudflared, never by the orchestrator.
+
+`SCANTOR_DISCLAIMER_URL` (CFG-7 as well) must be an http or https origin, http only for `localhost` and
+`*.localhost`, and its **host name** (ports ignored) must differ from the host names of `SCANTOR_PUBLIC_URL`,
+`SCANTOR_EDITOR_URL`, `SCANTOR_TUNNEL_URL`, `SCANTOR_S3_PUBLIC_URL`, `SCANTOR_AMQP_PUBLIC_URL` and
+`SCANTOR_REGISTRY_PUBLIC_HOST`, and, while `SCANTOR_DOMAIN` is set, from every Traefik host but
+`disclaimer.<domain>`. Host names, not hosts, because the same page is reached on Traefik's port, the tunnel's and the
+direct port, and the dashboard listener refuses the disclaimer host name on every port (in development use
+`http://disclaimer.localhost:3002`, never `localhost`).
 
 `classifyRequest(event)` (`server/utils/tunnel.ts`, memoized on `event.context.requestOrigin`) classifies every
 request of the dashboard listener:
@@ -566,9 +583,27 @@ request of the dashboard listener:
   tunnel. Addresses in the subnets of `scantor-sandbox` and `scantor-scripts` never count, so a user container that
   takes the alias `cloudflared` there is not the tunnel. A miss refreshes
   the addresses (at most every 5 s) only when the `Host` is the tunnel host, so ordinary traffic causes no lookups.
-- Without `SCANTOR_TUNNEL_URL` every request is `public` and no peer is looked up. Requests of the loopback
-  listener (the MCP bridge) are always `public`. In `nuxt dev` the socket has no peer address, so the `Host` alone
-  decides: the check is advisory in the dev stack and is verified on the test stack.
+- Without `SCANTOR_TUNNEL_URL` and without `SCANTOR_DISCLAIMER_URL` every request is `public` and no peer is looked
+  up. Requests of the loopback listener (the MCP bridge) are always `public`. In `nuxt dev` the socket has no peer
+  address, so the `Host` alone decides: the check is advisory in the dev stack and is verified on the test stack.
+- With `SCANTOR_DISCLAIMER_URL` but without `SCANTOR_TUNNEL_URL` there is no tunnel host: a request whose socket peer
+  is `cloudflared` (`isHostPeer`) **or** lies in a subnet of the network `scantor-tunnel` (`isTunnelNetworkPeer`) is a
+  `mismatch` (421), every other request `public`. Only cloudflared and the orchestrator join `scantor-tunnel`
+  (`lint-compose`), so the subnet rule fails closed when cloudflared's cached address is stale (a recreated
+  container), and a tunnel route that targets `:3000` instead of `:3002` never serves the dashboard, `/api` or `/mcp`.
+  No request causes a lookup in this mode: a miss does not refresh the addresses (the trusted-proxy resolver's 30 s
+  refresh picks up a recreated cloudflared, and the subnet rule covers it meanwhile). With a tunnel URL the table
+  above applies unchanged: a cloudflared request for the disclaimer host on `:3000` is a
+  mismatch too.
+
+**Disclaimer host.** Before the classification, right after the editor-host check, `00.request` answers 421
+(`Misdirected Request: the disclaimer page is served by its own listener.`) to every request whose `Host` **host
+name** is the disclaimer URL's (lowercase, port ignored, IPv6 brackets stripped, one trailing dot stripped, so
+`disclaimer.example.org.` is the same host; `utils/hostname.ts` `comparableHostname`, also used by the listener and
+the startup checks), from any peer and also under
+`nuxt dev`: a `traefik/dynamic/` router, an operator's proxy or a tunnel route that sends the disclaimer host to
+`:3000` never reaches the dashboard, the REST API or `/mcp` on the internet-facing host. The disclaimer listener
+(port 3002) in turn answers 421 to every other host name ([api](api.md) §9).
 
 `00.request` answers a mismatch with 421 Misdirected Request (`text/plain`, like the editor host) right after it
 set the client IP, before any route runs: an "HTTP Host Header" override in the tunnel's route, a client that sends
@@ -673,7 +708,7 @@ parsed. Credentials of another kind are ignored, so a missing credential and a w
 
 | Prefix | Parsed credential kinds |
 |---|---|
-| `/api/node/*` | node token (Bearer) |
+| `/api/node/*` | node token (Bearer); also `GET /api/node/opt-out`, the blocklist fetch ([api](api.md) §7.5) |
 | `/api/runtime/*` | worker token |
 | `/api/script-runtime/*` | script-run token, only after the socket peer passed the network check (§10.5) |
 | `/api/registry/token` | Basic `node:` / `orchestrator:` (handled by the route itself, registry error format) |
@@ -681,9 +716,10 @@ parsed. Credentials of another kind are ignored, so a missing credential and a w
 | `/api/tools/forward-auth` | tools cookie (handled by the route itself, §11) |
 | `/api/health`, `/api/docs`, `/api/docs/openapi.json` | none (public; credentials are not validated) |
 | `/api/auth/*` | none by the middleware (better-auth's own handling, limited to the HTTP allowlist of §2.5); API-key headers rejected (§5.2) |
-| every other `/api/*` | internal capability, API key, session cookie |
+| every other `/api/*` | internal capability, API key, session cookie (`/api/disclaimer`, `/api/opt-outs`, `/api/opt-out-requests` and the paths below them hold admin operations only: scope admin, so a non-admin user gets 403 `adminRequired`) |
 | `/mcp` | not handled by the middleware; `/mcp` authenticates itself ([mcp](mcp.md) §3) |
 | editor origin (`Host` = host of `SCANTOR_EDITOR_URL`) | never reaches this middleware: the dashboard listener answers 421 for the editor host, and the dedicated editor listener (container port 3001) checks `scantor_editor` itself (§12) |
+| disclaimer host (`Host` host name = that of `SCANTOR_DISCLAIMER_URL`) | never reaches this middleware: the dashboard listener answers 421 for it (§4.5), and the disclaimer listener (container port 3002) serves the page and the opt-out form anonymously, without any credential |
 
 On a tunnel request, `/api/node/*`, `/api/runtime/*`, `/api/script-runtime/*`, `/api/registry/*`, `/api/tools/*`
 and `/api/editor/*` never reach this middleware either: `01.tunnel` answers 404 `notFound` first (§4.5). Through the
@@ -1442,6 +1478,15 @@ Decisions made in this document, flagged for lead review:
     §5, [security](security.md) GRP-11). A restart runs the script's current folder, which every member can change, so a
     member's secrets never reach code another member started; scan restarts reuse a scan's secrets because the
     revision they run is immutable.
+28. **The disclaimer page has no principal** (§4.3, §4.5, §5.3, [architecture](architecture.md) D29). It is served by
+    its own listener on its own host name, so the anonymous page shares no origin, cookie, CSRF list or operation
+    registry with the dashboard, and the public scope stays exactly health, docs and setup status. Its abuse controls
+    key on the client address computed like every other (§4.3), at the granularity of a client network, because an
+    IPv6 client controls a whole /64. `cloudflared` is a trusted proxy whenever a tunnel or a disclaimer URL is set,
+    and with only a disclaimer URL every cloudflared request on the dashboard listener is 421 (by peer address or by
+    the `scantor-tunnel` subnet), so a misrouted or stale tunnel route fails closed instead of exposing the
+    dashboard. The disclaimer host name gets 421 on the dashboard listener from every peer, independent of the
+    classification. The admin routes of the disclaimer page and the opt-out list are ordinary admin operations.
 
 ## 16. Future extensions
 
