@@ -170,9 +170,13 @@ function isDuplicateKey(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 11000
 }
 
+/** How often createJob inserts again when the active job that refused its insert finished before it was read. */
+const CREATE_JOB_ATTEMPTS = 3
+
 /**
  * Inserts a queued job. When an active job of the same kind and subject exists, that job is returned instead
- * (`created: false`), because the partial unique index allows one active job per kind and subject.
+ * (`created: false`), because the partial unique index allows one active job per kind and subject. An active job that
+ * refused the insert but finished before it could be read leaves the slot free, so the insert is tried again.
  */
 export async function createJob(
   input: CreateJobInput,
@@ -201,13 +205,16 @@ export async function createJob(
     finishedAt: null,
     updatedAt: now,
   }
-  try {
-    await jobs.insertOne(job)
-  } catch (error) {
-    if (!isDuplicateKey(error)) throw error
-    const existing = await jobs.findOne({ kind: input.kind, 'subject.id': input.subject.id, active: true })
-    if (existing) return { job: existing, created: false }
-    throw error
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await jobs.insertOne(job)
+      break
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error
+      const existing = await jobs.findOne({ kind: input.kind, 'subject.id': input.subject.id, active: true })
+      if (existing) return { job: existing, created: false }
+      if (attempt >= CREATE_JOB_ATTEMPTS) throw error
+    }
   }
   jobEvents.emit('created', job.kind)
   return { job, created: true }

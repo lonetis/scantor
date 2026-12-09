@@ -99,6 +99,27 @@ describe('createJob', () => {
     expect(job(first._id)).toMatchObject({ state: 'cancelled', active: false })
     expect((await create('scanDelete', 's1'))._id).not.toBe(first._id)
   })
+
+  it('inserts again when the active job that refused the insert finished before it was read', async () => {
+    const first = await create('scanDelete', 's1')
+    const insertOne = jobs.insertOne.bind(jobs)
+    let refused = 0
+    jobs.insertOne = async (doc) => {
+      try {
+        return await insertOne(doc)
+      } catch (error) {
+        // The active job finishes between the refused insert and createJob's read of it.
+        refused++
+        await cancelActiveJobs('scanDelete', 's1', jobs.asCollection())
+        throw error
+      }
+    }
+    const second = await createJob({ kind: 'scanDelete', userId: 'u1', spaceId: 'u1', groupId: null, subject: { kind: 'scan', id: 's1' } }, jobs.asCollection())
+    expect(refused).toBe(1)
+    expect(second).toEqual({ job: expect.objectContaining({ state: 'queued', active: true }), created: true })
+    expect(second.job._id).not.toBe(first._id)
+    expect(jobs.docs.filter((doc) => doc.active)).toHaveLength(1)
+  })
 })
 
 describe('JobsRunner', () => {
