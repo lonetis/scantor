@@ -62,6 +62,12 @@ func TestDocExamplesRoundTrip(t *testing.T) {
 		"ScriptRunConfirmationDetails": func() any { return &ScriptRunConfirmationDetails{} },
 		"FileContent":                  func() any { return &FileContent{} },
 		"Bundle":                       func() any { return &Bundle{} },
+		"NodeOptOutList":               func() any { return &NodeOptOutList{} },
+		"Disclaimer":                   func() any { return &Disclaimer{} },
+		"OptOut":                       func() any { return &OptOut{} },
+		"OptOutRequest":                func() any { return &OptOutRequest{} },
+		"OptOutBlocklist":              func() any { return &OptOutBlocklist{} },
+		"OptOutCheck":                  func() any { return &OptOutCheck{} },
 	}
 	for name, raw := range examples {
 		if strings.HasPrefix(name, "$") {

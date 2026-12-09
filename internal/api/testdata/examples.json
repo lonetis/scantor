@@ -410,8 +410,23 @@
           "failures": 340,
           "inflight": 12,
           "qps": 850.5,
-          "conntrackUsed": 0.05
+          "conntrackUsed": 0.05,
+          "optOutDomains": 1,
+          "blocked": 17
         }
+      },
+      "optOut": {
+        "state": "applied",
+        "revision": 7,
+        "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+        "v4": 2,
+        "v6": 1,
+        "domains": 1,
+        "error": null,
+        "networks": [
+          "scantor-workers"
+        ],
+        "since": "2026-10-21T10:00:06.000Z"
       }
     },
     "containers": [
@@ -579,6 +594,12 @@
           ]
         }
       }
+    },
+    "optOut": {
+      "revision": 7,
+      "requiredRevision": 6,
+      "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+      "enforcement": "strict"
     }
   },
   "NodeStatusRequest": {
@@ -611,8 +632,23 @@
           "failures": 340,
           "inflight": 12,
           "qps": 850.5,
-          "conntrackUsed": 0.05
+          "conntrackUsed": 0.05,
+          "optOutDomains": 1,
+          "blocked": 17
         }
+      },
+      "optOut": {
+        "state": "applied",
+        "revision": 7,
+        "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+        "v4": 2,
+        "v6": 1,
+        "domains": 1,
+        "error": null,
+        "networks": [
+          "scantor-workers"
+        ],
+        "since": "2026-10-21T10:00:06.000Z"
       }
     },
     "workers": [
@@ -860,6 +896,9 @@
         "crux": "https://raw.githubusercontent.com/zakird/crux-top-lists/main",
         "cruxCache": "https://raw.githubusercontent.com/lonetis/crux-cache/main"
       }
+    },
+    "disclaimer": {
+      "url": "https://disclaimer.example.com"
     }
   },
   "RuntimeStateRequest": {
@@ -1563,5 +1602,182 @@
       "run": "docker run --rm -v \"$PWD:/work\" localhost/scantor/echo:3",
       "describe": "docker run --rm localhost/scantor/echo:3 --describe"
     }
+  },
+  "NodeOptOutList": {
+    "serverTime": 1761040812456,
+    "revision": 7,
+    "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+    "v4": [
+      "192.0.2.0/24",
+      "198.51.100.7/32"
+    ],
+    "v6": [
+      "2001:db8::/32"
+    ],
+    "domains": [
+      "example.org"
+    ]
+  },
+  "Disclaimer": {
+    "url": "https://disclaimer.example.com",
+    "enabled": true,
+    "format": "markdown",
+    "title": "Research scans by Example University",
+    "content": "# About these connections\n\nWe scan public services for research.\n\n{{optOutForm}}\n",
+    "revision": 3,
+    "published": true,
+    "formActive": true,
+    "updatedAt": "2026-10-21T09:00:00.000Z",
+    "updatedBy": "2d8b8b2a-5e2a-4c8a-9b2a-7f3b0d2c9e33"
+  },
+  "OptOutRequest": {
+    "id": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+    "state": "pending",
+    "targets": [
+      {
+        "kind": "domain",
+        "value": "example.org",
+        "preview": {
+          "addresses": [
+            "192.0.2.10",
+            "2001:db8::10"
+          ],
+          "prefixCount": null,
+          "ipv4Addresses": 1,
+          "cname": null,
+          "masterHost": null,
+          "error": null,
+          "at": "2026-10-21T09:00:05.000Z"
+        }
+      },
+      {
+        "kind": "cidr",
+        "value": "198.51.100.0/24",
+        "preview": {
+          "addresses": null,
+          "prefixCount": null,
+          "ipv4Addresses": 256,
+          "cname": null,
+          "masterHost": null,
+          "error": null,
+          "at": "2026-10-21T09:00:05.000Z"
+        }
+      },
+      {
+        "kind": "asn",
+        "value": "AS64500",
+        "preview": null
+      }
+    ],
+    "name": "Jane Doe",
+    "email": "noc@example.org",
+    "message": "Please exclude our network.",
+    "clientIp": "203.0.113.7",
+    "clientNet": "203.0.113.7/32",
+    "clientBlock": "203.0.113.0/24",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64)",
+    "createdAt": "2026-10-21T09:00:00.000Z",
+    "updatedAt": "2026-10-21T09:00:05.000Z",
+    "decidedAt": null,
+    "decidedBy": null,
+    "note": null,
+    "optOutIds": [],
+    "optOuts": [],
+    "expiresAt": null
+  },
+  "OptOut": {
+    "id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d",
+    "kind": "domain",
+    "value": "example.org",
+    "blockAddresses": true,
+    "note": "approved after a mail from the operator",
+    "optOutRequestId": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+    "optOutRequestState": "approved",
+    "createdAt": "2026-10-21T09:10:00.000Z",
+    "createdBy": "2d8b8b2a-5e2a-4c8a-9b2a-7f3b0d2c9e33",
+    "updatedAt": "2026-10-21T09:10:00.000Z",
+    "updatedBy": null,
+    "resolution": {
+      "state": "resolved",
+      "at": "2026-10-21T09:10:03.000Z",
+      "addresses": [
+        "192.0.2.10",
+        "2001:db8::10"
+      ],
+      "prefixCount": null,
+      "changedAt": "2026-10-21T09:10:03.000Z",
+      "ipv4Addresses": 1,
+      "cname": null,
+      "error": null,
+      "excluded": null
+    }
+  },
+  "OptOutBlocklist": {
+    "revision": 7,
+    "requiredRevision": 6,
+    "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+    "enforcement": "strict",
+    "gating": true,
+    "empty": false,
+    "counts": {
+      "optOuts": 4,
+      "v4": 2,
+      "v6": 1,
+      "domains": 1,
+      "ipv4Addresses": 257,
+      "excluded": 0
+    },
+    "pendingRequests": 1,
+    "compiledAt": "2026-10-21T09:10:04.000Z",
+    "refreshedAt": "2026-10-21T03:00:00.000Z",
+    "error": null,
+    "refresh": null,
+    "nodes": [
+      {
+        "id": "2d9e4f1a-6b7c-4d8e-9f0a-1b2c3d4e5f6a",
+        "name": "builtin",
+        "builtIn": true,
+        "state": "online",
+        "enforcing": true,
+        "current": true,
+        "optOut": {
+          "state": "applied",
+          "revision": 7,
+          "sha256": "952f3d93a19b846591b916ef1625b1fb24a09ab2616f4b56937195d4da788e8d",
+          "v4": 2,
+          "v6": 1,
+          "domains": 1,
+          "error": null,
+          "networks": [
+            "scantor-egress",
+            "scantor-sandbox"
+          ],
+          "since": "2026-10-21T09:10:06.000Z"
+        },
+        "dnsDomains": 1
+      }
+    ]
+  },
+  "OptOutCheck": {
+    "target": {
+      "kind": "ip",
+      "value": "192.0.2.10"
+    },
+    "covered": true,
+    "matches": [
+      {
+        "optOutId": "5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d",
+        "kind": "cidr",
+        "value": "192.0.2.0/24",
+        "via": "prefix"
+      },
+      {
+        "optOutId": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d",
+        "kind": "domain",
+        "value": "example.org",
+        "via": "domainAddress"
+      }
+    ],
+    "blocklistRevision": 7
   }
 }

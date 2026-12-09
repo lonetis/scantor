@@ -86,6 +86,26 @@ func TestHostileOutputIsEscaped(t *testing.T) {
 	if code, _, errOut := f.exec("analyses", "list", apiScanID); code != ExitValidation || strings.ContainsAny(errOut, "\x1b\x07") {
 		t.Fatalf("error: exit %d, stderr %q", code, errOut)
 	}
+
+	// Opt-out requests carry the text of anonymous visitors of the disclaimer page.
+	request := optOutRequestFixture(map[string]any{"name": "Jane " + osc52, "email": osc52 + "@example.org", "message": "hi\n" + osc52,
+		"userAgent": "UA " + osc52, "targets": []any{map[string]any{"kind": "domain", "value": "x" + osc52 + ".example", "preview": nil}}})
+	f.reply("GET", "/api/opt-out-requests", 200, map[string]any{"items": []any{request}, "nextCursor": nil})
+	f.reply("GET", "/api/opt-out-requests/"+optOutsTestRequestID, 200, request)
+	for _, args := range [][]string{{"opt-outs", "requests", "list"}, {"opt-outs", "requests", "get", optOutsTestRequestID}} {
+		code, out, errOut := f.exec(args...)
+		if code != 0 {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, errOut)
+		}
+		if strings.ContainsAny(out, "\x1b\x07") || !strings.Contains(out, `\x1b]52;c;`) {
+			t.Errorf("%v: control characters reached stdout: %q", args, out)
+		}
+	}
+	code, out, _ = f.exec("-o", "json", "opt-outs", "requests", "get", optOutsTestRequestID)
+	var got api.OptOutRequest
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || got.UserAgent == nil || *got.UserAgent != "UA "+osc52 {
+		t.Fatalf("json: exit %d, out %q", code, out)
+	}
 }
 
 // Raw content keeps its exact bytes when stdout is not a terminal.

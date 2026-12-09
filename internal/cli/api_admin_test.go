@@ -178,8 +178,97 @@ func TestAPIJobsAndWhoami(t *testing.T) {
 	}
 	f.reply("GET", "/api/info", 200, map[string]any{"version": "1.4.0", "publicUrl": "https://scantor.example.com", "editorUrl": "https://editor.example.com", "mcpUrl": nil, "registryPublicHost": "registry.example.com", "cliImage": "ghcr.io/lonetis/scantor:1.4.0",
 		"features": map[string]any{"passkeys": true, "mcp": false, "mcpOAuth": false, "editor": true}, "limits": map[string]any{"maxWorkersPerScan": 100, "maxProcessesPerWorker": 64, "maxResultBytes": 1048576, "maxFileBytes": 1073741824, "scanConfirmThreshold": 1000000, "waitMaxSeconds": 120}, "user": map[string]any{"id": "u1", "role": "admin"}})
-	if code, out, _ := f.exec("instance"); code != 0 || !strings.Contains(out, "editor, passkeys") || !strings.Contains(out, "ghcr.io/lonetis/scantor:1.4.0") {
+	if code, out, _ := f.exec("instance"); code != 0 || !strings.Contains(out, "editor, passkeys") || !strings.Contains(out, "ghcr.io/lonetis/scantor:1.4.0") ||
+		strings.Contains(out, "disclaimer page") {
 		t.Fatalf("instance: exit %d, out %q", code, out)
+	}
+}
+
+// instance names the published disclaimer page and whether its opt-out form takes requests.
+func TestAPIInstanceDisclaimer(t *testing.T) {
+	f := newAPIFake(t)
+	info := map[string]any{"version": "1.4.0", "origin": "public", "publicUrl": "https://scantor.example.com", "tunnelUrl": nil, "editorUrl": "https://editor.example.com", "mcpUrl": nil,
+		"registryPublicHost": "registry.example.com", "cliImage": "ghcr.io/lonetis/scantor:1.4.0",
+		"features":   map[string]any{"passkeys": true, "mcp": false, "mcpOAuth": false, "editor": true, "downloads": true},
+		"limits":     map[string]any{"maxWorkersPerScan": 100, "maxProcessesPerWorker": 64, "maxResultBytes": 1048576, "maxFileBytes": 1073741824, "scanConfirmThreshold": 1000000, "waitMaxSeconds": 120},
+		"user":       map[string]any{"id": "u1", "role": "admin"},
+		"disclaimer": map[string]any{"url": "https://disclaimer.example.com", "formActive": true}}
+	f.reply("GET", "/api/info", 200, info)
+	if code, out, _ := f.exec("instance"); code != 0 || !apiLine(out, "disclaimer page", "https://disclaimer.example.com (opt-out form active)") {
+		t.Fatalf("instance: exit %d, out %q", code, out)
+	}
+	info["disclaimer"] = map[string]any{"url": "https://disclaimer.example.com", "formActive": false}
+	if code, out, _ := f.exec("instance"); code != 0 || !apiLine(out, "disclaimer page", "https://disclaimer.example.com") {
+		t.Fatalf("instance without form: exit %d, out %q", code, out)
+	}
+	code, out, _ := f.exec("instance", "-o", "json")
+	if got := apiDecode[api.InstanceInfo](t, []byte(out)); code != 0 || got.Disclaimer == nil || got.Disclaimer.FormActive {
+		t.Fatalf("json: exit %d, out %q", code, out)
+	}
+}
+
+// nodes get shows the state of the node's opt-out table and the opted-out domains its node resolver refuses.
+func TestAPINodeGetOptOut(t *testing.T) {
+	f := newAPIFake(t)
+	path := "/api/nodes/" + apiNodeID
+	reporting := func(optOut map[string]any, optOutDomains int) map[string]any {
+		n := apiOnlineNodeFixture(nil)
+		info := n["info"].(map[string]any)
+		resolver := info["resolver"].(map[string]any)
+		resolver["stats"] = map[string]any{"queries": 10, "cacheHits": 1, "lookups": 9, "failures": 0, "inflight": 0, "qps": 0.5, "conntrackUsed": 0, "optOutDomains": optOutDomains, "blocked": 3}
+		if optOut != nil {
+			info["optOut"] = optOut
+		}
+		return n
+	}
+	f.reply("GET", path, 200, reporting(map[string]any{"state": "applied", "revision": 7, "sha256": "ab", "v4": 2, "v6": 1, "domains": 1, "error": nil, "networks": []string{"scantor-workers"}, "since": "2026-10-21T10:00:06.000Z"}, 1))
+	code, out, _ := f.exec("nodes", "get", apiNodeID)
+	if code != 0 || !apiLine(out, "opt-out list", "applied, revision 7 (2 IPv4, 1 IPv6 prefixes, 1 domain)") ||
+		!apiLine(out, "dns resolver", "ready (iterative, 10.10.0.1), refuses 1 opted-out domain") {
+		t.Fatalf("applied: exit %d, out\n%s", code, out)
+	}
+	// A daemon without the report: just started (R29), or older than opt-out enforcement.
+	f.reply("GET", path, 200, reporting(nil, 0))
+	code, out, _ = f.exec("nodes", "get", apiNodeID)
+	if code != 0 || !apiLine(out, "opt-out list", "not reported yet (the daemon has not learnt the opt-out list since it started, or it is older than opt-out enforcement and needs an upgrade)") ||
+		!apiLine(out, "dns resolver", "ready (iterative, 10.10.0.1)") {
+		t.Fatalf("not reported: exit %d, out\n%s", code, out)
+	}
+	// A pending node has no info: no opt-out row.
+	f.reply("GET", path, 200, apiNodeFixture("scan-eu-1"))
+	if code, out, _ := f.exec("nodes", "get", apiNodeID); code != 0 || strings.Contains(out, "opt-out list") {
+		t.Fatalf("pending: exit %d, out\n%s", code, out)
+	}
+
+	rev := func(n int64) *int64 { return &n }
+	text := func(s string) *string { return &s }
+	for _, c := range []struct {
+		report *api.NodeOptOutReport
+		want   string
+	}{
+		{&api.NodeOptOutReport{State: "applied", Revision: rev(7), V4: 2, V6: 1, Domains: 3}, "applied, revision 7 (2 IPv4, 1 IPv6 prefixes, 3 domains)"},
+		{&api.NodeOptOutReport{State: "applied", Revision: rev(6), V4: 2, Error: text("fetchFailed")}, "applied, revision 6 (2 IPv4, 0 IPv6 prefixes, 0 domains), stale: fetchFailed"},
+		{&api.NodeOptOutReport{State: "applied", Domains: 1}, "applied (0 IPv4, 0 IPv6 prefixes, 1 domain)"},
+		{&api.NodeOptOutReport{State: "failed", Revision: rev(6), Error: text("nftFailed")}, "failed: nftFailed (revision 6 still applied)"},
+		{&api.NodeOptOutReport{State: "failed", Error: text("noNft")}, "failed: noNft"},
+		{&api.NodeOptOutReport{State: "disabled"}, "disabled"},
+		{nil, "not reported yet (the daemon has not learnt the opt-out list since it started, or it is older than opt-out enforcement and needs an upgrade)"},
+	} {
+		if got := apiNodeOptOutText(c.report); got != c.want {
+			t.Errorf("apiNodeOptOutText(%+v) = %q, want %q", c.report, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		stats *api.NodeResolverStats
+		want  string
+	}{
+		{nil, ""},
+		{&api.NodeResolverStats{}, ""},
+		{&api.NodeResolverStats{OptOutDomains: 2}, ", refuses 2 opted-out domains"},
+	} {
+		if got := apiResolverOptOutSuffix(&api.NodeResolverReport{Stats: c.stats}); got != c.want {
+			t.Errorf("apiResolverOptOutSuffix(%+v) = %q, want %q", c.stats, got, c.want)
+		}
 	}
 }
 
@@ -285,7 +374,7 @@ func TestAPICommandsDocumented(t *testing.T) {
 			}
 			switch strings.Fields(c.CommandPath())[1] {
 			case "tasks", "revisions", "scans", "analyses", "export", "exports", "files", "uploads", "nodes", "jobs", "whoami", "instance",
-				"groups", "credentials", "scripts":
+				"groups", "credentials", "scripts", "disclaimer", "opt-outs":
 				if c.Short == "" || (!c.HasSubCommands() && c.Long == "") {
 					t.Errorf("%s lacks a description", c.CommandPath())
 				}

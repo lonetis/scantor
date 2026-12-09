@@ -50,19 +50,28 @@ type InstanceUser struct {
 
 // InstanceInfo is the response of getInstanceInfo (docs/api.md §4.1). Origin is the origin the request came
 // through ("public" for SCANTOR_PUBLIC_URL, "tunnel" for the tunnel URL); MCPURL, Features and Limits follow it.
+// Disclaimer is the published disclaimer page, nil while none is published.
 type InstanceInfo struct {
-	Version            string           `json:"version"`
-	Origin             string           `json:"origin"`
-	PublicURL          string           `json:"publicUrl"`
-	TunnelURL          *string          `json:"tunnelUrl"`
-	EditorURL          string           `json:"editorUrl"`
-	MCPURL             *string          `json:"mcpUrl"`
-	RegistryPublicHost string           `json:"registryPublicHost"`
-	CLIImage           string           `json:"cliImage"`
-	Features           InstanceFeatures `json:"features"`
-	Limits             InstanceLimits   `json:"limits"`
-	User               InstanceUser     `json:"user"`
-	AdminTools         *AdminTools      `json:"adminTools,omitempty"`
+	Version            string              `json:"version"`
+	Origin             string              `json:"origin"`
+	PublicURL          string              `json:"publicUrl"`
+	TunnelURL          *string             `json:"tunnelUrl"`
+	Disclaimer         *InstanceDisclaimer `json:"disclaimer"`
+	EditorURL          string              `json:"editorUrl"`
+	MCPURL             *string             `json:"mcpUrl"`
+	RegistryPublicHost string              `json:"registryPublicHost"`
+	CLIImage           string              `json:"cliImage"`
+	Features           InstanceFeatures    `json:"features"`
+	Limits             InstanceLimits      `json:"limits"`
+	User               InstanceUser        `json:"user"`
+	AdminTools         *AdminTools         `json:"adminTools,omitempty"`
+}
+
+// InstanceDisclaimer is the published disclaimer page of an instance: its URL and whether its opt-out
+// form takes requests.
+type InstanceDisclaimer struct {
+	URL        string `json:"url"`
+	FormActive bool   `json:"formActive"`
 }
 
 // UserUsage counts a user's resources.
@@ -166,6 +175,9 @@ type NodeInfoRecord struct {
 	ClockOffsetMs   int64 `json:"clockOffsetMs"`
 	// Resolver is absent until a daemon that runs a node resolver has reported it.
 	Resolver *NodeResolverReport `json:"resolver,omitempty"`
+	// OptOut is the state of the node's opt-out table; absent until a daemon that enforces opt-outs has
+	// reported it (and for an invalid report).
+	OptOut *NodeOptOutReport `json:"optOut,omitempty"`
 }
 
 // Node is the API representation of a node (docs/api.md §2).

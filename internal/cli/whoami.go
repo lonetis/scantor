@@ -71,10 +71,10 @@ func newInstanceCommand(app *App) *cobra.Command {
 		Use:   "instance",
 		Short: "Show the orchestrator's version, URLs, features and limits",
 		Long: "Show the version of the orchestrator at SCANTOR_URL, its public, editor and MCP URLs, the tunnel " +
-			"URL of its Cloudflare Tunnel, the CLI image, the enabled features and the instance limits (maximum " +
-			"workers per scan, processes per worker, result and file sizes, the scan confirmation threshold). " +
-			"The origin row tells whether SCANTOR_URL is the public URL or the tunnel URL; the MCP URL, features " +
-			"and limits are those of that origin.",
+			"URL of its Cloudflare Tunnel, the URL of its disclaimer page while it publishes one, the CLI image, " +
+			"the enabled features and the instance limits (maximum workers per scan, processes per worker, result " +
+			"and file sizes, the scan confirmation threshold). The origin row tells whether SCANTOR_URL is the " +
+			"public URL or the tunnel URL; the MCP URL, features and limits are those of that origin.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := app.APIClient()
@@ -93,6 +93,13 @@ func newInstanceCommand(app *App) *cobra.Command {
 				kv.add("tunnel url", apiDeref(info.TunnelURL))
 				kv.add("editor url", info.EditorURL)
 				kv.add("mcp url", apiDeref(info.MCPURL))
+				if d := info.Disclaimer; d != nil {
+					page := d.URL
+					if d.FormActive {
+						page += " (opt-out form active)"
+					}
+					kv.add("disclaimer page", page)
+				}
 				kv.add("registry", info.RegistryPublicHost)
 				kv.add("cli image", info.CLIImage)
 				var features []string

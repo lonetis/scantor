@@ -216,7 +216,7 @@ func newNodesGetCommand(app *App) *cobra.Command {
 		Use:   "get <node>",
 		Short: "Show a node",
 		Long: "Show a node: state, endpoint profile, pool, labels, capacity, reported host info, the state of its " +
-			"node resolver, its daemon overrides and its instance lease. " + apiNodeArgHelp,
+			"node resolver and its opt-out table, its daemon overrides and its instance lease. " + apiNodeArgHelp,
 		Example: "  scantor nodes get scan-eu-1",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -277,8 +277,9 @@ func apiWriteNode(w io.Writer, n *api.Node) error {
 		}
 		kv.add("daemon", daemon)
 		if i.Resolver != nil {
-			kv.add("dns resolver", apiResolverSummary(i.Resolver))
+			kv.add("dns resolver", apiResolverSummary(i.Resolver)+apiResolverOptOutSuffix(i.Resolver))
 		}
+		kv.add("opt-out list", apiNodeOptOutText(i.OptOut))
 	}
 	if dc := n.DaemonConfig; dc != nil {
 		overrides, err := apiOverridesText(dc.Overrides)
@@ -294,6 +295,47 @@ func apiWriteNode(w io.Writer, n *api.Node) error {
 	kv.add("last seen", apiTime(n.LastSeenAt))
 	kv.add("created", apiTimeValue(n.CreatedAt))
 	return kv.write(w)
+}
+
+// apiNodeOptOutText renders the state of a node's opt-out table (docs/nodes.md §9.4). An error next to
+// applied marks a newer list the daemon could not fetch: the table still enforces the revision it names.
+func apiNodeOptOutText(r *api.NodeOptOutReport) string {
+	if r == nil {
+		// A current daemon omits the report from its start until it handled its first assignments response
+		// (R29); a daemon older than opt-out enforcement never sends one.
+		return "not reported yet (the daemon has not learnt the opt-out list since it started, or it is older than opt-out enforcement and needs an upgrade)"
+	}
+	errText := apiDeref(r.Error)
+	switch r.State {
+	case api.OptOutApplied:
+		text := "applied"
+		if r.Revision != nil {
+			text += fmt.Sprintf(", revision %d", *r.Revision)
+		}
+		text += fmt.Sprintf(" (%d IPv4, %d IPv6 prefixes, %s)", r.V4, r.V6, countNoun(r.Domains, "domain", "domains"))
+		if errText != "" {
+			text += ", stale: " + errText
+		}
+		return text
+	case api.OptOutFailed:
+		text := "failed"
+		if errText != "" {
+			text += ": " + errText
+		}
+		if r.Revision != nil {
+			text += fmt.Sprintf(" (revision %d still applied)", *r.Revision)
+		}
+		return text
+	}
+	return r.State
+}
+
+// apiResolverOptOutSuffix names the opted-out domains the serving node resolver refuses.
+func apiResolverOptOutSuffix(r *api.NodeResolverReport) string {
+	if r.Stats == nil || r.Stats.OptOutDomains <= 0 {
+		return ""
+	}
+	return ", refuses " + countNoun(int(r.Stats.OptOutDomains), "opted-out domain", "opted-out domains")
 }
 
 func newNodesUpdateCommand(app *App) *cobra.Command {

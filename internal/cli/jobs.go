@@ -22,8 +22,8 @@ func newJobsListCommand(app *App) *cobra.Command {
 		Use:   "list",
 		Short: "List background jobs",
 		Long: "List background jobs, newest first: revision builds, test runs, scan deletions, retry-failed " +
-			"runs, exports, task deletions and (admins) user purges and group deletions. A job belongs to the space " +
-			"of the resource it works on. " + apiSpaceListHelp,
+			"runs, exports, task deletions and (admins) user purges, group deletions and opt-out refreshes. A job " +
+			"belongs to the space of the resource it works on. " + apiSpaceListHelp,
 		Example: `  scantor jobs list
   scantor jobs list --kind scanDelete --state running
   scantor jobs list --group team-a`,
@@ -56,7 +56,7 @@ func newJobsListCommand(app *App) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&query.Kind, "kind", "", "only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge, groupDelete)")
+	cmd.Flags().StringVar(&query.Kind, "kind", "", "only jobs of this kind (revisionBuild, testRun, scanDelete, scanRetryFailed, export, taskDelete, userPurge, groupDelete, optOutRefresh, optOutPreview)")
 	cmd.Flags().StringVar(&query.State, "state", "", "only jobs in this state (queued, running, succeeded, failed, cancelled)")
 	apiSpaceListFlags(cmd, &query.SpaceSelector, "jobs")
 	apiPageFlags(cmd, &query.PageQuery, 200)
