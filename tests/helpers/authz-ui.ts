@@ -393,7 +393,14 @@ export function uiPages(world: UiWorld, tenant: UiTenant, node: Node, uiGroup: U
     { name: 'group', path: `/admin/groups/${uiGroup.group.id}`, viewer: 'admin', ready: (p) => row(p, uiGroup.member.id) },
     // The page global setup published, with the opt-out form.
     { name: 'disclaimer', path: '/admin/disclaimer', viewer: 'admin', ready: (p) => testId(p, 'disclaimer-state') },
-    { name: 'disclaimer preview', path: '/admin/disclaimer?tab=preview', viewer: 'admin', ready: (p) => testId(p, 'disclaimer-preview') },
+    {
+      name: 'disclaimer preview',
+      path: '/admin/disclaimer?tab=preview',
+      viewer: 'admin',
+      // Two requests in a row (the page, then its server-rendered preview) after the app booted: on a loaded CI runner
+      // the boot alone took 14 s, so one SLOW is too short for this page.
+      ready: (p) => expect(p.getByTestId('disclaimer-preview').first()).toBeVisible({ timeout: 2 * SLOW }),
+    },
     {
       name: 'opt-out requests',
       path: '/admin/opt-outs?tab=requests',
