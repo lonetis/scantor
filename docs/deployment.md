@@ -1670,8 +1670,14 @@ exists; the page itself is opt-in. Checklist:
 8. **Cloudflare settings** for a page served through Cloudflare (tunnel or proxied DNS): exempt the disclaimer host
    from Cloudflare Access (operators of scanned hosts have no account), keep Bot Fight Mode off for the zone (it
    challenges visitors with a page; the form has its own limits), never cache it (the listener answers
-   `no-store`, so keep "cache everything" rules off that host), and optionally add a WAF rate-limiting rule for
-   `POST /opt-out` on that host as an outer layer.
+   `no-store`, so keep "cache everything" rules off that host), turn Email Address Obfuscation off for that host, and
+   optionally add a WAF rate-limiting rule for `POST /opt-out` on that host as an outer layer. Email Address
+   Obfuscation (Scrape Shield, on by default for every zone) rewrites each email address in the page into
+   "[email protected]" and injects Cloudflare's decoder script, which the page's CSP blocks, so visitors would see no
+   contact address. Turn it off with a configuration rule (Rules → Configuration Rules: hostname equals the disclaimer
+   host, Email Obfuscation off) or for the whole zone, or wrap each address of the content in `<!--email_off-->` and
+   `<!--/email_off-->`. The CSP blocks every other script Cloudflare injects as well (Rocket Loader, automatic Web
+   Analytics); the page works without them.
 
 The page uses no scripts and no cookies; its own CSP forbids both, and admin HTML is not sanitized but cannot run
 scripts ([security](security.md) §6.26). Images in admin HTML from other hosts tell those hosts the visitors'
@@ -1918,6 +1924,7 @@ API keys and remote node tokens survive, because they are stored as hashes.
 | the disclaimer host answers 421 `Misdirected Request: the disclaimer page is served by its own listener.` | the route targets the dashboard listener (`:3000`) instead of `:3002` | point the Traefik, tunnel or proxy route at `orchestrator:3002` (§10.3) |
 | a tunnel host answers 421 `Misdirected Request: without a tunnel URL the Cloudflare Tunnel serves only the disclaimer page.` | `SCANTOR_TUNNEL_URL` is empty, so the dashboard listener refuses every request from cloudflared (the orchestrator logs "misdirected tunnel request refused with 421" with `kind` `tunnel request without a tunnel URL`); the tunnel route targets `:3000` | point the disclaimer route at `http://orchestrator:3002` (§10.3), or set `SCANTOR_TUNNEL_URL` to serve the dashboard through the tunnel (§10.2) |
 | the disclaimer page answers 404 | the page is not published: disabled, or its content is empty | enable it and save content under Admin → Disclaimer, or `scantor disclaimer set --enable` |
+| the disclaimer page shows "[email protected]" instead of an email address (the browser console reports a blocked `/cdn-cgi/scripts/…/email-decode.min.js`) | Cloudflare's Email Address Obfuscation rewrote the address, and the page's CSP blocks its decoder script | turn Email Obfuscation off for the disclaimer host with a configuration rule, or wrap the address in `<!--email_off-->` … `<!--/email_off-->` (§10.3) |
 | the orchestrator exits: `SCANTOR_DISCLAIMER_URL must have another host name than …` | the disclaimer host name equals another host name of the master (often `localhost` in development) | use a host name of its own, in development `http://disclaimer.localhost:3002` (§10.3) |
 | every visitor hits the submission limit; the orchestrator warned about `SCANTOR_TRUST_PROXY=false` | behind Traefik the page sees Traefik's address for every visitor (or rootless Docker's builtin port driver hides addresses) | set `SCANTOR_TRUST_PROXY=true`, or serve the page through the tunnel (§10.1, §10.3) |
 | scans stay pending with `optOutNotApplied`, test runs fail with "the opt-out list is not enforced on the built-in node" | `SCANTOR_OPT_OUT_ENFORCEMENT=strict` and the nodes do not report the required revision (`scantor opt-outs blocklist`): rootless Docker with a detached network namespace (`bridgeNotFound`), no `nf_tables` (`nftFailed`), or daemons of the previous minor version | fix the nodes ([nodes](nodes.md) §9.4, §13), upgrade them, or set `bestEffort` (§10.3) |

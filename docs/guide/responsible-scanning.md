@@ -60,8 +60,12 @@ The submission limits of the form key on the visitor's address, so the page must
   visitors share one limit, and the orchestrator warns at start.
 - **Cloudflare Tunnel**: `cloudflared` is trusted whenever `SCANTOR_DISCLAIMER_URL` is set. Do not put a Cloudflare
   Access application on the disclaimer host (its visitors are anonymous) and leave Bot Fight Mode off for it, whose
-  challenges keep automated clients and browsers without JavaScript away. A WAF rate-limiting rule for
-  `POST /opt-out` on that host is an optional first line in front of scantor's own limits.
+  challenges keep automated clients and browsers without JavaScript away. Turn Email Address Obfuscation off for the
+  disclaimer host (Rules → Configuration Rules: hostname equals the host, Email Obfuscation off): Cloudflare turns it on
+  for every zone, rewrites each email address of the page into "[email protected]" and injects a decoder script that
+  the page's CSP blocks, so your contact address would not show. Wrapping an address in `<!--email_off-->` and
+  `<!--/email_off-->` in the content works too. A WAF rate-limiting rule for `POST /opt-out` on that host is an
+  optional first line in front of scantor's own limits.
 - **Rootless Docker**: RootlessKit's builtin port driver hides the visitors' addresses behind its own. Serve the page
   through the tunnel, or set `DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns` in the environment of the user's
   `docker.service`.
@@ -451,6 +455,7 @@ everywhere else. The disclaimer preview, deleting requests and refreshing the li
 | the orchestrator does not start: `SCANTOR_DISCLAIMER_URL … must have another host name than …` | the disclaimer host name equals another host name of the master; choose one of its own (`disclaimer.<domain>`, in development `http://disclaimer.localhost:3002`) |
 | `502 Bad Gateway` from `disclaimer.<domain>` | `SCANTOR_DISCLAIMER_URL` is empty, so nothing listens on port 3002 |
 | `404` on the page | the page is not published: the state card on **Admin → Disclaimer** says why |
+| the page shows "[email protected]" instead of your contact address | Cloudflare's Email Address Obfuscation, whose decoder script the page's CSP blocks: turn it off for the disclaimer host ([configure the master](#configure-the-master)) |
 | `421 Misdirected Request: this listener serves only the disclaimer page.` | the request's host name is not the one of `SCANTOR_DISCLAIMER_URL` (opened by address, or a tunnel route with another host) |
 | `421 Misdirected Request: the disclaimer page is served by its own listener.` | a route sends the disclaimer host to the dashboard: point it at `http://orchestrator:3002` |
 | every visitor gets "Too many requests from your address" | the page sees one address for everyone: `SCANTOR_TRUST_PROXY=true` with Traefik, or RootlessKit's port driver ([configure the master](#configure-the-master)) |
