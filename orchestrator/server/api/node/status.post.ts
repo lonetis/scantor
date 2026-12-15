@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'postNodeStatus',
     summary: 'Report node status',
     description:
-      'Called by the node daemon every status interval and after local changes. The body is a complete snapshot of the node\'s workers (every worker of its desired set plus every managed worker container that still exists; removed workers are repeated three times) and its capacity, clock offset, free disk, node resolver state and daemon configuration. Updates worker states, applied limits and container details, raises crashLoop and imagePullFailed, records node resolver and opt-out table state changes (node.resolverFailed, node.resolverReady, node.optOutFailed, node.optOutApplied), and keeps the node online. Entries for workers not assigned to this node are ignored. A rev greater than appliedRev tells the daemon to poll assignments now. Requires the instance lease, else 409 nodeInstanceConflict.',
+      'Called by the node daemon every status interval and after local changes. The body is a complete snapshot of the node\'s workers (every worker of its desired set plus every managed worker container that still exists; removed workers are repeated three times) and its capacity, clock offset, free disk, node resolver state, daemon configuration and node metrics. Updates worker states, applied limits and container details, raises crashLoop and imagePullFailed, records node resolver and opt-out table state changes (node.resolverFailed, node.resolverReady, node.optOutFailed, node.optOutApplied), stores the node metrics and keeps the node online. Entries for workers not assigned to this node are ignored. A rev greater than appliedRev tells the daemon to poll assignments now; nextStatusMs is the status interval, or the shorter live interval while an admin watches node metrics. Requires the instance lease, else 409 nodeInstanceConflict.',
     'x-scantor-scope': 'node',
     'x-mcp': false,
     parameters: [{ name: 'X-Scantor-Instance-Id', in: 'header', required: false, schema: { type: 'string' } }],
@@ -49,6 +49,17 @@ defineRouteMeta({
                 type: ['object', 'null'],
                 description:
                   'the daemon configuration of this instance, as in hello; stored for the instance holding the lease; parsed apart from the body: an invalid or oversized report is stored as null, never refused; absent keeps the stored one',
+              },
+              metrics: {
+                type: ['object', 'null'],
+                description:
+                  'the node metrics: what the daemon measured about its host and its workers (cpu, load, memory, disk, network, workers, helper; every section optional); parsed apart from the body: an invalid report or one above 64 KiB is stored as null, never refused; absent keeps the stored one; a sample newer than the stored one also enters the history',
+              },
+              workerMetrics: {
+                type: ['array', 'null'],
+                description:
+                  'the usage of each running worker container (workerId, at, cpuCores, memoryBytes, memoryLimitBytes, rxBytesPerSec, txBytesPerSec, pids), at most 10000 entries and 1 MiB; parsed apart from the body: an invalid list is dropped, never refused; kept in memory for the workers assigned to this node',
+                items: { type: 'object' },
               },
               workers: {
                 type: 'array',
@@ -128,5 +139,15 @@ export default defineEventHandler(async (event) => {
   const config = useConfig()
   const instanceId = getRequestHeader(event, INSTANCE_ID_HEADER) ?? body.instanceId
   const node = await requireLeaseHolder(principal, instanceId, config.nodeOfflineAfterMs)
-  return handleStatus(node, { ...body, instanceId }, { nodeStatusIntervalMs: config.nodeStatusIntervalMs, nodeOfflineAfterMs: config.nodeOfflineAfterMs }, log)
+  return handleStatus(
+    node,
+    { ...body, instanceId },
+    {
+      nodeStatusIntervalMs: config.nodeStatusIntervalMs,
+      nodeOfflineAfterMs: config.nodeOfflineAfterMs,
+      nodeLiveStatusIntervalMs: config.nodeLiveStatusIntervalMs,
+      nodeMetricsRetentionMs: config.nodeMetricsRetentionMs,
+    },
+    log,
+  )
 })

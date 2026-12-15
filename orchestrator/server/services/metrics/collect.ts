@@ -15,14 +15,23 @@ import {
   ingestLag,
   jobsByKindAndState,
   metricsRegistry,
+  nodeCpuUsage,
   nodeDiskFree,
+  nodeDiskTotal,
   nodeHeartbeatAge,
+  nodeLoad1,
+  nodeMemoryAvailable,
+  nodeMemoryTotal,
+  nodeNetworkReceive,
+  nodeNetworkTransmit,
   nodeOptOutApplied,
   nodeResolverCacheHitRatio,
   nodeResolverQps,
   nodeResolverReady,
   nodesByState,
   nodeWorkersCapacity,
+  nodeWorkersCpuCores,
+  nodeWorkersMemory,
   optOutRequestsByState,
   optOutsByKind,
   rabbitmqAlarm,
@@ -55,12 +64,20 @@ async function countBy(collection: 'scans' | 'editors' | 'optOutRequests' | 'opt
 }
 
 /** The fields of a node document the node gauges read. */
-export type NodeMetricsDoc = Pick<NodeDoc, 'name' | 'state' | 'lastSeenAt' | 'maxWorkers'> & {
+export type NodeGaugeDoc = Pick<NodeDoc, 'name' | 'state' | 'lastSeenAt' | 'maxWorkers'> & {
   info?: {
     diskFreeBytes: number
     maxWorkers: number
     resolver?: { state: string; stats: { queries: number; cacheHits: number; qps: number } | null } | null
     optOut?: { state: NodeOptOutState; revision: number | null } | null
+  } | null
+  metrics?: {
+    cpu?: { usage?: number }
+    load?: { load1?: number }
+    memory?: { totalBytes?: number; availableBytes?: number }
+    disk?: { totalBytes?: number }
+    network?: { rxBytesPerSec?: number; txBytesPerSec?: number }
+    workers?: { cpuCores?: number; memoryBytes?: number }
   } | null
 }
 
@@ -73,15 +90,30 @@ export interface NodeGaugeSamples {
   resolverQps: [Labels, number][]
   resolverCacheHitRatio: [Labels, number][]
   optOutApplied: [Labels, number][]
+  cpuUsage: [Labels, number][]
+  load1: [Labels, number][]
+  memoryTotal: [Labels, number][]
+  memoryAvailable: [Labels, number][]
+  diskTotal: [Labels, number][]
+  networkReceive: [Labels, number][]
+  networkTransmit: [Labels, number][]
+  workersCpuCores: [Labels, number][]
+  workersMemory: [Labels, number][]
+}
+
+/** Adds a sample when the value was reported. */
+function pushReported(samples: [Labels, number][], labels: Labels, value: number | undefined): void {
+  if (typeof value === 'number') samples.push([labels, value])
 }
 
 /**
  * The samples of the per-node gauges. Capacity is min(reported, admin worker limit), as in placement. The resolver
  * gauges cover online nodes whose daemon reported a node resolver (a stale report of an offline node is left out);
  * the cache hit ratio needs at least one query. The opt-out gauge covers every node that is not revoked: 1 while it is
- * online and enforces `optOutRequiredRevision` (the verdict whatever the enforcement mode; null requires nothing).
+ * online and enforces `optOutRequiredRevision` (the verdict whatever the enforcement mode; null requires nothing). The
+ * node metrics gauges cover online nodes with a valid report, each value only when the daemon measured it.
  */
-export function nodeGaugeSamples(nodeDocs: NodeMetricsDoc[], now: number, optOutRequiredRevision: number | null = null): NodeGaugeSamples {
+export function nodeGaugeSamples(nodeDocs: NodeGaugeDoc[], now: number, optOutRequiredRevision: number | null = null): NodeGaugeSamples {
   const samples: NodeGaugeSamples = {
     states: new Map(),
     heartbeat: [],
@@ -91,6 +123,15 @@ export function nodeGaugeSamples(nodeDocs: NodeMetricsDoc[], now: number, optOut
     resolverQps: [],
     resolverCacheHitRatio: [],
     optOutApplied: [],
+    cpuUsage: [],
+    load1: [],
+    memoryTotal: [],
+    memoryAvailable: [],
+    diskTotal: [],
+    networkReceive: [],
+    networkTransmit: [],
+    workersCpuCores: [],
+    workersMemory: [],
   }
   for (const node of nodeDocs) {
     samples.states.set(node.state, (samples.states.get(node.state) ?? 0) + 1)
@@ -100,6 +141,18 @@ export function nodeGaugeSamples(nodeDocs: NodeMetricsDoc[], now: number, optOut
       samples.optOutApplied.push([labels, enforcing ? 1 : 0])
     }
     if (node.lastSeenAt) samples.heartbeat.push([labels, Math.max(0, (now - node.lastSeenAt.getTime()) / 1000)])
+    const metrics = node.state === 'online' ? node.metrics : null
+    if (metrics) {
+      pushReported(samples.cpuUsage, labels, metrics.cpu?.usage)
+      pushReported(samples.load1, labels, metrics.load?.load1)
+      pushReported(samples.memoryTotal, labels, metrics.memory?.totalBytes)
+      pushReported(samples.memoryAvailable, labels, metrics.memory?.availableBytes)
+      pushReported(samples.diskTotal, labels, metrics.disk?.totalBytes)
+      pushReported(samples.networkReceive, labels, metrics.network?.rxBytesPerSec)
+      pushReported(samples.networkTransmit, labels, metrics.network?.txBytesPerSec)
+      pushReported(samples.workersCpuCores, labels, metrics.workers?.cpuCores)
+      pushReported(samples.workersMemory, labels, metrics.workers?.memoryBytes)
+    }
     if (!node.info) continue
     samples.disk.push([labels, node.info.diskFreeBytes])
     const reported = node.info.maxWorkers
@@ -133,7 +186,7 @@ async function collectDatabaseGauges(now: number): Promise<void> {
       ])
       .toArray(),
     nodes
-      .find<NodeMetricsDoc>(
+      .find<NodeGaugeDoc>(
         {},
         {
           projection: {
@@ -149,6 +202,15 @@ async function collectDatabaseGauges(now: number): Promise<void> {
             'info.resolver.stats.qps': 1,
             'info.optOut.state': 1,
             'info.optOut.revision': 1,
+            'metrics.cpu.usage': 1,
+            'metrics.load.load1': 1,
+            'metrics.memory.totalBytes': 1,
+            'metrics.memory.availableBytes': 1,
+            'metrics.disk.totalBytes': 1,
+            'metrics.network.rxBytesPerSec': 1,
+            'metrics.network.txBytesPerSec': 1,
+            'metrics.workers.cpuCores': 1,
+            'metrics.workers.memoryBytes': 1,
           },
         },
       )
@@ -171,6 +233,15 @@ async function collectDatabaseGauges(now: number): Promise<void> {
   nodeResolverQps.replace(samples.resolverQps)
   nodeResolverCacheHitRatio.replace(samples.resolverCacheHitRatio)
   nodeOptOutApplied.replace(samples.optOutApplied)
+  nodeCpuUsage.replace(samples.cpuUsage)
+  nodeLoad1.replace(samples.load1)
+  nodeMemoryTotal.replace(samples.memoryTotal)
+  nodeMemoryAvailable.replace(samples.memoryAvailable)
+  nodeDiskTotal.replace(samples.diskTotal)
+  nodeNetworkReceive.replace(samples.networkReceive)
+  nodeNetworkTransmit.replace(samples.networkTransmit)
+  nodeWorkersCpuCores.replace(samples.workersCpuCores)
+  nodeWorkersMemory.replace(samples.workersMemory)
 }
 
 async function refreshBrokerGauges(): Promise<void> {

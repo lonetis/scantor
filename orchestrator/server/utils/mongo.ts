@@ -14,6 +14,7 @@ import type {
   LockDoc,
   MetaDoc,
   NodeDoc,
+  NodeMetricsSampleDoc,
   NotificationSettingsDoc,
   OptOutBlocklistDoc,
   OptOutDoc,
@@ -51,6 +52,8 @@ export interface ScantorCollections {
   analyses: Collection<AnalysisDoc>
   workers: Collection<WorkerDoc>
   nodes: Collection<NodeDoc>
+  /** the node metrics history (admin data, no space) */
+  nodeMetrics: Collection<NodeMetricsSampleDoc>
   credentials: Collection<CredentialDoc>
   uploads: Collection<UploadDoc>
   events: Collection<EventDoc>
@@ -90,6 +93,7 @@ export const COLLECTION_NAMES = {
   analyses: 'analyses',
   workers: 'workers',
   nodes: 'nodes',
+  nodeMetrics: 'nodeMetrics',
   credentials: 'credentials',
   uploads: 'uploads',
   events: 'events',
@@ -122,6 +126,7 @@ export function collectionsOf(db: Db): ScantorCollections {
     analyses: db.collection<AnalysisDoc>(COLLECTION_NAMES.analyses),
     workers: db.collection<WorkerDoc>(COLLECTION_NAMES.workers),
     nodes: db.collection<NodeDoc>(COLLECTION_NAMES.nodes),
+    nodeMetrics: db.collection<NodeMetricsSampleDoc>(COLLECTION_NAMES.nodeMetrics),
     credentials: db.collection<CredentialDoc>(COLLECTION_NAMES.credentials),
     uploads: db.collection<UploadDoc>(COLLECTION_NAMES.uploads),
     events: db.collection<EventDoc>(COLLECTION_NAMES.events),
@@ -160,7 +165,7 @@ const TTL_NOW = { expireAfterSeconds: 0 }
 const OPT_OUT_REQUEST_RETENTION_KEY = { decidedAt: 1 } as const
 
 /** The settings the index definitions depend on. */
-export type IndexConfig = Pick<Config, 'eventsTtlDays' | 'optOutRequestRetentionDays'>
+export type IndexConfig = Pick<Config, 'eventsTtlDays' | 'optOutRequestRetentionDays' | 'nodeMetricsRetentionMs'>
 /**
  * Partial indexes over the move marker of tasks and scripts (docs/data-model.md §2.3): only documents that are being
  * moved are indexed (`moving` is null otherwise), and an equality or range query on the field implies the filter, so
@@ -228,6 +233,11 @@ export function indexDefinitions(config: IndexConfig): IndexDefinition[] {
     },
     { collection: 'nodes', key: { builtIn: 1 }, options: { unique: true, partialFilterExpression: { builtIn: true } } },
     { collection: 'nodes', key: { state: 1 } },
+
+    // the history of a node, newest first (getNodeMetrics, getNodeOverview; deleteNode); samples expire after
+    // SCANTOR_NODE_METRICS_RETENTION (0 keeps none: nothing is written, and leftovers expire at once)
+    { collection: 'nodeMetrics', key: { nodeId: 1, at: -1 } },
+    { collection: 'nodeMetrics', key: { at: 1 }, options: { expireAfterSeconds: Math.ceil(config.nodeMetricsRetentionMs / 1000) } },
 
     { collection: 'credentials', key: { spaceId: 1, name: 1 }, options: { unique: true } },
 

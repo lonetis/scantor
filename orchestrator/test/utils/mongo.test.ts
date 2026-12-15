@@ -17,7 +17,7 @@ import { FakeCollection } from '../helpers/fake-collection'
 
 // Indexes of docs/data-model.md §4, the idempotent ensure logic and the schema migrations (§2.3).
 
-const INDEX_CONFIG = { eventsTtlDays: 30, optOutRequestRetentionDays: 90 }
+const INDEX_CONFIG = { eventsTtlDays: 30, optOutRequestRetentionDays: 90, nodeMetricsRetentionMs: 86_400_000 }
 
 describe('indexDefinitions', () => {
   const definitions = indexDefinitions(INDEX_CONFIG)
@@ -119,6 +119,18 @@ describe('indexDefinitions', () => {
     expect(DROP_WHEN_UNDEFINED).toEqual([{ collection: 'optOutRequests', key: { decidedAt: 1 } }])
   })
 
+  it('indexes the node metrics history by node and time and expires it after the retention', () => {
+    expect(keys('nodeMetrics')).toEqual([
+      { key: { nodeId: 1, at: -1 }, options: {} },
+      { key: { at: 1 }, options: { expireAfterSeconds: 86_400 } },
+    ])
+    const ttl = (nodeMetricsRetentionMs: number) =>
+      indexDefinitions({ ...INDEX_CONFIG, nodeMetricsRetentionMs }).find((d) => d.collection === 'nodeMetrics' && !('nodeId' in d.key))?.options
+    // 0 keeps no history: leftovers expire at once
+    expect(ttl(0)).toEqual({ expireAfterSeconds: 0 })
+    expect(ttl(1500)).toEqual({ expireAfterSeconds: 2 })
+  })
+
   it('has no standalone userId index on analyses (data-model decision 2)', () => {
     expect(keys('analyses').map((d) => d.key)).toEqual([
       { scanId: 1, seq: 1 },
@@ -137,6 +149,7 @@ describe('indexDefinitions', () => {
       'analyses',
       'workers',
       'nodes',
+      'nodeMetrics',
       'credentials',
       'uploads',
       'events',
@@ -222,6 +235,15 @@ describe('ensureIndexes', () => {
     ])
   })
 
+  it('applies a changed node metrics retention to the existing TTL with collMod', async () => {
+    const { db, created, commands } = fakeDb({
+      nodeMetrics: [{ key: { _id: 1 } }, { key: { nodeId: 1, at: -1 } }, { key: { at: 1 }, expireAfterSeconds: 86_400 }],
+    })
+    await ensureIndexes(db, { ...INDEX_CONFIG, nodeMetricsRetentionMs: 7 * 86_400_000 }, useLogger('test'))
+    expect(commands).toEqual([{ collMod: 'nodeMetrics', index: { keyPattern: { at: 1 }, expireAfterSeconds: 7 * 86_400 } }])
+    expect(created.nodeMetrics).toBeUndefined()
+  })
+
   it('creates the retention TTL of decided opt-out requests', async () => {
     const { db, created, commands, dropped } = fakeDb({ optOutRequests: requestIndexes([]) })
     await ensureIndexes(db, INDEX_CONFIG, useLogger('test'))
@@ -270,6 +292,7 @@ describe('ensureIndexes', () => {
       groups: 'groups',
       optOuts: 'optOuts',
       optOutRequests: 'optOutRequests',
+      nodeMetrics: 'nodeMetrics',
       authUsers: 'user',
       authApiKeys: 'apikey',
       meta: 'meta',

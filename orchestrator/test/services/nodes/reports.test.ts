@@ -1,15 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { daemonConfigReport, NODE_SUB_REPORT_MAX_BYTES, nodeResolverReport } from '../../../shared/schemas/nodes'
+import { daemonConfigReport, NODE_SUB_REPORT_MAX_BYTES, NODE_WORKER_METRICS_MAX_BYTES, nodeResolverReport } from '../../../shared/schemas/nodes'
 import {
   optOutTransitionEvent,
   parseNodeSubReports,
   parseSubReport,
   resolverFailedStateUpdate,
   resolverTransitionEvent,
+  toMetricsDoc,
   toResolverDoc,
 } from '../../../server/services/nodes/reports'
 import type { NodeOptOutDoc, NodeResolverDoc } from '../../../server/types/documents'
-import { at, DAEMON_CONFIG_REPORT as DAEMON_CONFIG, NODE_ID, RESOLVER_REPORT as RESOLVER, recordingLogger, T0 } from './helpers'
+import {
+  at,
+  DAEMON_CONFIG_REPORT as DAEMON_CONFIG,
+  METRICS_REPORT,
+  NODE_ID,
+  RESOLVER_REPORT as RESOLVER,
+  recordingLogger,
+  T0,
+  workerMetricsReport,
+} from './helpers'
 
 // Daemon-reported sub-reports (docs/nodes.md §6.11, §6.12, §7.1): parsed apart from the heartbeat, leniently (unknown
 // keys stripped, Go null lists accepted, keys optional), at most 64 KiB; a bad sub-report becomes null and a
@@ -203,6 +213,57 @@ describe('parseNodeSubReports', () => {
       daemonConfig: null,
       resolver: null,
     })
+  })
+})
+
+describe('node metrics reports', () => {
+  const INSTANCE = 'engine-a:7d1e'
+  const INVALID = 'node sent an invalid sub-report; stored as null'
+
+  it('stores the metrics with dates and without the format version or an empty helper error', () => {
+    const reports = parseNodeSubReports({ instanceId: INSTANCE, metrics: METRICS_REPORT, info: {} }, NODE_ID, recordingLogger(), at(60))
+    const { v: _version, at: sampled, helper: _helper, ...sections } = METRICS_REPORT
+    expect(reports.metrics).toEqual({ ...sections, at: new Date(sampled), receivedAt: at(60), helper: { state: 'ready' } })
+    expect(reports.metrics?.helper).not.toHaveProperty('error')
+  })
+
+  it('takes the time of the report for a sample without one and keeps a helper error code', () => {
+    const doc = toMetricsDoc({ cpu: { usage: 0.5 }, helper: { state: 'failed', error: 'exited' } }, at(5))
+    expect(doc).toEqual({ cpu: { usage: 0.5 }, helper: { state: 'failed', error: 'exited' }, at: at(5), receivedAt: at(5) })
+  })
+
+  it('passes absent and null metrics through and stores an invalid report as null, logged', () => {
+    const log = recordingLogger()
+    expect(parseNodeSubReports({ instanceId: INSTANCE, info: {} }, NODE_ID, log, at(60))).toMatchObject({ metrics: undefined, workerMetrics: undefined })
+    expect(parseNodeSubReports({ instanceId: INSTANCE, metrics: null, workerMetrics: null, info: {} }, NODE_ID, log, at(60))).toMatchObject({
+      metrics: null,
+      workerMetrics: null,
+    })
+    expect(log.records).toEqual([])
+    const invalid = parseNodeSubReports(
+      { instanceId: INSTANCE, metrics: { memory: { totalBytes: -1 } }, workerMetrics: [{}], info: {} },
+      'metrics-node-1',
+      log,
+      at(60),
+    )
+    expect(invalid).toMatchObject({ metrics: null, workerMetrics: null })
+    expect(log.records.filter((record) => record.msg === INVALID).map((record) => record.fields.kind)).toEqual(['metrics', 'workerMetrics'])
+  })
+
+  it('reads metrics up to 64 KiB and worker metrics up to 1 MiB', () => {
+    const log = recordingLogger()
+    const padded = { ...METRICS_REPORT, padding: 'x'.repeat(NODE_SUB_REPORT_MAX_BYTES) }
+    expect(parseNodeSubReports({ instanceId: INSTANCE, metrics: padded, info: {} }, 'metrics-node-2', log, at(60)).metrics).toBeNull()
+    expect(log.records.at(-1)?.fields).toMatchObject({ kind: 'metrics', maxBytes: NODE_SUB_REPORT_MAX_BYTES })
+
+    // 2000 workers are above 64 KiB, far below 1 MiB.
+    const workers = workerMetricsReport(Array.from({ length: 2000 }, (_, index) => `0b6f6f0e-3c0e-4a6e-9f0e-${String(index).padStart(12, '0')}`))
+    expect(Buffer.byteLength(JSON.stringify(workers))).toBeGreaterThan(NODE_SUB_REPORT_MAX_BYTES)
+    expect(parseNodeSubReports({ instanceId: INSTANCE, workerMetrics: workers, info: {} }, 'metrics-node-2', log, at(60)).workerMetrics).toHaveLength(2000)
+    const oversized = workers.map((worker) => ({ ...worker, padding: 'x'.repeat(600) }))
+    expect(Buffer.byteLength(JSON.stringify(oversized))).toBeGreaterThan(NODE_WORKER_METRICS_MAX_BYTES)
+    expect(parseNodeSubReports({ instanceId: INSTANCE, workerMetrics: oversized, info: {} }, 'metrics-node-3', log, at(60)).workerMetrics).toBeNull()
+    expect(log.records.at(-1)?.fields).toMatchObject({ kind: 'workerMetrics', maxBytes: NODE_WORKER_METRICS_MAX_BYTES })
   })
 })
 

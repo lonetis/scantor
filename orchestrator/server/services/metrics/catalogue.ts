@@ -66,6 +66,24 @@ export const registryGcLastSuccessTimestamp = m.gauge(
 export const optOutRequestsByState = m.gauge('scantor_opt_out_requests', 'Opt-out requests by state', ['state'])
 export const optOutsByKind = m.gauge('scantor_opt_outs', 'Opt-outs by kind', ['kind'])
 export const optOutSubmissions = m.counter('scantor_opt_out_submissions_total', 'Submissions of the opt-out form by outcome', ['outcome'])
+// Node metrics of online nodes as their daemons last reported them (docs/nodes.md §6.13).
+export const nodeCpuUsage = m.gauge('scantor_node_cpu_usage_ratio', 'Share of the CPU time of the host of an online node in use', ['node'])
+export const nodeLoad1 = m.gauge('scantor_node_load1', 'One-minute load average of the host of an online node', ['node'])
+export const nodeMemoryTotal = m.gauge('scantor_node_memory_total_bytes', 'Memory of the host of an online node', ['node'])
+export const nodeMemoryAvailable = m.gauge('scantor_node_memory_available_bytes', 'Available memory of the host of an online node', ['node'])
+export const nodeDiskTotal = m.gauge('scantor_node_disk_total_bytes', 'Size of the Docker storage filesystem of an online node', ['node'])
+export const nodeNetworkReceive = m.gauge(
+  'scantor_node_network_receive_bytes_per_second',
+  'Bytes per second the host network interfaces of an online node received',
+  ['node'],
+)
+export const nodeNetworkTransmit = m.gauge(
+  'scantor_node_network_transmit_bytes_per_second',
+  'Bytes per second the host network interfaces of an online node sent',
+  ['node'],
+)
+export const nodeWorkersCpuCores = m.gauge('scantor_node_workers_cpu_cores', 'CPU cores the worker containers of an online node use', ['node'])
+export const nodeWorkersMemory = m.gauge('scantor_node_workers_memory_bytes', 'Memory the worker containers of an online node use', ['node'])
 export const nodeOptOutApplied = m.gauge(
   'scantor_node_opt_out_applied',
   '1 while an online node enforces the current opt-out list (whatever the enforcement mode), else 0',

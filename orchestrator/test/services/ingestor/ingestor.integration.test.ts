@@ -281,7 +281,7 @@ describe.skipIf(!enabled)('ingestor against MongoDB and RabbitMQ', () => {
     mongo = testMongoClient()
     await mongo.connect()
     db = mongo.db(DATABASE)
-    await ensureIndexes(db, { eventsTtlDays: 30, optOutRequestRetentionDays: 90 }, useLogger('test'))
+    await ensureIndexes(db, { eventsTtlDays: 30, optOutRequestRetentionDays: 90, nodeMetricsRetentionMs: 86_400_000 }, useLogger('test'))
     analyses = db.collection(COLLECTION_NAMES.analyses)
     scans = db.collection<ScanDoc>(COLLECTION_NAMES.scans)
     events = db.collection<EventDoc>(COLLECTION_NAMES.events)

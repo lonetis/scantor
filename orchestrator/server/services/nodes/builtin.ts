@@ -32,6 +32,7 @@ export async function upsertBuiltinNode(keys: Keyring, log: Logger, now = new Da
         lastSeenAt: null,
         daemonConfig: null,
         daemonOverrides: null,
+        metrics: null,
         createdBy: null,
         createdAt: now,
       },

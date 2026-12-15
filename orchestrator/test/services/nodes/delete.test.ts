@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { EventDoc, NodeDoc, ScanDoc, WorkerDoc } from '../../../server/types/documents'
+import type { EventDoc, NodeDoc, NodeMetricsSampleDoc, ScanDoc, WorkerDoc } from '../../../server/types/documents'
 import { FakeCollection } from '../../helpers/fake-collection'
 import { NODE_ID, nodeDoc, recordingLogger, SCAN_ID, scanDoc, USER_ID, workerDoc } from './helpers'
 
@@ -11,8 +11,9 @@ const nodes = new FakeCollection<NodeDoc>('nodes')
 const workers = new FakeCollection<WorkerDoc>('workers')
 const scans = new FakeCollection<ScanDoc>('scans')
 const events = new FakeCollection<EventDoc>('events')
+const nodeMetrics = new FakeCollection<NodeMetricsSampleDoc>('nodeMetrics')
 vi.mock('../../../server/utils/mongo', () => ({
-  useCollections: () => ({ nodes: nodes.asCollection(), workers: workers.asCollection(), scans: scans.asCollection(), events: events.asCollection() }),
+  useCollections: () => ({ nodes: nodes.asCollection(), workers: workers.asCollection(), scans: scans.asCollection(), events: events.asCollection(), nodeMetrics: nodeMetrics.asCollection() }),
 }))
 
 const { deleteNode } = await import('../../../server/services/nodes/admin')
@@ -23,7 +24,7 @@ const WORKER = '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const log = recordingLogger()
 
 beforeEach(async () => {
-  for (const collection of [nodes, workers, scans, events]) collection.docs.length = 0
+  for (const collection of [nodes, workers, scans, events, nodeMetrics]) collection.docs.length = 0
   log.records.length = 0
   await nodes.insertMany([nodeDoc(), nodeDoc({ _id: OTHER_NODE, name: 'scan-eu-2' })])
   await workers.insertOne(workerDoc(WORKER))

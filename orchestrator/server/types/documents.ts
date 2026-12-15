@@ -42,7 +42,7 @@ import type {
   WorkerState,
 } from '#shared/utils/enums'
 import type { NotificationTrigger } from '#shared/utils/notifications'
-import type { DaemonConfigReport, NodeOptOutReportInput, NodeResolverReportInput } from '#shared/schemas/nodes'
+import type { DaemonConfigReport, NodeMetricsReportInput, NodeOptOutReportInput, NodeResolverReportInput } from '#shared/schemas/nodes'
 import type { DaemonOverrideValues, ResolverState } from '#shared/types/nodes'
 
 // MongoDB document types of every scantor collection, including internal fields (docs/data-model.md §4).
@@ -561,9 +561,44 @@ export interface NodeDoc {
    * `node.resolverReady` (docs/nodes.md §6.11.5). Absent or null otherwise.
    */
   resolverFailedState?: ResolverState | null
+  /**
+   * the latest node metrics of a status (docs/nodes.md §6.13); absent on nodes that never reported any, null when the
+   * last report was invalid. Top level, not in `info`, which hello replaces.
+   */
+  metrics?: NodeMetricsDoc | null
   createdBy: string | null
   createdAt: Date
   updatedAt: Date
+}
+
+/** The node metrics of a status as stored (docs/nodes.md §6.13): the report with dates and without its version. */
+export type NodeMetricsDoc = Omit<NodeMetricsReportInput, 'v' | 'at'> & {
+  /** the sample time of the daemon (the time of the report when the daemon did not say) */
+  at: Date
+  receivedAt: Date
+}
+
+/**
+ * `nodeMetrics`: one sample of the node metrics history (docs/data-model.md §4.25), written for every new sample of a
+ * node while SCANTOR_NODE_METRICS_RETENTION is above 0 and expired by a TTL index on `at`. Admin data in no space.
+ */
+export interface NodeMetricsSampleDoc {
+  _id: string
+  nodeId: string
+  /** the sample time on the master's clock */
+  at: Date
+  cpuUsage: number | null
+  load1: number | null
+  memoryTotalBytes: number | null
+  memoryUsedBytes: number | null
+  diskTotalBytes: number | null
+  diskUsedBytes: number | null
+  rxBytesPerSec: number | null
+  txBytesPerSec: number | null
+  workersCpuCores: number | null
+  workersMemoryBytes: number | null
+  /** the node's active workers (assigned … draining) when the sample arrived */
+  activeWorkers: number | null
 }
 
 /** The node resolver part of a daemon report (docs/nodes.md §6.11). */

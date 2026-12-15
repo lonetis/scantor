@@ -90,6 +90,8 @@ export interface Config {
   logFormat: LogFormat
   passkeyRpId: string | null
   nodeStatusIntervalMs: number
+  /** status interval while an admin watches node metrics; 0 = never shorter than nodeStatusIntervalMs */
+  nodeLiveStatusIntervalMs: number
   nodeAssignmentsWaitMs: number
   nodeOfflineAfterMs: number
   nodeMinFreeDiskBytes: number
@@ -98,6 +100,8 @@ export interface Config {
   workerCapAdd: WorkerCapability[]
   tombstoneDays: number
   eventsTtlDays: number
+  /** how long the node metrics history is kept; 0 keeps none */
+  nodeMetricsRetentionMs: number
   exportRetentionDays: number
   bundleRetentionDays: number
   registryGcIntervalMs: number
@@ -491,6 +495,12 @@ const VARIABLES = {
   logFormat: v('SCANTOR_LOG_FORMAT', 'json', oneOf(['json', 'text'])),
   passkeyRpId: v('SCANTOR_PASSKEY_RP_ID', '', z.union([z.literal(''), hostname()]).transform((value) => value || null), true),
   nodeStatusIntervalMs: v('SCANTOR_NODE_STATUS_INTERVAL', '10s', duration(1000)),
+  // 0 or at least 1 s: the daemon samples its host once per status interval, at most every second.
+  nodeLiveStatusIntervalMs: v(
+    'SCANTOR_NODE_LIVE_STATUS_INTERVAL',
+    '2s',
+    duration().pipe(z.number().refine((ms) => ms === 0 || ms >= 1000, 'must be 0 or at least 1s')),
+  ),
   nodeAssignmentsWaitMs: v('SCANTOR_NODE_ASSIGNMENTS_WAIT', '25s', duration(1000).pipe(z.number().max(60_000))),
   nodeOfflineAfterMs: v('SCANTOR_NODE_OFFLINE_AFTER', '60s', duration(5000)),
   nodeMinFreeDiskBytes: v('SCANTOR_NODE_MIN_FREE_DISK', '5GiB', byteSize()),
@@ -499,6 +509,7 @@ const VARIABLES = {
   workerCapAdd: v('SCANTOR_WORKER_CAP_ADD', 'NET_BIND_SERVICE,NET_RAW', capabilities(), true),
   tombstoneDays: v('SCANTOR_TOMBSTONE_DAYS', '7', integer(1, 3650)),
   eventsTtlDays: v('SCANTOR_EVENTS_TTL_DAYS', '30', integer(1, 3650)),
+  nodeMetricsRetentionMs: v('SCANTOR_NODE_METRICS_RETENTION', '24h', duration().pipe(z.number().max(366 * 86_400_000, 'must be at most 366 days'))),
   exportRetentionDays: v('SCANTOR_EXPORT_RETENTION_DAYS', '7', integer(1, 3650)),
   bundleRetentionDays: v('SCANTOR_BUNDLE_RETENTION_DAYS', '7', integer(1, 3650)),
   registryGcIntervalMs: v('SCANTOR_REGISTRY_GC_INTERVAL', '24h', duration()),

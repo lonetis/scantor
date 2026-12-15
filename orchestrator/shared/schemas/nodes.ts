@@ -218,6 +218,14 @@ export const listNodeEventsQuery = z.strictObject({
   limit: qInt(1, MAX_PAGE_LIMIT).optional(),
 })
 
+/** The windows of getNodeMetrics (docs/api.md §4.17). */
+export const NODE_METRICS_WINDOWS = ['15m', '1h', '6h', '24h'] as const
+export type NodeMetricsWindow = (typeof NODE_METRICS_WINDOWS)[number]
+
+export const nodeMetricsQuery = z.strictObject({
+  window: z.enum(NODE_METRICS_WINDOWS).default('1h'),
+})
+
 // ── node API (docs/api.md §7, docs/nodes.md) ────────────────────────────────
 
 const INSTANCE_ID = /^[A-Za-z0-9:._-]{1,200}$/
@@ -436,6 +444,125 @@ export const nodeOptOutReport = z.object({
 })
 export type NodeOptOutReportInput = z.output<typeof nodeOptOutReport>
 
+// ── node metrics (docs/nodes.md §6.13, §7.1) ────────────────────────────────
+// `metrics` and `workerMetrics` of a status are parsed apart like the sub-reports above: every key is optional (a
+// section the daemon did not measure is absent), unknown keys are stripped, and a report above its byte limit or
+// failing these schemas is stored as null (metrics) or ignored (workerMetrics), never a 400. Numbers are finite and
+// at least 0; ratios are clamped to [0, 1].
+
+/** The largest `workerMetrics` list (its JSON) the orchestrator reads; `metrics` uses NODE_SUB_REPORT_MAX_BYTES. */
+export const NODE_WORKER_METRICS_MAX_BYTES = 1_048_576
+/** The most entries of `workerMetrics` (the most workers a status may report). */
+export const NODE_WORKER_METRICS_MAX = 10_000
+/** The most network interfaces of `metrics.network.interfaces`. */
+export const NODE_METRICS_INTERFACES_MAX = 16
+/** A network interface name as Linux allows it (IFNAMSIZ − 1 characters of a safe set). */
+export const NODE_METRICS_INTERFACE_NAME = /^[A-Za-z0-9_.:@-]{1,15}$/
+export const NODE_METRICS_HELPER_STATES = ['disabled', 'starting', 'ready', 'failed'] as const
+
+const metricNumber = () => z.number().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+const metricCount = () => z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+/** A byte count: whole bytes (a fraction is rounded). */
+const metricBytes = () =>
+  z
+    .number()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .transform((value) => Math.round(value))
+    .optional()
+const metricRatio = () =>
+  z
+    .number()
+    .transform((value) => Math.min(1, Math.max(0, value)))
+    .optional()
+
+/** `metrics` of a status: what the daemon measured about its host and its workers (docs/nodes.md §6.13). */
+export const nodeMetricsReport = z.object({
+  v: z.number().int().min(1).optional(),
+  at: z.iso.datetime({ offset: true }).optional(),
+  windowMs: metricCount(),
+  cpu: z
+    .object({ cores: metricCount(), usage: metricRatio(), user: metricRatio(), system: metricRatio(), iowait: metricRatio(), steal: metricRatio() })
+    .optional(),
+  load: z.object({ load1: metricNumber(), load5: metricNumber(), load15: metricNumber() }).optional(),
+  memory: z
+    .object({
+      totalBytes: metricBytes(),
+      availableBytes: metricBytes(),
+      usedBytes: metricBytes(),
+      swapTotalBytes: metricBytes(),
+      swapUsedBytes: metricBytes(),
+    })
+    .optional(),
+  disk: z.object({ totalBytes: metricBytes(), freeBytes: metricBytes(), availBytes: metricBytes() }).optional(),
+  network: z
+    .object({
+      rxBytesPerSec: metricNumber(),
+      txBytesPerSec: metricNumber(),
+      interfaces: z
+        .array(
+          z.object({
+            name: z.string().regex(NODE_METRICS_INTERFACE_NAME),
+            default: z.boolean().default(false),
+            rxBytesPerSec: metricNumber(),
+            txBytesPerSec: metricNumber(),
+          }),
+        )
+        .max(NODE_METRICS_INTERFACES_MAX)
+        .nullish()
+        .transform((list) => list ?? []),
+    })
+    .optional(),
+  workers: z
+    .object({ count: metricCount(), cpuCores: metricNumber(), memoryBytes: metricBytes(), rxBytesPerSec: metricNumber(), txBytesPerSec: metricNumber() })
+    // The daemon leaves out a sum that is zero (a rootless engine reports zeros it did not measure); with no worker
+    // sampled every sum is 0 for certain.
+    .transform((workers) =>
+      workers.count === 0
+        ? {
+            ...workers,
+            cpuCores: workers.cpuCores ?? 0,
+            memoryBytes: workers.memoryBytes ?? 0,
+            rxBytesPerSec: workers.rxBytesPerSec ?? 0,
+            txBytesPerSec: workers.txBytesPerSec ?? 0,
+          }
+        : workers,
+    )
+    .optional(),
+  helper: z
+    .object({
+      state: z.enum(NODE_METRICS_HELPER_STATES),
+      // A fixed code (noImage, createFailed, startFailed, exited, stale, unreadable), never log text; empty means none.
+      error: z
+        .string()
+        .regex(/^([a-z][A-Za-z0-9]{0,63})?$/)
+        .optional(),
+    })
+    .optional()
+    // A helper section of a later daemon (a state this master does not know) drops only itself, never the host's metrics.
+    .catch(undefined),
+})
+export type NodeMetricsReportInput = z.output<typeof nodeMetricsReport>
+
+/** `workerMetrics` of a status: the usage of each running worker container the daemon sampled. */
+export const nodeWorkerMetricsReport = z
+  .array(
+    z.object({
+      workerId: z.string().max(64),
+      at: z.iso.datetime({ offset: true }),
+      cpuCores: metricNumber(),
+      memoryBytes: metricBytes(),
+      memoryLimitBytes: metricBytes(),
+      rxBytesPerSec: metricNumber(),
+      txBytesPerSec: metricNumber(),
+      pids: metricCount(),
+    }),
+  )
+  .max(NODE_WORKER_METRICS_MAX)
+  .nullable()
+  .transform((list) => list ?? [])
+export type NodeWorkerMetricsReportInput = z.output<typeof nodeWorkerMetricsReport>
+
 export const nodeHelloBody = z.strictObject({
   instanceId: instanceIdSchema,
   version: VERSION,
@@ -529,6 +656,10 @@ export const nodeStatusBody = z.strictObject({
   workers: z.array(nodeWorkerReport).max(10_000).nullable().default([]),
   /** daemonConfigReport, parsed apart (above) */
   daemonConfig: z.unknown().optional(),
+  /** nodeMetricsReport, parsed apart (above) */
+  metrics: z.unknown().optional(),
+  /** nodeWorkerMetricsReport, parsed apart (above) */
+  workerMetrics: z.unknown().optional(),
 })
 export type NodeStatusBody = z.infer<typeof nodeStatusBody>
 

@@ -1,10 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NodeHelloBody, NodeStatusBody } from '../../../shared/schemas/nodes'
 import type { NodeConfigSettings } from '../../../server/services/nodes/hello'
-import type { EventDoc, NodeDoc, WorkerDoc } from '../../../server/types/documents'
+import type { EventDoc, NodeDoc, NodeMetricsSampleDoc, WorkerDoc } from '../../../server/types/documents'
 import type { NodePrincipal } from '../../../server/utils/principal'
 import { FakeCollection } from '../../helpers/fake-collection'
-import { DAEMON_CONFIG_REPORT, daemonConfigDoc, NODE_ID, nodeDoc, RESOLVER_REPORT, recordingLogger, T0, USER_ID } from './helpers'
+import {
+  DAEMON_CONFIG_REPORT,
+  daemonConfigDoc,
+  METRICS_REPORT,
+  NODE_ID,
+  nodeDoc,
+  RESOLVER_REPORT,
+  recordingLogger,
+  T0,
+  USER_ID,
+  workerDoc,
+  workerMetricsReport,
+} from './helpers'
 
 // Hello and status with the daemon-reported sub-reports (docs/api.md §7.1, §7.3, docs/nodes.md §6.11, §6.12) against an
 // in-memory node store: hello stores the instance's daemon configuration and resolver state and ends the overrides
@@ -17,12 +29,21 @@ import { DAEMON_CONFIG_REPORT, daemonConfigDoc, NODE_ID, nodeDoc, RESOLVER_REPOR
 const nodes = new FakeCollection<NodeDoc>('nodes')
 const events = new FakeCollection<EventDoc>('events')
 const workers = new FakeCollection<WorkerDoc>('workers')
+const nodeMetrics = new FakeCollection<NodeMetricsSampleDoc>('nodeMetrics')
 vi.mock('../../../server/utils/mongo', () => ({
-  useCollections: () => ({ nodes: nodes.asCollection(), events: events.asCollection(), workers: workers.asCollection() }),
+  useCollections: () => ({
+    nodes: nodes.asCollection(),
+    events: events.asCollection(),
+    workers: workers.asCollection(),
+    nodeMetrics: nodeMetrics.asCollection(),
+  }),
 }))
 
 const { handleHello } = await import('../../../server/services/nodes/hello')
 const { handleStatus } = await import('../../../server/services/nodes/status')
+const { markNodeMetricsWatched, resetNodeMetricsWatch } = await import('../../../server/services/nodes/live')
+const { clearWorkerMetrics, getWorkerMetrics } = await import('../../../server/services/nodes/worker-metrics')
+const { toApiNode } = await import('../../../server/services/nodes/mappers')
 
 const OLD = 'engine-a:7d1e'
 const NEW = 'engine-a:8f2a'
@@ -365,5 +386,101 @@ describe('opt-out table reports', () => {
     await handleHello(principal, hello(NEW), config, recordingLogger())
     await handleStatus(stored(), status(NEW, { optOut: optOutIn('applied') }), settings, recordingLogger())
     expect(optOutEvents()).toEqual(['node.optOutFailed'])
+  })
+})
+
+describe('node metrics', () => {
+  const W1 = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d'
+  const W2 = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e'
+  const STRANGER = '3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f'
+  const metricsSettings = { ...settings, nodeLiveStatusIntervalMs: 2000, nodeMetricsRetentionMs: 86_400_000 }
+  const withMetrics = (metrics: unknown, workerMetrics?: unknown): NodeStatusBody => ({
+    ...status(OLD),
+    metrics,
+    ...(workerMetrics !== undefined ? { workerMetrics } : {}),
+  })
+
+  beforeEach(() => {
+    workers.docs.length = 0
+    nodeMetrics.docs.length = 0
+    clearWorkerMetrics()
+    resetNodeMetricsWatch()
+  })
+
+  it('stores the latest metrics on the node and a history sample per new sample', async () => {
+    await workers.insertMany([workerDoc(W1), workerDoc(W2, { state: 'pulling' })])
+    await handleStatus(stored(), withMetrics(METRICS_REPORT), metricsSettings, recordingLogger())
+    const node = stored()
+    expect(node.metrics).toMatchObject({ at: new Date(METRICS_REPORT.at), cpu: { usage: 0.42 }, helper: { state: 'ready' } })
+    expect(node.metrics?.receivedAt.getTime()).toBeGreaterThan(T0.getTime())
+    expect(node.info).not.toHaveProperty('metrics')
+    expect(toApiNode(node, 2).metrics).toMatchObject({ at: METRICS_REPORT.at, memory: { usedBytes: 16 * 1024 ** 3 } })
+    expect(nodeMetrics.docs).toEqual([
+      expect.objectContaining({ nodeId: NODE_ID, cpuUsage: 0.42, memoryUsedBytes: 16 * 1024 ** 3, diskUsedBytes: 600 * 1024 ** 3, activeWorkers: 2 }),
+    ])
+    // The clock offset of the status (3 ms) moves the sample onto the master's clock.
+    expect(nodeMetrics.docs[0]?.at).toEqual(new Date(Date.parse(METRICS_REPORT.at) + 3))
+
+    // The same sample again (a status after a local change), then a newer one.
+    await handleStatus(stored(), withMetrics(METRICS_REPORT), metricsSettings, recordingLogger())
+    expect(nodeMetrics.docs).toHaveLength(1)
+    await handleStatus(stored(), withMetrics({ ...METRICS_REPORT, at: '2026-10-21T10:00:08.000Z', cpu: { usage: 0.5 } }), metricsSettings, recordingLogger())
+    expect(nodeMetrics.docs.map((doc) => doc.cpuUsage)).toEqual([0.42, 0.5])
+    expect(stored().metrics?.cpu).toEqual({ usage: 0.5 })
+  })
+
+  it('keeps the stored metrics when a status carries none, and stores an invalid report as null without failing the heartbeat', async () => {
+    await handleStatus(stored(), withMetrics(METRICS_REPORT), metricsSettings, recordingLogger())
+    const before = stored().metrics
+    await handleStatus(stored(), status(OLD), metricsSettings, recordingLogger())
+    expect(stored().metrics).toEqual(before)
+
+    const log = recordingLogger()
+    const response = await handleStatus(stored(), withMetrics({ cpu: { usage: 'busy' } }), metricsSettings, log)
+    expect(response.rev).toBe(42)
+    expect(stored().metrics).toBeNull()
+    expect(stored().state).toBe('online')
+    expect(nodeMetrics.docs).toHaveLength(1)
+    expect(log.records.find((record) => record.msg === 'node sent an invalid sub-report; stored as null')?.fields.kind).toBe('metrics')
+    expect(toApiNode(stored(), 0).metrics).toBeNull()
+  })
+
+  it('keeps no history while the retention is 0', async () => {
+    await handleStatus(stored(), withMetrics(METRICS_REPORT), { ...metricsSettings, nodeMetricsRetentionMs: 0 }, recordingLogger())
+    expect(stored().metrics).not.toBeNull()
+    expect(nodeMetrics.docs).toEqual([])
+  })
+
+  it('stores nothing for an instance that lost the lease', async () => {
+    const error = await handleStatus(stored(), { ...withMetrics(METRICS_REPORT), instanceId: NEW }, metricsSettings, recordingLogger()).then(
+      () => null,
+      (caught: unknown) => caught as { code?: string },
+    )
+    expect(error?.code).toBe('nodeInstanceConflict')
+    expect(stored()).not.toHaveProperty('metrics')
+    expect(nodeMetrics.docs).toEqual([])
+  })
+
+  it('a hello leaves the stored metrics alone', async () => {
+    await handleStatus(stored(), withMetrics(METRICS_REPORT), metricsSettings, recordingLogger())
+    await handleHello(principal, hello(NEW), config, recordingLogger())
+    expect(stored().metrics).toMatchObject({ cpu: { usage: 0.42 } })
+  })
+
+  it('keeps the worker metrics of the workers assigned to the node', async () => {
+    await workers.insertMany([workerDoc(W1), workerDoc(W2, { nodeId: '9c8b7a6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d' })])
+    await handleStatus(stored(), withMetrics(METRICS_REPORT, workerMetricsReport([W1, W2, STRANGER])), metricsSettings, recordingLogger())
+    expect(getWorkerMetrics(W1, NODE_ID)).toMatchObject({ cpuCores: 0.5, pids: 12 })
+    expect(getWorkerMetrics(W2, NODE_ID)).toBeNull()
+    expect(getWorkerMetrics(STRANGER, NODE_ID)).toBeNull()
+  })
+
+  it('asks for the live interval while node metrics are watched', async () => {
+    expect((await handleStatus(stored(), status(OLD), metricsSettings, recordingLogger())).nextStatusMs).toBe(10_000)
+    markNodeMetricsWatched()
+    expect((await handleStatus(stored(), status(OLD), metricsSettings, recordingLogger())).nextStatusMs).toBe(2000)
+    expect((await handleStatus(stored(), status(OLD), { ...metricsSettings, nodeLiveStatusIntervalMs: 0 }, recordingLogger())).nextStatusMs).toBe(10_000)
+    resetNodeMetricsWatch()
+    expect((await handleStatus(stored(), status(OLD), metricsSettings, recordingLogger())).nextStatusMs).toBe(10_000)
   })
 })

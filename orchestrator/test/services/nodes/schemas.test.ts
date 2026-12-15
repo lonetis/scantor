@@ -6,13 +6,18 @@ import {
   nodeAssignmentsQuery,
   nodeFormSchema,
   nodeHelloBody,
+  nodeMetricsQuery,
+  nodeMetricsReport,
   nodeOptOutReport,
   nodeResolverReport,
   nodeStatusBody,
+  nodeWorkerMetricsReport,
   updateNodeBody,
   updateNodeDaemonOverridesBody,
   workerLogsBody,
 } from '../../../shared/schemas/nodes'
+import { readRepoFile } from '../../helpers/repo'
+import { METRICS_REPORT, workerMetricsReport } from './helpers'
 
 // Request schemas of the node API and node administration (docs/api.md §4.17, §7): the docs/api.md examples parse,
 // unknown keys are rejected, the built-in node's name is reserved.
@@ -149,6 +154,94 @@ describe('daemon-reported opt-out table (info.optOut)', () => {
   })
 })
 
+describe('node metrics (metrics and workerMetrics of a status)', () => {
+  it('parses a report with every section; the format version is read and the rest kept', () => {
+    expect(nodeMetricsReport.parse(METRICS_REPORT)).toEqual(METRICS_REPORT)
+  })
+
+  it('lets a status carry anything under both keys, so a bad report never fails the heartbeat', () => {
+    for (const metrics of [METRICS_REPORT, { cpu: { usage: 'high' } }, null, 7, []]) {
+      expect(nodeStatusBody.safeParse({ ...STATUS, metrics }).success).toBe(true)
+    }
+    for (const workerMetrics of [workerMetricsReport(['w1']), [{ workerId: 1 }], null, 'x']) {
+      expect(nodeStatusBody.safeParse({ ...STATUS, workerMetrics }).success).toBe(true)
+    }
+    // Only a status carries them; hello stays strict.
+    expect(nodeHelloBody.safeParse({ ...HELLO, metrics: METRICS_REPORT }).success).toBe(false)
+    expect(nodeStatusBody.safeParse({ ...STATUS, info: { ...STATUS.info, metrics: METRICS_REPORT } }).success).toBe(false)
+  })
+
+  it('is lenient: every section and key is optional, unknown keys are stripped and a null interface list is empty', () => {
+    expect(nodeMetricsReport.parse({})).toEqual({})
+    expect(nodeMetricsReport.parse({ at: METRICS_REPORT.at, cpu: { cores: 4 } })).toEqual({ at: METRICS_REPORT.at, cpu: { cores: 4 } })
+    const parsed = nodeMetricsReport.parse({ v: 2, gpu: { count: 1 }, cpu: { usage: 0.5, nice: 0.1 }, network: { interfaces: null } })
+    expect(parsed).toEqual({ v: 2, cpu: { usage: 0.5 }, network: { interfaces: [] } })
+    expect(nodeMetricsReport.parse({ network: { rxBytesPerSec: 1, interfaces: [{ name: 'eth0' }] } }).network?.interfaces).toEqual([
+      { name: 'eth0', default: false },
+    ])
+  })
+
+  it('clamps ratios to [0, 1] and rounds byte counts to whole bytes', () => {
+    expect(nodeMetricsReport.parse({ cpu: { usage: 1.0000001, user: -0.01, steal: 0.25 } }).cpu).toEqual({ usage: 1, user: 0, steal: 0.25 })
+    expect(nodeMetricsReport.parse({ memory: { totalBytes: 1024.4, usedBytes: 511.5 }, workers: { memoryBytes: 0.2, cpuCores: 0.25 } })).toEqual({
+      memory: { totalBytes: 1024, usedBytes: 512 },
+      workers: { memoryBytes: 0, cpuCores: 0.25 },
+    })
+    expect(nodeWorkerMetricsReport.parse([{ workerId: 'w', at: '2026-10-21T10:00:00Z', memoryBytes: 10.7, memoryLimitBytes: 2.2 }])).toEqual([
+      { workerId: 'w', at: '2026-10-21T10:00:00Z', memoryBytes: 11, memoryLimitBytes: 2 },
+    ])
+  })
+
+  it('refuses negative numbers, fractional counts, bad interface names and too many interfaces', () => {
+    const refused = [
+      { memory: { totalBytes: -1 } },
+      { load: { load1: -0.5 } },
+      { cpu: { cores: 1.5 } },
+      { workers: { count: 2.5 } },
+      { windowMs: -10 },
+      { at: 'yesterday' },
+      { network: { interfaces: [{ name: 'eth0; rm -rf /' }] } },
+      { network: { interfaces: [{ name: 'a-very-long-interface-name' }] } },
+      { network: { interfaces: Array.from({ length: 17 }, (_, index) => ({ name: `eth${index}` })) } },
+      { cpu: 'busy' },
+    ]
+    for (const report of refused) expect(nodeMetricsReport.safeParse(report).success, JSON.stringify(report)).toBe(false)
+    expect(nodeMetricsReport.parse({ helper: { state: 'failed', error: 'createFailed' } }).helper).toEqual({ state: 'failed', error: 'createFailed' })
+  })
+
+  it('drops only a helper section it does not understand, keeping the host metrics', () => {
+    for (const helper of [{ state: 'exploded' }, { state: '' }, { error: 'noImage' }, { state: 'failed', error: 'docker: no such image' }]) {
+      const parsed = nodeMetricsReport.parse({ memory: { totalBytes: 1024, availableBytes: 512 }, helper })
+      expect(parsed.helper, JSON.stringify(helper)).toBeUndefined()
+      expect(parsed.memory).toEqual({ totalBytes: 1024, availableBytes: 512 })
+    }
+  })
+
+  it('reads the missing sums of an idle node as 0 and keeps them unknown while workers were sampled', () => {
+    expect(nodeMetricsReport.parse({ workers: { count: 0 } }).workers).toEqual({ count: 0, cpuCores: 0, memoryBytes: 0, rxBytesPerSec: 0, txBytesPerSec: 0 })
+    expect(nodeMetricsReport.parse({ workers: { count: 2, memoryBytes: 2048 } }).workers).toEqual({ count: 2, memoryBytes: 2048 })
+  })
+
+  it('parses worker metrics with every key but workerId and at optional, at most 10000 entries', () => {
+    const report = workerMetricsReport(['9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'])
+    expect(nodeWorkerMetricsReport.parse(report)).toEqual(report)
+    expect(nodeWorkerMetricsReport.parse([{ workerId: 'w', at: '2026-10-21T10:00:00Z', extra: 1 }])).toEqual([{ workerId: 'w', at: '2026-10-21T10:00:00Z' }])
+    expect(nodeWorkerMetricsReport.parse(null)).toEqual([])
+    expect(nodeWorkerMetricsReport.safeParse([{ workerId: 'w' }]).success).toBe(false)
+    expect(nodeWorkerMetricsReport.safeParse([{ workerId: 'w', at: '2026-10-21T10:00:00Z', pids: -1 }]).success).toBe(false)
+    const many = Array.from({ length: 10_001 }, (_, index) => ({ workerId: `w${index}`, at: '2026-10-21T10:00:00Z' }))
+    expect(nodeWorkerMetricsReport.safeParse(many).success).toBe(false)
+    expect(nodeWorkerMetricsReport.safeParse(many.slice(1)).success).toBe(true)
+  })
+
+  it('reads a history window of 15m, 1h, 6h or 24h, 1h by default', () => {
+    expect(nodeMetricsQuery.parse({})).toEqual({ window: '1h' })
+    expect(nodeMetricsQuery.parse({ window: '24h' })).toEqual({ window: '24h' })
+    expect(nodeMetricsQuery.safeParse({ window: '2h' }).success).toBe(false)
+    expect(nodeMetricsQuery.safeParse({ window: '1h', step: '1m' }).success).toBe(false)
+  })
+})
+
 describe('node administration bodies', () => {
   it('fills the defaults of createNode', () => {
     expect(createNodeBody.parse({ name: 'scan-eu-1' })).toEqual({ name: 'scan-eu-1', pool: 'shared', labels: {} })
@@ -203,5 +296,20 @@ describe('node administration bodies', () => {
     expect(listNodeEventsQuery.parse({ type: 'worker.' })).toEqual({ type: 'worker.' })
     expect(listNodeEventsQuery.parse({ type: 'node.instanceConflict' })).toEqual({ type: 'node.instanceConflict' })
     expect(listNodeEventsQuery.safeParse({ type: '$where' }).success).toBe(false)
+  })
+})
+
+// The daemon's own example (internal/api/testdata/examples.json, which mirrors docs/api.md §7.3 and which the Go
+// round trip checks against the wire types) must pass the master's schemas unchanged: the one place where the two
+// halves of the node metrics contract meet in a unit test.
+describe('the daemon example of a status', () => {
+  const example = (JSON.parse(readRepoFile('internal/api/testdata/examples.json')) as Record<string, Record<string, unknown>>).NodeStatusRequest!
+
+  it('is a valid status whose metrics and worker metrics parse without loss', () => {
+    expect(nodeStatusBody.safeParse(example).success).toBe(true)
+    expect(example.metrics).toBeDefined()
+    expect(nodeMetricsReport.parse(example.metrics)).toEqual(example.metrics)
+    expect(example.workerMetrics).toBeDefined()
+    expect(nodeWorkerMetricsReport.parse(example.workerMetrics)).toEqual(example.workerMetrics)
   })
 })

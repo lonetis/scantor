@@ -227,3 +227,38 @@ export function scanDoc(overrides: Partial<ScanDoc> = {}): ScanDoc {
     ...overrides,
   }
 }
+
+/** A node metrics report (`metrics` of a status, docs/nodes.md §6.13) with every section. */
+export const METRICS_REPORT = {
+  v: 1,
+  at: '2026-10-21T09:59:58.000Z',
+  windowMs: 10000,
+  cpu: { cores: 16, usage: 0.42, user: 0.3, system: 0.1, iowait: 0.01, steal: 0 },
+  load: { load1: 1.2, load5: 0.9, load15: 0.7 },
+  memory: { totalBytes: 64 * 1024 ** 3, availableBytes: 48 * 1024 ** 3, usedBytes: 16 * 1024 ** 3, swapTotalBytes: 0, swapUsedBytes: 0 },
+  disk: { totalBytes: 1000 * 1024 ** 3, freeBytes: 400 * 1024 ** 3, availBytes: 350 * 1024 ** 3 },
+  network: {
+    rxBytesPerSec: 125000,
+    txBytesPerSec: 64000,
+    interfaces: [
+      { name: 'eth0', default: true, rxBytesPerSec: 120000, txBytesPerSec: 60000 },
+      { name: 'wg0', default: false, rxBytesPerSec: 5000, txBytesPerSec: 4000 },
+    ],
+  },
+  workers: { count: 2, cpuCores: 1.5, memoryBytes: 2 * 1024 ** 3, rxBytesPerSec: 90000, txBytesPerSec: 30000 },
+  helper: { state: 'ready', error: '' },
+}
+
+/** Worker metrics of a status (`workerMetrics`). */
+export function workerMetricsReport(workerIds: string[], at = '2026-10-21T09:59:55.000Z') {
+  return workerIds.map((workerId, index) => ({
+    workerId,
+    at,
+    cpuCores: 0.5 + index,
+    memoryBytes: 256 * MiB,
+    memoryLimitBytes: 512 * MiB,
+    rxBytesPerSec: 1000,
+    txBytesPerSec: 500,
+    pids: 12,
+  }))
+}

@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'listNodes',
     summary: 'List nodes',
     description:
-      'Admin only. Lists every compute node (the built-in node first, then by name) with state (pending, online, offline, revoked), cordon flag, pool, labels, reported capacity (CPUs, memory, free disk, DinD mode, max workers), node resolver state (info.resolver), opt-out table (info.optOut), version, last contact and the number of active workers. Filter by state or pool; include=daemonConfig adds the daemon configuration of every node (values, their sources, daemon overrides and whether the daemon applied them). Use it to see why workers stay pending (no online node with capacity, wrong pool or architecture), which nodes are offline or whose node resolver fails.',
+      'Admin only. Lists every compute node (the built-in node first, then by name) with state (pending, online, offline, revoked), cordon flag, pool, labels, reported capacity (CPUs, memory, free disk, DinD mode, max workers), node resolver state (info.resolver), opt-out table (info.optOut), latest node metrics (CPU, memory, disk and network usage), version, last contact and the number of active workers. Filter by state or pool; include=daemonConfig adds the daemon configuration of every node (values, their sources, daemon overrides and whether the daemon applied them). Use it to see why workers stay pending (no online node with capacity, wrong pool or architecture), which nodes are offline or whose node resolver fails.',
     'x-scantor-scope': 'admin',
     'x-mcp': true,
     'x-admin-only': true,
@@ -39,7 +39,7 @@ defineRouteMeta({
             description: 'A compute node (docs/data-model.md §4.8) without its token hash; activeWorkers counts workers in states assigned … draining.',
             required: [
               'id', 'name', 'builtIn', 'state', 'endpointProfile', 'tokenPrefix', 'tokenRotatedAt', 'pool', 'labels', 'maxWorkers', 'cordoned',
-              'instance', 'info', 'assignmentsRev', 'lastSeenAt', 'createdBy', 'activeWorkers', 'createdAt', 'updatedAt',
+              'instance', 'info', 'assignmentsRev', 'lastSeenAt', 'createdBy', 'activeWorkers', 'metrics', 'createdAt', 'updatedAt',
             ],
             properties: {
               id: { type: 'string', format: 'uuid' },
@@ -207,8 +207,94 @@ defineRouteMeta({
                   reportedAt: { type: 'string', format: 'date-time' },
                 },
               },
+              metrics: {
+                anyOf: [{ $ref: '#/components/schemas/NodeMetrics' }, { type: 'null' }],
+                description: 'the latest node metrics; null until a daemon that measures them reported, or when its report was invalid',
+              },
               createdAt: { type: 'string', format: 'date-time' },
               updatedAt: { type: 'string', format: 'date-time' },
+            },
+          },
+          NodeMetrics: {
+            type: 'object',
+            description:
+              'What a node daemon measured about its host and its workers with its latest status (docs/nodes.md §6.13). A section is absent when the daemon did not measure it (an older daemon, a setup that hides it, or the first sample, which has no CPU shares and no rates); windowMs is the span of the CPU shares, every rate is per second (network rates between two samples of the metrics helper, worker rates between two stats samples of a container), ratios lie between 0 and 1.',
+            required: ['at', 'receivedAt'],
+            properties: {
+              at: { type: 'string', format: 'date-time', description: 'the sample time (daemon clock)' },
+              receivedAt: { type: 'string', format: 'date-time', description: 'when the orchestrator received it' },
+              windowMs: { type: 'integer', description: 'the span of the CPU shares: the time since the daemon’s previous pass' },
+              cpu: {
+                type: 'object',
+                properties: {
+                  cores: { type: 'integer' },
+                  usage: { type: 'number', minimum: 0, maximum: 1 },
+                  user: { type: 'number', minimum: 0, maximum: 1 },
+                  system: { type: 'number', minimum: 0, maximum: 1 },
+                  iowait: { type: 'number', minimum: 0, maximum: 1 },
+                  steal: { type: 'number', minimum: 0, maximum: 1 },
+                },
+              },
+              load: { type: 'object', properties: { load1: { type: 'number' }, load5: { type: 'number' }, load15: { type: 'number' } } },
+              memory: {
+                type: 'object',
+                properties: {
+                  totalBytes: { type: 'integer' },
+                  availableBytes: { type: 'integer' },
+                  usedBytes: { type: 'integer' },
+                  swapTotalBytes: { type: 'integer' },
+                  swapUsedBytes: { type: 'integer' },
+                },
+              },
+              disk: {
+                type: 'object',
+                description: 'the filesystem of Docker storage',
+                properties: { totalBytes: { type: 'integer' }, freeBytes: { type: 'integer' }, availBytes: { type: 'integer' } },
+              },
+              network: {
+                type: 'object',
+                description: 'the host network, read by the metrics helper',
+                required: ['interfaces'],
+                properties: {
+                  rxBytesPerSec: { type: 'number' },
+                  txBytesPerSec: { type: 'number' },
+                  interfaces: {
+                    type: 'array',
+                    maxItems: 16,
+                    description: 'default-route interfaces first',
+                    items: {
+                      type: 'object',
+                      required: ['name', 'default'],
+                      properties: {
+                        name: { type: 'string', pattern: '^[A-Za-z0-9_.:@-]{1,15}$' },
+                        default: { type: 'boolean', description: 'carries a default route' },
+                        rxBytesPerSec: { type: 'number' },
+                        txBytesPerSec: { type: 'number' },
+                      },
+                    },
+                  },
+                },
+              },
+              workers: {
+                type: 'object',
+                description: 'the sum over the running worker containers of the node',
+                properties: {
+                  count: { type: 'integer' },
+                  cpuCores: { type: 'number' },
+                  memoryBytes: { type: 'integer' },
+                  rxBytesPerSec: { type: 'number' },
+                  txBytesPerSec: { type: 'number' },
+                },
+              },
+              helper: {
+                type: 'object',
+                description: 'the metrics helper of the node',
+                required: ['state'],
+                properties: {
+                  state: { type: 'string', enum: ['disabled', 'starting', 'ready', 'failed'] },
+                  error: { type: 'string', description: 'a code: noImage, createFailed, startFailed, exited, stale or unreadable' },
+                },
+              },
             },
           },
           NodeJoin: {

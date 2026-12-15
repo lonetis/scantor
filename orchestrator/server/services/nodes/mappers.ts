@@ -1,13 +1,14 @@
 import type { ScantorError } from '#shared/types/common'
 import type { Event } from '#shared/types/events'
-import type { DaemonConfigValues, Node, NodeDaemonConfig, NodeInfo, NodeOptOutReport } from '#shared/types/nodes'
+import type { DaemonConfigValues, Node, NodeDaemonConfig, NodeInfo, NodeMetrics, NodeOptOutReport } from '#shared/types/nodes'
 import type { Worker } from '#shared/types/workers'
-import type { EventDoc, NodeDoc, NodeOptOutDoc, ScantorErrorDoc, WorkerDoc } from '../../types/documents'
+import type { EventDoc, NodeDoc, NodeMetricsDoc, NodeOptOutDoc, ScantorErrorDoc, WorkerDoc } from '../../types/documents'
 import { isoDate, isoDateOrNull } from '../../utils/serialize'
 import { instanceDaemonConfig, instanceOverrides } from './overrides'
 
-// API representations of the node area (docs/api.md §2): `Node` (− tokenHash, instance.id; + activeWorkers, and the
-// daemon configuration on request), `Worker` (− spec.specHash; + node {id, name}, scan {id, name}) and `Event`.
+// API representations of the node area (docs/api.md §2): `Node` (− tokenHash, instance.id; + activeWorkers, the
+// latest node metrics, and the daemon configuration on request), `Worker` (− spec.specHash; + node {id, name}, scan
+// {id, name}) and `Event`.
 
 /** `info.optOut` of a node (docs/nodes.md §9.4). */
 export function toApiNodeOptOut(doc: NodeOptOutDoc): NodeOptOutReport {
@@ -22,6 +23,12 @@ export function toApiNodeOptOut(doc: NodeOptOutDoc): NodeOptOutReport {
     networks: doc.networks,
     since: isoDate(doc.since),
   }
+}
+
+/** `Node.metrics` (docs/nodes.md §6.13): the stored report with ISO timestamps; absent sections stay absent. */
+export function toApiNodeMetrics(doc: NodeMetricsDoc): NodeMetrics {
+  const { at, receivedAt, ...sections } = doc
+  return { at: isoDate(at), receivedAt: isoDate(receivedAt), ...sections }
 }
 
 /** The sub-reports keep their absence (an older daemon) apart from null (an invalid report). */
@@ -87,6 +94,7 @@ export function toApiNode(doc: NodeDoc, activeWorkers: number, options: ApiNodeO
     createdBy: doc.createdBy ?? null,
     activeWorkers,
     ...(options.daemonConfig ? { daemonConfig: toApiDaemonConfig(doc) } : {}),
+    metrics: doc.metrics ? toApiNodeMetrics(doc.metrics) : null,
     createdAt: isoDate(doc.createdAt),
     updatedAt: isoDate(doc.updatedAt),
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type NodeMetricsDoc, nodeGaugeSamples } from '../../../server/services/metrics/collect'
+import { type NodeGaugeDoc, nodeGaugeSamples } from '../../../server/services/metrics/collect'
 
 // The per-node gauges of /api/metrics (docs/deployment.md §13.1): heartbeat age, free disk, capacity (min of the
 // reported value and the admin worker limit), the node resolver gauges of online nodes and whether a node enforces the
@@ -7,7 +7,7 @@ import { type NodeMetricsDoc, nodeGaugeSamples } from '../../../server/services/
 
 const NOW = Date.parse('2026-10-21T10:01:00.000Z')
 
-function node(name: string, overrides: Partial<NodeMetricsDoc> = {}): NodeMetricsDoc {
+function node(name: string, overrides: Partial<NodeGaugeDoc> = {}): NodeGaugeDoc {
   return {
     name,
     state: 'online',
@@ -57,9 +57,48 @@ describe('nodeGaugeSamples', () => {
   })
 })
 
+describe('the node metrics gauges', () => {
+  const metrics = {
+    cpu: { usage: 0.42 },
+    load: { load1: 1.5 },
+    memory: { totalBytes: 64, availableBytes: 48 },
+    disk: { totalBytes: 1000 },
+    network: { rxBytesPerSec: 125, txBytesPerSec: 64 },
+    workers: { cpuCores: 1.5, memoryBytes: 2 },
+  }
+
+  it('samples what online nodes last reported, each value only when measured', () => {
+    const samples = nodeGaugeSamples(
+      [
+        node('full', { metrics }),
+        node('partial', { metrics: { cpu: { usage: 0.1 }, memory: { totalBytes: 8 } } }),
+        node('offline', { state: 'offline', metrics }),
+        node('invalid-report', { metrics: null }),
+        node('old-daemon'),
+      ],
+      NOW,
+    )
+    expect(samples.cpuUsage).toEqual([
+      [{ node: 'full' }, 0.42],
+      [{ node: 'partial' }, 0.1],
+    ])
+    expect(samples.memoryTotal).toEqual([
+      [{ node: 'full' }, 64],
+      [{ node: 'partial' }, 8],
+    ])
+    expect(samples.load1).toEqual([[{ node: 'full' }, 1.5]])
+    expect(samples.memoryAvailable).toEqual([[{ node: 'full' }, 48]])
+    expect(samples.diskTotal).toEqual([[{ node: 'full' }, 1000]])
+    expect(samples.networkReceive).toEqual([[{ node: 'full' }, 125]])
+    expect(samples.networkTransmit).toEqual([[{ node: 'full' }, 64]])
+    expect(samples.workersCpuCores).toEqual([[{ node: 'full' }, 1.5]])
+    expect(samples.workersMemory).toEqual([[{ node: 'full' }, 2]])
+  })
+})
+
 describe('the opt-out gauge', () => {
   const optOut = (state: 'applied' | 'failed' | 'disabled', revision: number | null) => ({ state, revision })
-  const withTable = (name: string, table: ReturnType<typeof optOut> | null | undefined, overrides: Partial<NodeMetricsDoc> = {}) =>
+  const withTable = (name: string, table: ReturnType<typeof optOut> | null | undefined, overrides: Partial<NodeGaugeDoc> = {}) =>
     node(name, { info: { diskFreeBytes: 1, maxWorkers: 1, ...(table !== undefined ? { optOut: table } : {}) }, ...overrides })
 
   it('is 1 for online nodes that enforce the required revision, whatever the mode, and 0 otherwise', () => {

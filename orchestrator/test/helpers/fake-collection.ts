@@ -3,8 +3,10 @@ import type { Collection, Document } from 'mongodb'
 // A small in-memory stand-in for a MongoDB collection, covering the query and update subset the foundation code
 // uses (equality and comparison operators, $and/$or, $in/$nin, $exists, $type, $regex/$options, $elemMatch,
 // array-contains equality; $set/$setOnInsert/$inc/$unset/$addToSet/$pull with `$[name]` array filters and pipeline $set
-// with $add/$ifNull; partial unique indexes). Unit tests use it instead of a database. Dotted paths of filters do not
-// traverse arrays (use $elemMatch); those of inclusion projections do, element by element, like MongoDB.
+// with $add/$ifNull; partial unique indexes; aggregations of $match, $group with $sum/$avg/$min/$max/$first, $sort and
+// $limit over the expressions $floor/$divide/$multiply/$toLong). Unit tests use it instead of a database. Dotted paths
+// of filters do not traverse arrays (use $elemMatch); those of inclusion projections do, element by element, like
+// MongoDB.
 
 type Doc = Record<string, unknown>
 
@@ -135,6 +137,73 @@ function evaluate(doc: Doc, expression: unknown): unknown {
     if (operator?.startsWith('$')) throw new Error(`fake collection: unsupported expression ${operator}`)
   }
   return expression
+}
+
+/** An aggregation expression: a field path, an operator of the supported subset, a sub-document or a literal. */
+function aggregateValue(doc: Doc, expression: unknown): unknown {
+  if (typeof expression === 'string' && expression.startsWith('$')) return getPath(doc, expression.slice(1))
+  if (!isDoc(expression)) return expression
+  const entries = Object.entries(expression)
+  const [operator, operand] = entries[0] ?? []
+  if (entries.length === 1 && operator?.startsWith('$')) {
+    const args = (Array.isArray(operand) ? operand : [operand]).map((item) => aggregateValue(doc, item))
+    const numbers = args.map((value) => (value instanceof Date ? value.getTime() : Number(value)))
+    switch (operator) {
+      case '$toLong':
+        return numbers[0]
+      case '$floor':
+        return Math.floor(numbers[0]!)
+      case '$divide':
+        return numbers[0]! / numbers[1]!
+      case '$multiply':
+        return numbers.reduce((product, value) => product * value, 1)
+      default:
+        return evaluate(doc, expression)
+    }
+  }
+  // A sub-document: MongoDB leaves out the fields whose value is missing.
+  const result: Doc = {}
+  for (const [key, value] of entries) {
+    const evaluated = aggregateValue(doc, value)
+    if (evaluated !== undefined) result[key] = evaluated
+  }
+  return result
+}
+
+function accumulate(rows: Doc[], accumulator: Doc): unknown {
+  const [operator, expression] = Object.entries(accumulator)[0] ?? []
+  const values = rows.map((row) => aggregateValue(row, expression))
+  const numbers = values.filter((value): value is number => typeof value === 'number')
+  switch (operator) {
+    case '$sum':
+      return numbers.reduce((sum, value) => sum + value, 0)
+    case '$avg':
+      return numbers.length === 0 ? null : numbers.reduce((sum, value) => sum + value, 0) / numbers.length
+    case '$min':
+      return numbers.length === 0 ? null : Math.min(...numbers)
+    case '$max':
+      return numbers.length === 0 ? null : Math.max(...numbers)
+    case '$first':
+      return values[0] ?? null
+    default:
+      throw new Error(`fake collection: unsupported accumulator ${operator}`)
+  }
+}
+
+function groupDocs(docs: Doc[], spec: Doc): Doc[] {
+  const groups = new Map<string, { id: unknown; rows: Doc[] }>()
+  for (const doc of docs) {
+    const id = aggregateValue(doc, spec._id) ?? null
+    const key = JSON.stringify(id)
+    const group = groups.get(key) ?? { id, rows: [] }
+    group.rows.push(doc)
+    groups.set(key, group)
+  }
+  return [...groups.values()].map(({ id, rows }) => {
+    const result: Doc = { _id: id }
+    for (const [field, accumulator] of Object.entries(spec)) if (field !== '_id') result[field] = accumulate(rows, accumulator as Doc)
+    return result
+  })
 }
 
 /** The concrete paths of an update path with `$[name]` placeholders: one per array element its array filter matches. */
@@ -415,6 +484,25 @@ export class FakeCollection<T extends Document = Document> {
     const index = this.docs.findIndex((doc) => matches(doc, filter))
     if (index >= 0) this.docs.splice(index, 1)
     return { deletedCount: index >= 0 ? 1 : 0 }
+  }
+
+  /** An aggregation of the supported subset (see the top of this file); a $match records its filter like a read. */
+  aggregate<R = Doc>(pipeline: Doc[]) {
+    const run = (): R[] => {
+      let docs = this.docs.map((doc) => structuredClone(doc))
+      for (const stage of pipeline) {
+        const [operator, spec] = Object.entries(stage)[0] ?? []
+        if (operator === '$match') {
+          this.filters.push(spec as Doc)
+          docs = docs.filter((doc) => matches(doc, spec as Doc))
+        } else if (operator === '$group') docs = groupDocs(docs, spec as Doc)
+        else if (operator === '$sort') docs = sortDocs(docs, spec as Record<string, 1 | -1>)
+        else if (operator === '$limit') docs = docs.slice(0, spec as number)
+        else throw new Error(`fake collection: unsupported stage ${operator}`)
+      }
+      return docs as R[]
+    }
+    return { toArray: async () => run() }
   }
 
   async deleteMany(filter: Doc) {

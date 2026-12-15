@@ -1,5 +1,6 @@
-import type { DindMode, EndpointProfile, NodeOptOutState, NodeState } from '../utils/enums'
+import type { DindMode, EndpointProfile, NodeOptOutState, NodeState, PendingReason, ScanState, WorkerRole, WorkerState } from '../utils/enums'
 import type { IsoDate } from './common'
+import type { Health } from './instance'
 
 // Node representations (docs/api.md §2, §4.17; docs/data-model.md §4.8). `Node` collides with the DOM global of
 // the same name when auto-imported into app code; import it explicitly or use the `ScantorNode` alias there.
@@ -155,6 +156,156 @@ export interface NodeInstance {
   lastSeenAt: IsoDate
 }
 
+// ── node metrics (docs/nodes.md §6.13, docs/api.md §2) ──────────────────────
+
+export type NodeMetricsHelperState = 'disabled' | 'starting' | 'ready' | 'failed'
+
+/** One network interface of the host (default-route interfaces first). */
+export interface NodeInterfaceMetrics {
+  name: string
+  /** carries a default route */
+  default: boolean
+  rxBytesPerSec?: number
+  txBytesPerSec?: number
+}
+
+/**
+ * `Node.metrics`: the latest node metrics the daemon sent with its status. Every section is absent when the daemon did
+ * not measure it (an older daemon, a setup that hides it, or the first sample, which has no CPU shares and no rates).
+ * `windowMs` is the span of the CPU shares; every rate is per second (network rates between two samples of the metrics
+ * helper, worker rates between two stats samples of a container); ratios lie in [0, 1].
+ */
+export interface NodeMetrics {
+  /** the sample time (daemon clock) */
+  at: IsoDate
+  /** when the orchestrator received it */
+  receivedAt: IsoDate
+  windowMs?: number
+  cpu?: { cores?: number; usage?: number; user?: number; system?: number; iowait?: number; steal?: number }
+  load?: { load1?: number; load5?: number; load15?: number }
+  memory?: { totalBytes?: number; availableBytes?: number; usedBytes?: number; swapTotalBytes?: number; swapUsedBytes?: number }
+  /** Docker's storage filesystem */
+  disk?: { totalBytes?: number; freeBytes?: number; availBytes?: number }
+  /** the host network (through the metrics helper) */
+  network?: { rxBytesPerSec?: number; txBytesPerSec?: number; interfaces: NodeInterfaceMetrics[] }
+  /** the sum over the node's running worker containers */
+  workers?: { count?: number; cpuCores?: number; memoryBytes?: number; rxBytesPerSec?: number; txBytesPerSec?: number }
+  /** the metrics helper; `error` is a fixed code (noImage, createFailed, startFailed, exited, stale, unreadable) */
+  helper?: { state: NodeMetricsHelperState; error?: string }
+}
+
+/** One point of the node metrics history: the average of the samples of one time step, null where none was known. */
+export interface NodeMetricsPoint {
+  /** the start of the time step */
+  at: IsoDate
+  cpuUsage: number | null
+  load1: number | null
+  memoryUsedBytes: number | null
+  memoryTotalBytes: number | null
+  diskUsedBytes: number | null
+  diskTotalBytes: number | null
+  rxBytesPerSec: number | null
+  txBytesPerSec: number | null
+  workersCpuCores: number | null
+  workersMemoryBytes: number | null
+  activeWorkers: number | null
+}
+
+/** `getNodeMetrics`: the history of one node over a window, oldest first. */
+export interface NodeMetricsHistory {
+  nodeId: string
+  window: '15m' | '1h' | '6h' | '24h'
+  stepMs: number
+  items: NodeMetricsPoint[]
+}
+
+/** The latest usage of one worker container, as its node sampled it. */
+export interface WorkerMetrics {
+  at: IsoDate
+  cpuCores?: number
+  memoryBytes?: number
+  memoryLimitBytes?: number
+  rxBytesPerSec?: number
+  txBytesPerSec?: number
+  pids?: number
+}
+
+/** A compose service of the master's Docker engine (the orchestrator's own compose project). */
+export interface MasterService {
+  /** the compose service name (mongo, rabbitmq, …) */
+  name: string
+  /** Docker's container state (running, exited, …) */
+  state: string
+  /** healthy, unhealthy or starting; null without a healthcheck */
+  health: string | null
+  cpuCores: number | null
+  memoryBytes: number | null
+}
+
+export interface NodeOverviewWorker {
+  id: string
+  scanId: string
+  role: WorkerRole
+  state: WorkerState
+  processes: { desired: number; assigned: number; running: number | null }
+  startedAt: IsoDate | null
+  metrics: WorkerMetrics | null
+}
+
+export interface NodeOverviewScan {
+  id: string
+  name: string | null
+  state: ScanState
+  /** the scan's `settings.workers` */
+  workers: number
+  /** the scan's runners on this node in states assigned … backoff */
+  runners: number
+  /** its schedulers on this node in states assigned … backoff */
+  schedulers: number
+  /** the node allocation and scan node limit of the scan for this node; null without */
+  allocation: { workers: number | null; maxWorkers: number | null } | null
+}
+
+export interface NodeOverviewNode {
+  /** the Node representation with its daemon configuration and metrics */
+  node: Node
+  /** the last 15 minutes, oldest first */
+  history: NodeMetricsPoint[]
+  /** active workers (assigned … draining), by scan, role and creation */
+  workers: NodeOverviewWorker[]
+  /** active workers beyond the listed ones */
+  workersOmitted: number
+  /** scans with an active worker on the node or a node allocation for it */
+  scans: NodeOverviewScan[]
+}
+
+export interface NodeOverviewPendingScan {
+  id: string
+  name: string | null
+  /** its workers waiting for placement */
+  workers: number
+  reasons: Partial<Record<PendingReason, number>>
+}
+
+/** `getNodeOverview`: the master, every node with its metrics, workers and scans, and the workers awaiting placement. */
+export interface NodeOverview {
+  generatedAt: IsoDate
+  /** the status interval nodes use right now (the live interval while node metrics are watched) */
+  statusIntervalMs: number
+  master: {
+    version: string
+    /** as GET /api/health */
+    health: Health
+    /** null when the master's Docker engine cannot be read */
+    services: MasterService[] | null
+    builtInNodeId: string | null
+  }
+  /** the built-in node first, then by name */
+  nodes: NodeOverviewNode[]
+  /** workers of active scans that wait for placement */
+  pending: { workers: number; scans: NodeOverviewPendingScan[] }
+}
+
 export interface Node {
   id: string
   name: string
@@ -178,6 +329,8 @@ export interface Node {
    * daemon of the current instance reported its configuration.
    */
   daemonConfig?: NodeDaemonConfig | null
+  /** The latest node metrics; null until a daemon that measures them reported, or when its report was invalid. */
+  metrics: NodeMetrics | null
   createdAt: IsoDate
   updatedAt: IsoDate
 }

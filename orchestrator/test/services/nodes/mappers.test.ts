@@ -46,6 +46,21 @@ describe('toApiNode', () => {
     expect(toApiNode(nodeDoc(), 0).info).not.toHaveProperty('optOut')
   })
 
+  it('maps the latest node metrics with ISO timestamps; none is null, absent sections stay absent', () => {
+    const metrics = {
+      at: at(-2),
+      receivedAt: T0,
+      windowMs: 10_000,
+      cpu: { cores: 8, usage: 0.25 },
+      network: { rxBytesPerSec: 10, interfaces: [{ name: 'eth0', default: true, rxBytesPerSec: 10 }] },
+      helper: { state: 'ready' as const },
+    }
+    expect(toApiNode(nodeDoc({ metrics }), 0).metrics).toEqual({ ...metrics, at: at(-2).toISOString(), receivedAt: T0.toISOString() })
+    expect(toApiNode(nodeDoc({ metrics: { at: T0, receivedAt: T0 } }), 0).metrics).toEqual({ at: T0.toISOString(), receivedAt: T0.toISOString() })
+    expect(toApiNode(nodeDoc({ metrics: null }), 0).metrics).toBeNull()
+    expect(toApiNode(nodeDoc(), 0).metrics).toBeNull()
+  })
+
   it('adds daemonConfig only when asked for', () => {
     const doc = nodeDoc({ daemonConfig: daemonConfigDoc(INSTANCE) })
     expect(toApiNode(doc, 0)).not.toHaveProperty('daemonConfig')

@@ -203,6 +203,31 @@ describe('parseConfig', () => {
     }
   })
 
+  it('parses the live status interval (0 or at least 1s) and the node metrics retention (0 to 366 days)', () => {
+    expect(parseConfig({}).config).toMatchObject({ nodeLiveStatusIntervalMs: 2000, nodeMetricsRetentionMs: 86_400_000 })
+    expect(parseConfig({ SCANTOR_NODE_LIVE_STATUS_INTERVAL: '0', SCANTOR_NODE_METRICS_RETENTION: '0' }).config).toMatchObject({
+      nodeLiveStatusIntervalMs: 0,
+      nodeMetricsRetentionMs: 0,
+    })
+    expect(parseConfig({ SCANTOR_NODE_LIVE_STATUS_INTERVAL: '1s', SCANTOR_NODE_METRICS_RETENTION: '168h' }).config).toMatchObject({
+      nodeLiveStatusIntervalMs: 1000,
+      nodeMetricsRetentionMs: 7 * 86_400_000,
+    })
+    for (const [variable, value] of [
+      ['SCANTOR_NODE_LIVE_STATUS_INTERVAL', '500ms'],
+      ['SCANTOR_NODE_LIVE_STATUS_INTERVAL', 'fast'],
+      ['SCANTOR_NODE_METRICS_RETENTION', '9000h'],
+      ['SCANTOR_NODE_METRICS_RETENTION', 'forever'],
+    ] as const) {
+      const { config, warnings } = parseConfig({ [variable]: value })
+      expect(
+        warnings.map((warning) => warning.variable),
+        value,
+      ).toEqual([variable])
+      expect(config).toMatchObject({ nodeLiveStatusIntervalMs: 2000, nodeMetricsRetentionMs: 86_400_000 })
+    }
+  })
+
   it('binds the orchestrator-created volumes to host directories only when a path is given', () => {
     expect(parseConfig({}).config).toMatchObject({ workspacesPath: null, editorHomePath: null })
     const { config } = parseConfig({ SCANTOR_WORKSPACES_DATA: ' /mnt/disk1/workspaces/ ', SCANTOR_EDITOR_HOME_DATA: 'scantor-editor-home' })

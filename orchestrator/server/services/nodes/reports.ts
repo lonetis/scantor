@@ -3,24 +3,30 @@ import {
   type DaemonConfigReport,
   daemonConfigReport,
   NODE_SUB_REPORT_MAX_BYTES,
+  NODE_WORKER_METRICS_MAX_BYTES,
+  type NodeMetricsReportInput,
+  nodeMetricsReport,
   type NodeOptOutReportInput,
   nodeOptOutReport,
   type NodeResolverReportInput,
   nodeResolverReport,
+  type NodeWorkerMetricsReportInput,
+  nodeWorkerMetricsReport,
 } from '#shared/schemas/nodes'
 import type { ResolverState } from '#shared/types/nodes'
-import type { DaemonConfigDoc, NodeDoc, NodeOptOutDoc, NodeResolverDoc } from '../../types/documents'
+import type { DaemonConfigDoc, NodeDoc, NodeMetricsDoc, NodeOptOutDoc, NodeResolverDoc } from '../../types/documents'
 import type { Logger } from '../../utils/logger'
 import { zodIssues } from '../../utils/zod'
 import { type EventInput, NODE_EVENT_SPACE } from './events'
 
-// Daemon-reported sub-reports of hello and status (docs/nodes.md §6.11, §6.12, §7.1, §9.4): the daemon configuration,
-// the node resolver state and the opt-out table. They are parsed apart from the heartbeat, so a report that fails its schema can never
-// fail the status (the node would go offline and lose its workers): an oversized or invalid sub-report is stored as
-// null and logged (at most every 10 minutes per node and kind). An absent one in a status leaves the stored report
-// alone; a hello replaces the stored reports (with null without one).
+// Daemon-reported sub-reports of hello and status (docs/nodes.md §6.11, §6.12, §6.13, §7.1, §9.4): the daemon
+// configuration, the node resolver state, the opt-out table and, in a status only, the node metrics and the worker
+// metrics. They are parsed apart from the heartbeat, so a report that fails its schema can never fail the status (the
+// node would go offline and lose its workers): an oversized or invalid sub-report is stored as null and logged (at
+// most every 10 minutes per node and kind). An absent one in a status leaves the stored report alone; a hello replaces
+// the stored reports (with null without one) except the node metrics, which only a status carries.
 
-export type SubReportKind = 'daemonConfig' | 'resolver' | 'optOut'
+export type SubReportKind = 'daemonConfig' | 'resolver' | 'optOut' | 'metrics' | 'workerMetrics'
 
 const INVALID_LOG_INTERVAL_MS = 10 * 60_000
 /** When an invalid sub-report was last logged, per `<nodeId>:<kind>`. */
@@ -36,7 +42,7 @@ function logInvalid(log: Logger, nodeId: string, kind: SubReportKind, fields: Re
 
 /**
  * Parses one sub-report: undefined when the key is absent (an older daemon; the stored report stays), null when it is
- * null, larger than NODE_SUB_REPORT_MAX_BYTES or invalid.
+ * null, larger than `maxBytes` (NODE_SUB_REPORT_MAX_BYTES unless given) or invalid.
  */
 export function parseSubReport<T extends z.ZodType>(
   schema: T,
@@ -45,12 +51,13 @@ export function parseSubReport<T extends z.ZodType>(
   nodeId: string,
   log: Logger,
   now = Date.now(),
+  maxBytes = NODE_SUB_REPORT_MAX_BYTES,
 ): z.output<T> | null | undefined {
   if (raw === undefined) return undefined
   if (raw === null) return null
   const bytes = Buffer.byteLength(JSON.stringify(raw), 'utf8')
-  if (bytes > NODE_SUB_REPORT_MAX_BYTES) {
-    logInvalid(log, nodeId, kind, { bytes, maxBytes: NODE_SUB_REPORT_MAX_BYTES }, now)
+  if (bytes > maxBytes) {
+    logInvalid(log, nodeId, kind, { bytes, maxBytes }, now)
     return null
   }
   const result = schema.safeParse(raw)
@@ -84,15 +91,30 @@ export function toDaemonConfigDoc(report: DaemonConfigReport, instanceId: string
   }
 }
 
+/**
+ * The stored node metrics: the report without its format version, with dates, and without the empty error code of a
+ * helper that reports none (`at` is the time of the report when the daemon did not say).
+ */
+export function toMetricsDoc(report: NodeMetricsReportInput, now: Date): NodeMetricsDoc {
+  const { v: _version, at, helper, ...rest } = report
+  const doc: NodeMetricsDoc = { ...rest, at: at ? new Date(at) : now, receivedAt: now }
+  if (helper) doc.helper = helper.error ? { state: helper.state, error: helper.error } : { state: helper.state }
+  return doc
+}
+
 /** The sub-reports of one hello or status body; undefined = not sent, null = null or invalid. */
 export interface NodeSubReports {
   daemonConfig: DaemonConfigDoc | null | undefined
   resolver: NodeResolverDoc | null | undefined
   optOut: NodeOptOutDoc | null | undefined
+  /** the node metrics (status only) */
+  metrics: NodeMetricsDoc | null | undefined
+  /** the worker metrics (status only; never stored on the node) */
+  workerMetrics: NodeWorkerMetricsReportInput | null | undefined
 }
 
 export function parseNodeSubReports(
-  body: { instanceId: string; daemonConfig?: unknown; info: { resolver?: unknown; optOut?: unknown } },
+  body: { instanceId: string; daemonConfig?: unknown; metrics?: unknown; workerMetrics?: unknown; info: { resolver?: unknown; optOut?: unknown } },
   nodeId: string,
   log: Logger,
   now: Date,
@@ -100,10 +122,14 @@ export function parseNodeSubReports(
   const config = parseSubReport(daemonConfigReport, body.daemonConfig, 'daemonConfig', nodeId, log, now.getTime())
   const resolver = parseSubReport(nodeResolverReport, body.info.resolver, 'resolver', nodeId, log, now.getTime())
   const optOut = parseSubReport(nodeOptOutReport, body.info.optOut, 'optOut', nodeId, log, now.getTime())
+  const metrics = parseSubReport(nodeMetricsReport, body.metrics, 'metrics', nodeId, log, now.getTime())
+  const workerMetrics = parseSubReport(nodeWorkerMetricsReport, body.workerMetrics, 'workerMetrics', nodeId, log, now.getTime(), NODE_WORKER_METRICS_MAX_BYTES)
   return {
     daemonConfig: config ? toDaemonConfigDoc(config, body.instanceId, now) : config,
     resolver: resolver ? toResolverDoc(resolver, now) : resolver,
     optOut: optOut ? toOptOutDoc(optOut, now) : optOut,
+    metrics: metrics ? toMetricsDoc(metrics, now) : metrics,
+    workerMetrics,
   }
 }
 

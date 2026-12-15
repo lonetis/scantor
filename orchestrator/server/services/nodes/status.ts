@@ -9,8 +9,11 @@ import { clearScanCondition, raiseScanCondition } from '../runtime/conditions'
 import { subjectOf } from '../scans/events'
 import { type EventInput, NODE_EVENT_SPACE, recordEvent, recordEvents } from './events'
 import { leaseRemainingMs } from './lease'
+import { statusIntervalInUse } from './live'
 import { tailBytesOf } from './logs'
+import { historySample, isNewSample, recordMetricsHistory } from './metrics'
 import { type NodeSubReports, optOutTransitionEvent, parseNodeSubReports, resolverFailedStateUpdate, resolverTransitionEvent } from './reports'
+import { recordWorkerMetrics } from './worker-metrics'
 import { workerExpiresAt } from './workers'
 
 // POST /api/node/status (docs/api.md §7.3, docs/nodes.md §7): the node's heartbeat and a complete snapshot of its
@@ -20,7 +23,10 @@ import { workerExpiresAt } from './workers'
 // absent from two consecutive reports, is `stopped`. Entries for workers that are not assigned to the reporting
 // node are ignored and logged. Scheduler crashes are counted by the reconciler's scheduler supervision from the
 // `container.lastExit` stored here. The daemon configuration, the resolver state and the opt-out table are stored for
-// the reporting instance (parsed apart, server/services/nodes/reports.ts); their state changes become node events.
+// the reporting instance (parsed apart, server/services/nodes/reports.ts); their state changes become node events. The
+// node metrics are stored on the node, and each new sample also in the history (docs/nodes.md §7.2); the worker
+// metrics of the node's workers are kept in memory. `nextStatusMs` is the live interval while an admin watches node
+// metrics.
 
 /** Consecutive reports without a draining worker after which it counts as stopped. */
 export const DRAIN_ABSENT_REPORTS = 2
@@ -207,11 +213,16 @@ export interface NodeStatusResponse {
 export interface StatusSettings {
   nodeStatusIntervalMs: number
   nodeOfflineAfterMs: number
+  /** SCANTOR_NODE_LIVE_STATUS_INTERVAL; 0 (or absent) disables the live interval */
+  nodeLiveStatusIntervalMs?: number
+  /** SCANTOR_NODE_METRICS_RETENTION; 0 (or absent) keeps no history */
+  nodeMetricsRetentionMs?: number
 }
 
 /** The node as it was right before a status report was stored (the atomic before-image of the update). */
 export type NodeBeforeReport = Pick<NodeDoc, '_id' | 'name' | 'state' | 'assignmentsRev' | 'resolverFailedState'> & {
   info?: Pick<NonNullable<NodeDoc['info']>, 'resolver' | 'optOut'> | null
+  metrics?: Pick<NonNullable<NodeDoc['metrics']>, 'at'> | null
 }
 
 /**
@@ -241,11 +252,15 @@ async function recordNodeReport(node: NodeDoc, body: NodeStatusBody, reports: No
         state: 'online',
         updatedAt: now,
         ...(reports.daemonConfig !== undefined ? { daemonConfig: reports.daemonConfig } : {}),
+        ...(reports.metrics !== undefined ? { metrics: reports.metrics } : {}),
         ...resolverFailedStateUpdate(reports.resolver),
       },
     },
     // The update leaves assignmentsRev alone, so the value before it is the current one.
-    { returnDocument: 'before', projection: { name: 1, state: 1, assignmentsRev: 1, resolverFailedState: 1, 'info.resolver': 1, 'info.optOut': 1 } },
+    {
+      returnDocument: 'before',
+      projection: { name: 1, state: 1, assignmentsRev: 1, resolverFailedState: 1, 'info.resolver': 1, 'info.optOut': 1, 'metrics.at': 1 },
+    },
   )
   if (previous) return previous
   // The lease or the token changed between the lease check and this update.
@@ -304,8 +319,16 @@ export async function handleStatus(node: NodeDoc, body: NodeStatusBody, settings
   }
   for (const worker of plan.stopped) forgetWorker(worker._id)
 
+  const nextStatusMs = statusIntervalInUse(settings, now.getTime())
+  const stopped = new Set(plan.stopped.map((worker) => worker._id))
+  const assigned = active.filter((worker) => !stopped.has(worker._id))
+  recordWorkerMetrics(node._id, reports.workerMetrics, new Map(assigned.map((worker) => [worker._id, worker.scanId])), nextStatusMs, now.getTime())
+  if (reports.metrics && (settings.nodeMetricsRetentionMs ?? 0) > 0 && isNewSample(previous.metrics?.at, reports.metrics.at)) {
+    await recordMetricsHistory(historySample(node._id, reports.metrics, assigned.length, body.clockOffsetMs), log)
+  }
+
   await applyStatusEffects(node, plan, now, log)
-  return { serverTime: Date.now(), rev, nextStatusMs: settings.nodeStatusIntervalMs }
+  return { serverTime: Date.now(), rev, nextStatusMs }
 }
 
 async function applyStatusEffects(node: NodeDoc, plan: StatusPlan, now: Date, log: Logger): Promise<void> {

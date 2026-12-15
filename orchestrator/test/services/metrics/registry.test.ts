@@ -64,7 +64,7 @@ describe('metric catalogue', () => {
     for (const line of section.split('\n')) {
       const cells = line.split('|').map((cell) => cell.trim())
       if (cells.length < 5 || !cells[1]!.startsWith('`scantor_')) continue
-      for (const match of cells[1]!.matchAll(/`(scantor_[a-z_]+)`/g)) metrics.set(match[1]!, cells[2]!)
+      for (const match of cells[1]!.matchAll(/`(scantor_[a-z0-9_]+)`/g)) metrics.set(match[1]!, cells[2]!)
     }
     return metrics
   }
@@ -93,6 +93,15 @@ describe('metric catalogue', () => {
       scantor_node_resolver_ready: ['node'],
       scantor_node_resolver_qps: ['node'],
       scantor_node_resolver_cache_hit_ratio: ['node'],
+      scantor_node_cpu_usage_ratio: ['node'],
+      scantor_node_load1: ['node'],
+      scantor_node_memory_total_bytes: ['node'],
+      scantor_node_memory_available_bytes: ['node'],
+      scantor_node_disk_total_bytes: ['node'],
+      scantor_node_network_receive_bytes_per_second: ['node'],
+      scantor_node_network_transmit_bytes_per_second: ['node'],
+      scantor_node_workers_cpu_cores: ['node'],
+      scantor_node_workers_memory_bytes: ['node'],
       scantor_rabbitmq_alarm: ['type'],
       scantor_jobs: ['kind', 'state'],
       scantor_editors: ['state'],

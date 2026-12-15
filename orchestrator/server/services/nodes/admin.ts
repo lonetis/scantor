@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { Filter } from 'mongodb'
-import type { CreateNodeBody, ListNodesQuery, UpdateNodeBody, UpdateNodeDaemonOverridesBody } from '#shared/schemas/nodes'
+import type { CreateNodeBody, ListNodesQuery, NodeMetricsWindow, UpdateNodeBody, UpdateNodeDaemonOverridesBody } from '#shared/schemas/nodes'
 import type { Page } from '#shared/types/common'
 import type { Event } from '#shared/types/events'
-import type { Node, NodeJoin, NodeWithToken } from '#shared/types/nodes'
+import type { Node, NodeJoin, NodeMetricsHistory, NodeWithToken } from '#shared/types/nodes'
 import type { Worker } from '#shared/types/workers'
 import { ACTIVE_WORKER_STATES, type WorkerState } from '#shared/utils/enums'
 import type { EventDoc, NodeDoc, WorkerDoc } from '../../types/documents'
@@ -19,6 +19,7 @@ import { notifyAssignmentsChanged } from './assignments'
 import { NODE_EVENT_SPACE, recordEvent } from './events'
 import { buildNodeJoin, NODE_TOKEN_PLACEHOLDER } from './join'
 import { type ApiNodeOptions, toApiEvent, toApiNode, toApiWorker } from './mappers'
+import { deleteNodeMetricsHistory, nodeMetricsHistory } from './metrics'
 import {
   changedOverrideKeys,
   type DaemonOverridesUnavailableReason,
@@ -29,6 +30,7 @@ import {
   overrideKeys,
   patchedOverrideKeys,
 } from './overrides'
+import { forgetNodeWorkerMetrics } from './worker-metrics'
 import { markNodeWorkersLost } from './workers'
 
 // Node administration (docs/api.md §4.17, docs/auth.md §10.1, docs/data-model.md §6.7). Tokens are generated here,
@@ -121,6 +123,7 @@ export async function createNode(body: CreateNodeBody & { pool: string; labels: 
     lastSeenAt: null,
     daemonConfig: null,
     daemonOverrides: null,
+    metrics: null,
     createdBy: adminId,
     createdAt: now,
     updatedAt: now,
@@ -165,8 +168,17 @@ export async function deleteNode(nodeId: string, adminId: string, log: Logger): 
   const lost = await markNodeWorkersLost(node._id, 'nodeDeleted')
   // The scans' node allocations and limits on the node go with it: their allocated runners float (docs/nodes.md §12.9).
   const scans = await removeNodeFromAllocations(node._id, adminId)
+  // The node metrics go too, before the record, so a failure leaves a revoked node that can be deleted again.
+  forgetNodeWorkerMetrics(node._id)
+  const samples = await deleteNodeMetricsHistory(node._id)
   await nodes.deleteOne({ _id: node._id })
-  log.info('node deleted', { nodeId: node._id, name: node.name, lostWorkers: lost.length, scansReallocated: scans, by: adminId })
+  log.info('node deleted', { nodeId: node._id, name: node.name, lostWorkers: lost.length, metricsSamples: samples, scansReallocated: scans, by: adminId })
+}
+
+/** getNodeMetrics (docs/api.md §4.17): the node metrics history of one node over a window. */
+export async function getNodeMetrics(nodeId: string, query: { window: NodeMetricsWindow }): Promise<NodeMetricsHistory> {
+  const node = await loadNode(nodeId)
+  return nodeMetricsHistory(node._id, query.window)
 }
 
 export async function rotateNodeToken(nodeId: string, log: Logger): Promise<NodeWithToken> {
