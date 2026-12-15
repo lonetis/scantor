@@ -10,7 +10,32 @@ import type { PlacementNode, PlacementPlan, PlacementScan, PlacementSnapshot, Pl
  *
  * Interpretation of §12.6: the node view already reserves max(desired, assigned) processes for every placed worker,
  * so a scale-up fits when the node's usage without the worker's own reservation plus cost(p) stays within capacity.
+ *
+ * Node allocations (§12.9): the first pending runners of a scan (placement order), as many as its node allocations
+ * miss on their nodes, are allocated runners: their candidates are only the nodes whose allocation still misses
+ * runners, and they wait with `nodeAllocation` (the message names the filter that removed the last of those nodes)
+ * instead of going elsewhere. The other runners float: every node, within the scan node limits.
  */
+
+export const PENDING_MESSAGES: Record<PendingReason, string> = {
+  noNodes: 'no online node is available',
+  archMismatch: 'no online node has the platform of the revision',
+  selectorMismatch: 'no node matches the scan’s node selector',
+  insufficientCapacity: 'no matching node has free capacity',
+  userMaxWorkers: 'the worker limit of the personal space is reached',
+  groupMaxWorkers: 'the worker limit of the group is reached',
+  dindUnavailable: 'no node allows Docker-in-Docker (privileged) workers',
+  diskLow: 'the matching nodes are low on disk space',
+  pullLimit: 'waiting for other image pulls to finish',
+  optOutNotApplied: 'no matching node enforces the current opt-out list',
+  nodeAllocation: 'the nodes the scan’s runners are allocated to cannot take them now',
+  scanNodeLimit: 'every matching node holds the scan’s node limit',
+}
+
+/** A pending worker's `stateReason.message`: an allocated runner's names the filter its allocated nodes failed. */
+export function pendingMessage(reason: PendingReason, cause: PendingReason | null = null): string {
+  return cause ? `${PENDING_MESSAGES[reason]} (${PENDING_MESSAGES[cause]})` : PENDING_MESSAGES[reason]
+}
 
 interface Filter {
   reason: PendingReason
@@ -26,6 +51,8 @@ const FILTERS: readonly Filter[] = [
       node.pool === scan.settings.nodeSelector.pool &&
       Object.entries(scan.settings.nodeSelector.labels).every(([key, value]) => node.labels[key] === value),
   },
+  // The scan's runners on the node, placements of this pass included, stay below its scan node limit (§12.9).
+  { reason: 'scanNodeLimit', accepts: (node, worker, scan, view) => worker.role !== 'runner' || belowLimit(scan, node.id, view) },
   { reason: 'dindUnavailable', accepts: (node, worker) => !worker.privileged || node.info!.dindMode !== 'disabled' },
   // After the filters that describe the scan, so optOutNotApplied names only nodes that would otherwise match.
   { reason: 'optOutNotApplied', accepts: (node, _worker, _scan, _view, snapshot) => nodeEnforcesOptOut(node.optOut, snapshot.optOutRequiredRevision) },
@@ -36,6 +63,11 @@ const FILTERS: readonly Filter[] = [
     accepts: (node, worker, _scan, view, snapshot) => view.has(node.id, worker.digest) || view.pullsInFlight(worker.digest) < snapshot.maxConcurrentPulls,
   },
 ]
+
+function belowLimit(scan: PlacementScan, nodeId: string, view: NodeView): boolean {
+  const limit = scan.nodeAllocations.find((entry) => entry.nodeId === nodeId)?.maxWorkers ?? null
+  return limit === null || view.runnersOf(nodeId, scan.id) < limit
+}
 
 function compareIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
@@ -95,29 +127,59 @@ export function planPlacement(snapshot: PlacementSnapshot): PlacementPlan {
     if (isActive(worker)) activeBySpace.set(spaceId, (activeBySpace.get(spaceId) ?? 0) + 1)
   }
 
+  // Node allocations (§12.9): per running scan, the runners each allocated node still misses (its placed runners
+  // count, draining ones not), and how many of the scan's pending runners are allocated ones.
+  const allocations = new Map<string, { missing: Map<string, number>; allocated: number }>()
+  for (const scan of snapshot.scans) {
+    if (scan.state !== 'running') continue
+    const missing = new Map<string, number>()
+    let allocated = 0
+    for (const entry of scan.nodeAllocations) {
+      const count = Math.max(0, (entry.workers ?? 0) - view.runnersOf(entry.nodeId, scan.id))
+      if (count === 0) continue
+      missing.set(entry.nodeId, count)
+      allocated += count
+    }
+    if (allocated > 0) allocations.set(scan.id, { missing, allocated })
+  }
+
   const pendingWorkers = snapshot.workers.filter((worker) => worker.state === 'pending' && scans.get(worker.scanId)?.state === 'running')
   for (const worker of placementOrder(pendingWorkers, scans)) {
     const scan = scans.get(worker.scanId)!
+    const allocation = worker.role === 'runner' ? allocations.get(scan.id) : undefined
+    const allocated = allocation !== undefined && allocation.allocated > 0
+    if (allocated) allocation.allocated -= 1
     let reason: PendingReason | null = null
+    let cause: PendingReason | null = null
     const limit = snapshot.spaceMaxWorkers[scan.spaceId]
     if (limit === undefined || (limit > 0 && (activeBySpace.get(scan.spaceId) ?? 0) >= limit)) {
       reason = scan.groupId === null ? 'userMaxWorkers' : 'groupMaxWorkers'
     }
-    let candidates = nodes
+    // an allocated runner whose node is gone (deleted) has no candidate from the start
+    let candidates = allocated ? nodes.filter((node) => (allocation.missing.get(node.id) ?? 0) > 0) : nodes
+    if (!reason && allocated && candidates.length === 0) {
+      reason = 'nodeAllocation'
+      cause = 'noNodes'
+    }
     for (const filter of reason ? [] : FILTERS) {
       const next = candidates.filter((node) => filter.accepts(node, worker, scan, view, snapshot))
       if (next.length === 0) {
-        reason = filter.reason
+        reason = allocated ? 'nodeAllocation' : filter.reason
+        cause = allocated ? filter.reason : null
         break
       }
       candidates = next
     }
     if (reason) {
       notePending(worker.scanId, reason)
-      if (worker.reason !== reason) plan.pending.push({ workerId: worker.id, scanId: worker.scanId, reason, previous: worker.reason })
+      const message = pendingMessage(reason, cause)
+      if (worker.reason !== reason || worker.reasonMessage !== message) {
+        plan.pending.push({ workerId: worker.id, scanId: worker.scanId, reason, message, previous: worker.reason })
+      }
       continue
     }
     const node = chooseNode(candidates, worker, view)
+    if (allocated) allocation.missing.set(node.id, allocation.missing.get(node.id)! - 1)
     plan.placements.push({
       workerId: worker.id,
       scanId: worker.scanId,

@@ -442,6 +442,13 @@ func (c *Client) ScaleScan(ctx context.Context, scanID string, body ScaleScan) (
 	return c.scanAction(ctx, scanID, "scale", body)
 }
 
+// UpdateScanNodeAllocations calls updateScanNodeAllocations (admin), which changes the node allocations
+// and scan node limits of a scan.
+func (c *Client) UpdateScanNodeAllocations(ctx context.Context, scanID string, body UpdateScanNodeAllocations) (*Scan, error) {
+	var out Scan
+	return &out, c.userCall(ctx, http.MethodPatch, "/api/scans/"+PathSegment(scanID)+"/node-allocations", nil, body, &out, 0)
+}
+
 // CancelScan calls cancelScan.
 func (c *Client) CancelScan(ctx context.Context, scanID string) (*Scan, error) {
 	return c.scanAction(ctx, scanID, "cancel", nil)

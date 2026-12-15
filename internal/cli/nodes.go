@@ -46,6 +46,38 @@ func apiResolveNode(ctx context.Context, client *api.Client, ref string) (string
 	return "", ValidationError(fmt.Errorf("node %q not found", ref))
 }
 
+// apiResolveNodes turns node names into ids with at most one listNodes call; ids pass through lowercased.
+func apiResolveNodes(ctx context.Context, client *api.Client, refs []string) (map[string]string, error) {
+	ids := make(map[string]string, len(refs))
+	var names []string
+	for _, ref := range refs {
+		if apiIsUUID(ref) {
+			ids[ref] = strings.ToLower(ref)
+		} else {
+			names = append(names, ref)
+		}
+	}
+	if len(names) == 0 {
+		return ids, nil
+	}
+	nodes, err := client.ListNodes(ctx, api.ListNodesQuery{})
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		byName[n.Name] = n.ID
+	}
+	for _, name := range names {
+		id, ok := byName[name]
+		if !ok {
+			return nil, ValidationError(fmt.Errorf("node %q not found", name))
+		}
+		ids[name] = id
+	}
+	return ids, nil
+}
+
 func newNodesListCommand(app *App) *cobra.Command {
 	var state, pool string
 	cmd := &cobra.Command{

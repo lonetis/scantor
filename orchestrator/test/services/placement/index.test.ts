@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlacementDeps } from '../../../server/services/placement'
-import type { GroupDoc, NodeDoc, ScanDoc, WorkerDoc } from '../../../server/types/documents'
+import type { GroupDoc, NodeAllocationDoc, NodeDoc, ScanDoc, WorkerDoc } from '../../../server/types/documents'
 import { FakeCollection } from '../../helpers/fake-collection'
-import { nodeDoc, scanDoc, workerDoc } from '../scans/fixtures'
+import { nodeDoc, scanDoc, T0, workerDoc } from '../scans/fixtures'
 
 // Placement against the store (docs/nodes.md §12): scan moves do not run under the reconciler lock, so a worker copies
 // the space of a scan read a moment earlier. It follows its scan after the insert (a move that cascaded between the
@@ -129,5 +129,92 @@ describe('the opt-out gate of the snapshot', () => {
     await store.blocklistMeta.deleteMany({})
     await store.blocklistMeta.insertOne(blocklist(null))
     expect((await loadSnapshot(deps)).snapshot.optOutRequiredRevision).toBeNull()
+  })
+})
+
+describe('node allocations and scan node limits (docs/nodes.md §12.9)', () => {
+  // enough concurrent pulls for fresh nodes that have no image yet
+  const pulls = { ...deps, config: { ...deps.config, placementMaxConcurrentPulls: 100 } } as PlacementDeps
+  const slots30 = (name: string) => nodeDoc({ name, builtIn: false, info: { ...nodeDoc().info!, maxWorkers: 30, cpus: 32 } })
+  const entry = (nodeId: string, workers: number | null, maxWorkers: number | null = null): NodeAllocationDoc => ({ nodeId, workers, maxWorkers })
+
+  const workerDocs = () => store.workers.docs as unknown as WorkerDoc[]
+
+  /** The scan's workers per node name and state. */
+  function workersOf(scanId: string): Record<string, Record<string, number>> {
+    const names = new Map((store.nodes.docs as unknown as NodeDoc[]).map((doc) => [doc._id, doc.name]))
+    const counts: Record<string, Record<string, number>> = {}
+    for (const doc of workerDocs().filter((doc) => doc.scanId === scanId)) {
+      const name = doc.nodeId ? (names.get(doc.nodeId) ?? doc.nodeId) : 'none'
+      counts[name] = { ...counts[name], [doc.state]: (counts[name]?.[doc.state] ?? 0) + 1 }
+    }
+    return counts
+  }
+
+  it('copies the allocations into the snapshot sorted by node, and reads a scan without them as none', async () => {
+    const allocated = scanDoc({ userId: ALICE, ...personal, nodeAllocations: [entry('node-b', 1), entry('node-a', null, 2)] })
+    const plain = scanDoc({ userId: ALICE, ...personal })
+    await store.scans.insertMany([allocated, plain])
+
+    const { snapshot } = await loadSnapshot(deps)
+
+    expect(Object.fromEntries(snapshot.scans.map((scan) => [scan.id, scan.nodeAllocations]))).toEqual({
+      [allocated._id]: [entry('node-a', null, 2), entry('node-b', 1)],
+      [plain._id]: [],
+    })
+  })
+
+  it('splits two scans exactly over three nodes, then drains and refills when an admin changes an allocation', async () => {
+    const [one, two, three] = ['node-1', 'node-2', 'node-3'].map(slots30) as [NodeDoc, NodeDoc, NodeDoc]
+    await store.nodes.insertMany([one, two, three])
+    const first = scanDoc({ userId: ALICE, ...personal, settings: { workers: 30 }, nodeAllocations: [entry(one._id, 10), entry(three._id, 20)] })
+    const second = scanDoc({
+      userId: ALICE,
+      ...personal,
+      startedAt: new Date(T0.getTime() + 1000),
+      settings: { workers: 30 },
+      nodeAllocations: [entry(two._id, 20), entry(three._id, 10)],
+    })
+    await store.scans.insertMany([first, second])
+
+    expect(await runPlacement(pulls)).toBe(60)
+    expect(workersOf(first._id)).toEqual({ 'node-1': { assigned: 10 }, 'node-3': { assigned: 20 } })
+    expect(workersOf(second._id)).toEqual({ 'node-2': { assigned: 20 }, 'node-3': { assigned: 10 } })
+
+    // five of the first scan's runners move from node 3 to node 1: five drain on node 3, five new ones go to node 1
+    await store.scans.updateOne({ _id: first._id }, { $set: { nodeAllocations: [entry(one._id, 15), entry(three._id, 15)] } })
+    expect(await runPlacement(pulls)).toBe(5)
+    expect(workersOf(first._id)).toEqual({ 'node-1': { assigned: 15 }, 'node-3': { assigned: 15, draining: 5 } })
+    expect(
+      workerDocs()
+        .filter((doc) => doc.state === 'draining')
+        .map((doc) => doc.stateReason?.message),
+    ).toEqual(Array(5).fill('node allocation changed'))
+    expect(workersOf(second._id)).toEqual({ 'node-2': { assigned: 20 }, 'node-3': { assigned: 10 } })
+
+    // a scan node limit of 5 on node 3 drains the excess there; the replacements float to node 1, because node 2
+    // holds its limit of 20
+    await store.scans.updateOne({ _id: second._id }, { $set: { nodeAllocations: [entry(two._id, 20, 20), entry(three._id, null, 5)] } })
+    expect(await runPlacement(pulls)).toBe(5)
+    expect(workersOf(second._id)).toEqual({ 'node-1': { assigned: 5 }, 'node-2': { assigned: 20 }, 'node-3': { assigned: 5, draining: 5 } })
+    const drained = workerDocs().filter((doc) => doc.scanId === second._id && doc.state === 'draining')
+    expect(drained.map((doc) => doc.stateReason?.message)).toEqual(Array(5).fill('scan node limit lowered'))
+  })
+
+  it('keeps an allocated runner pending while its node is offline and names the cause in its state reason', async () => {
+    const offline = nodeDoc({ name: 'remote-9', builtIn: false, state: 'offline' })
+    const other = nodeDoc({ name: 'remote-1', builtIn: false })
+    await store.nodes.insertMany([offline, other])
+    const scan = scanDoc({ userId: ALICE, ...personal, settings: { workers: 2 }, nodeAllocations: [entry(offline._id, 1)] })
+    await store.scans.insertOne(scan)
+
+    expect(await runPlacement(pulls)).toBe(1)
+
+    expect(workersOf(scan._id)).toEqual({ 'remote-1': { assigned: 1 }, none: { pending: 1 } })
+    expect(workerDocs().find((doc) => doc.state === 'pending')?.stateReason).toEqual({
+      code: 'nodeAllocation',
+      message: 'the nodes the scan’s runners are allocated to cannot take them now (no online node is available)',
+      at: expect.any(Date),
+    })
   })
 })

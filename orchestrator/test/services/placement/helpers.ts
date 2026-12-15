@@ -1,4 +1,4 @@
-import type { PlacementNode, PlacementScan, PlacementSnapshot, PlacementWorker } from '../../../server/services/placement/types'
+import type { PlacementAllocation, PlacementNode, PlacementScan, PlacementSnapshot, PlacementWorker } from '../../../server/services/placement/types'
 
 // Builders of placement snapshots (docs/nodes.md §12): plain data with readable defaults, overridden per test.
 
@@ -36,7 +36,13 @@ export function scan(id: string, overrides: Partial<PlacementScan> & { settings?
       privileged: false,
       ...revision,
     },
+    nodeAllocations: rest.nodeAllocations ?? [],
   }
+}
+
+/** A node allocation (`workers`) and/or scan node limit (`maxWorkers`) of a scan on one node. */
+export function allocation(nodeId: string, workers: number | null, maxWorkers: number | null = null): PlacementAllocation {
+  return { nodeId, workers, maxWorkers }
 }
 
 export function worker(id: string, scanId: string, overrides: Partial<PlacementWorker> = {}): PlacementWorker {
@@ -55,6 +61,7 @@ export function worker(id: string, scanId: string, overrides: Partial<PlacementW
     privileged: false,
     processes: { desired: 1, assigned: 0, running: null },
     reason: null,
+    reasonMessage: null,
     ...overrides,
   }
 }

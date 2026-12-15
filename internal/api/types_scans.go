@@ -94,6 +94,17 @@ type Breaker struct {
 	WindowMs  int64   `json:"windowMs"`
 }
 
+// ScanNodeAllocation is one node of a scan's node allocations (docs/api.md §2, docs/nodes.md §12.9):
+// Workers is the node allocation (at least that many of the scan's runners are kept on the node),
+// MaxWorkers the scan node limit (never more of the scan's runners on the node; 0 = none). NodeName is nil
+// for a node that no longer exists.
+type ScanNodeAllocation struct {
+	NodeID     string  `json:"nodeId"`
+	NodeName   *string `json:"nodeName"`
+	Workers    *int    `json:"workers"`
+	MaxWorkers *int    `json:"maxWorkers"`
+}
+
 // Scan is the API representation of a scan (docs/api.md §2). UserID is the user who started it; the
 // space fields say where the scan lives (it may differ from the space of its task).
 type Scan struct {
@@ -110,20 +121,22 @@ type Scan struct {
 	SecretPaths SecretPaths     `json:"secretPaths"`
 	UploadIDs   []string        `json:"uploadIds"`
 	Settings    ScanSettings    `json:"settings"`
-	Round       int             `json:"round"`
-	Scheduling  Scheduling      `json:"scheduling"`
-	Stats       ScanStats       `json:"stats"`
-	Progress    ScanProgress    `json:"progress"`
-	Workers     ScanWorkers     `json:"workers"`
-	Conditions  []Condition     `json:"conditions"`
-	Breaker     *Breaker        `json:"breaker"`
-	ClonedFrom  *string         `json:"clonedFrom"`
-	CreatedAt   Time            `json:"createdAt"`
-	UpdatedAt   Time            `json:"updatedAt"`
-	StartedAt   *Time           `json:"startedAt"`
-	PausedAt    *Time           `json:"pausedAt"`
-	CompletedAt *Time           `json:"completedAt"`
-	DeletedAt   *Time           `json:"deletedAt"`
+	// NodeAllocations are sorted by node id; an orchestrator before node allocations sends none.
+	NodeAllocations []ScanNodeAllocation `json:"nodeAllocations"`
+	Round           int                  `json:"round"`
+	Scheduling      Scheduling           `json:"scheduling"`
+	Stats           ScanStats            `json:"stats"`
+	Progress        ScanProgress         `json:"progress"`
+	Workers         ScanWorkers          `json:"workers"`
+	Conditions      []Condition          `json:"conditions"`
+	Breaker         *Breaker             `json:"breaker"`
+	ClonedFrom      *string              `json:"clonedFrom"`
+	CreatedAt       Time                 `json:"createdAt"`
+	UpdatedAt       Time                 `json:"updatedAt"`
+	StartedAt       *Time                `json:"startedAt"`
+	PausedAt        *Time                `json:"pausedAt"`
+	CompletedAt     *Time                `json:"completedAt"`
+	DeletedAt       *Time                `json:"deletedAt"`
 }
 
 // Settled reports whether the scan left creating and running (the settle condition of getScan?wait).
@@ -194,18 +207,62 @@ type NodeSelectorPatch struct {
 	Labels map[string]string `json:"labels,omitzero"`
 }
 
+// NodeAllocationPatch is one node of StartScan.NodeAllocations and UpdateScanNodeAllocations.Nodes: the
+// node allocation (Workers) and the scan node limit (MaxWorkers) of the scan on the node. A nil value is
+// omitted, which keeps the stored value (updateScanNodeAllocations) or means none (startScan);
+// ClearWorkers and ClearMaxWorkers send null, which removes the value.
+type NodeAllocationPatch struct {
+	NodeID          string `json:"nodeId"`
+	Workers         *int   `json:"-"`
+	ClearWorkers    bool   `json:"-"`
+	MaxWorkers      *int   `json:"-"`
+	ClearMaxWorkers bool   `json:"-"`
+}
+
+// MarshalJSON encodes workers and maxWorkers as a number, as null (Clear…) or omits them.
+func (p NodeAllocationPatch) MarshalJSON() ([]byte, error) {
+	out := struct {
+		NodeID     string `json:"nodeId"`
+		Workers    any    `json:"workers,omitempty"`
+		MaxWorkers any    `json:"maxWorkers,omitempty"`
+	}{NodeID: p.NodeID}
+	switch {
+	case p.ClearWorkers:
+		out.Workers = nullValue{}
+	case p.Workers != nil:
+		out.Workers = *p.Workers
+	}
+	switch {
+	case p.ClearMaxWorkers:
+		out.MaxWorkers = nullValue{}
+	case p.MaxWorkers != nil:
+		out.MaxWorkers = *p.MaxWorkers
+	}
+	return marshalNoEscape(out)
+}
+
+// UpdateScanNodeAllocations is the body of updateScanNodeAllocations (admin): Nodes are merged per node
+// into the scan's node allocations, or replace them with Replace (an empty, non-nil Nodes then clears
+// them); Workers sets the scan's workers in the same write.
+type UpdateScanNodeAllocations struct {
+	Nodes   []NodeAllocationPatch `json:"nodes,omitzero"`
+	Workers *int                  `json:"workers,omitempty"`
+	Replace bool                  `json:"replace,omitempty"`
+}
+
 // StartScan is the body of startScan. The scan lands in the space of the revision's task unless Group (a
 // group id or name) or Personal (the caller's personal space, sent as `"group": null`) says otherwise;
-// Personal wins over Group.
+// Personal wins over Group. NodeAllocations are for admins only.
 type StartScan struct {
-	Revision   string          `json:"revision"`
-	Name       string          `json:"name,omitempty"`
-	TaskConfig json.RawMessage `json:"taskConfig,omitempty"`
-	ScanConfig json.RawMessage `json:"scanConfig,omitempty"`
-	Settings   *SettingsPatch  `json:"settings,omitempty"`
-	Confirm    bool            `json:"confirm,omitempty"`
-	Group      string          `json:"-"`
-	Personal   bool            `json:"-"`
+	Revision        string                `json:"revision"`
+	Name            string                `json:"name,omitempty"`
+	TaskConfig      json.RawMessage       `json:"taskConfig,omitempty"`
+	ScanConfig      json.RawMessage       `json:"scanConfig,omitempty"`
+	Settings        *SettingsPatch        `json:"settings,omitempty"`
+	NodeAllocations []NodeAllocationPatch `json:"nodeAllocations,omitempty"`
+	Confirm         bool                  `json:"confirm,omitempty"`
+	Group           string                `json:"-"`
+	Personal        bool                  `json:"-"`
 }
 
 // MarshalJSON writes the three-state group: omitted, a group id or name, or null (Personal).

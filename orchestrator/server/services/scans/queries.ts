@@ -16,6 +16,7 @@ import { loadGroupRefs } from '../groups/refs'
 import { toApiRevision } from '../revisions/mappers'
 import { sortConditions } from './conditions'
 import { type ScanContext, toApiCondition, toApiScan, toScanSummary } from './mappers'
+import { loadAllocationNodeNames } from './node-allocations'
 import { workerStateCounts } from './workers'
 
 // Read side of the scans tag (docs/api.md §4.13): listScans, the Scan representation, conditions and events.
@@ -82,10 +83,13 @@ export async function listScans(principal: UserPrincipal, query: ListScansQuery)
   return { items: page.items.map((scan) => toScanSummary(scan, context)), nextCursor: page.nextCursor }
 }
 
-/** The full `Scan` representation for `viewer` (with the worker summary and the space fields). */
+/**
+ * The full `Scan` representation for `viewer` (with the worker summary, the space fields and the node allocations with
+ * their node names, which every reader of the scan sees: members already see the nodes of the scan's workers).
+ */
 export async function scanRepresentation(scan: ScanDoc, viewer: UserPrincipal): Promise<Scan> {
-  const [counts, context] = await Promise.all([workerStateCounts(scan._id), loadScanContext([scan], viewer)])
-  return toApiScan(scan, counts, context)
+  const [counts, context, nodeNames] = await Promise.all([workerStateCounts(scan._id), loadScanContext([scan], viewer), loadAllocationNodeNames(scan)])
+  return toApiScan(scan, counts, context, nodeNames)
 }
 
 /**

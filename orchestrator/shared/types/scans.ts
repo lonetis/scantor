@@ -82,6 +82,19 @@ export interface Condition {
   details?: Record<string, unknown>
 }
 
+/**
+ * One node of a scan's node allocations (docs/api.md §2, docs/nodes.md §12.9), set by admins: `workers` is the node
+ * allocation (this many of the scan's runners are kept on the node), `maxWorkers` the scan node limit (never more of
+ * the scan's runners on it; 0 = none). At least one of them is set.
+ */
+export interface ScanNodeAllocation {
+  nodeId: string
+  /** null when the node no longer exists */
+  nodeName: string | null
+  workers: number | null
+  maxWorkers: number | null
+}
+
 export interface Breaker {
   trippedAt: IsoDate
   ratio: number
@@ -103,6 +116,8 @@ export interface Scan extends SpaceFields {
   secretPaths: SecretPaths
   uploadIds: string[]
   settings: ScanSettings
+  /** sorted by node id; empty when the scan has none */
+  nodeAllocations: ScanNodeAllocation[]
   round: number
   scheduling: Scheduling
   stats: ScanStats

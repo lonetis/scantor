@@ -207,6 +207,8 @@ export function indexDefinitions(config: IndexConfig): IndexDefinition[] {
     { collection: 'scans', key: { 'task.id': 1, state: 1 } },
     { collection: 'scans', key: { 'revision.id': 1 } },
     { collection: 'scans', key: { uploadIds: 1 } },
+    // the scans with a node allocation or scan node limit on a node (deleteNode's cascade, the node overview)
+    { collection: 'scans', key: { 'nodeAllocations.nodeId': 1 } },
     { collection: 'scans', key: { purgeAfter: 1 }, options: TTL_NOW },
 
     { collection: 'analyses', key: { scanId: 1, seq: 1 }, options: { unique: true } },

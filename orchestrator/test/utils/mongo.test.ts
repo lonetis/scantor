@@ -70,6 +70,10 @@ describe('indexDefinitions', () => {
     }
   })
 
+  it('indexes the nodes of the scans’ node allocations (multikey), for the cascade of deleteNode', () => {
+    expect(keys('scans')).toContainEqual({ key: { 'nodeAllocations.nodeId': 1 }, options: {} })
+  })
+
   it('indexes groups by unique name, by member (the per-request membership lookup) and for the list', () => {
     expect(keys('groups')).toEqual([
       { key: { name: 1 }, options: { unique: true } },

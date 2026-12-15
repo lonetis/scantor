@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'deleteNode',
     summary: 'Delete a node',
     description:
-      'Admin only. Revokes the node token, marks every active worker of the node lost (placement replaces them on other nodes) and removes the node record. The daemon then gets 401 and removes its workers after the offline window. The built-in node cannot be deleted (409 builtInNode).',
+      'Admin only. Revokes the node token, marks every active worker of the node lost (placement replaces them on other nodes), removes the node from the node allocations of every scan that is not being deleted, terminal ones included (its runners float from then on) and removes the node record. The daemon then gets 401 and removes its workers after the offline window. The built-in node cannot be deleted (409 builtInNode).',
     'x-scantor-scope': 'admin',
     'x-mcp': false,
     'x-admin-only': true,

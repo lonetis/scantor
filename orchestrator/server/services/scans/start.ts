@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { RestartScanBody, StartScanBody } from '#shared/schemas/scans'
 import type { ValidationIssue } from '#shared/types/common'
 import { formatQualifiedName, isUuid } from '#shared/utils/slug'
-import type { DescriptionDoc, RevisionDoc, ScanDoc, ScanSettingsDoc } from '../../types/documents'
+import type { DescriptionDoc, NodeAllocationDoc, RevisionDoc, ScanDoc, ScanSettingsDoc } from '../../types/documents'
 import { resolveTargetSpace, type Space, spacesOf, type TargetSpace } from '../../utils/authz'
 import type { Config } from '../../utils/config'
 import { ApiError, apiError, validationError } from '../../utils/errors'
@@ -20,6 +20,7 @@ import { assertPrivilegedAllowed, loadScanRevision } from './access'
 import { assertNoBrokerAlarm } from './broker'
 import { subjectOf, writeEvent } from './events'
 import { revisionRef } from './mappers'
+import { startNodeAllocations } from './node-allocations'
 import { loadScanContext } from './queries'
 import { decideTransition } from './state-machine'
 
@@ -27,11 +28,12 @@ import { decideTransition } from './state-machine'
  * startScan and restartScan (docs/api.md §5.1, §4.13; docs/architecture.md §11.2 step 1, §11.3 "restart"). The
  * validation order of startScan is normative:
  *
- *   1 body schema (400, the route)  2 revision reference (404)  3 revision ready (409 revisionNotReady)
- *   4 target space (404 for a group the caller cannot use)  5 privileged (403)  6 broker alarm (503)
- *   7 configs (422 configInvalid)  8 settings bounds (400)  9 upload references in the scan's space (404)
- *   10 estimate for template schedules (422)  11 insert `creating` (rolled back with 404 when the target group is
- *   being deleted meanwhile), event scan.created
+ *   1 body schema (400, the route), node allocations only for admins (403 adminRequired)  2 revision reference (404)
+ *   3 revision ready (409 revisionNotReady)  4 target space (404 for a group the caller cannot use)  5 privileged (403)
+ *   6 broker alarm (503)  7 configs (422 configInvalid)  8 settings bounds, then the node allocations against the
+ *   merged settings and the revision (400)  9 upload references in the scan's space (404)  10 estimate for template
+ *   schedules (422)  11 insert `creating` (rolled back with 404 when the target group is being deleted meanwhile),
+ *   event scan.created
  *
  * The scan's space (docs/data-model.md §2.2) is chosen by the three-state body field `group`: omitted = the space of
  * the revision's task (resolveRevisionRef accepts only revisions of the caller's personal space and of groups the
@@ -41,7 +43,8 @@ import { decideTransition } from './state-machine'
  *
  * A restart clones the original scan (same revision, effective configs and secrets, settings with workers/processes/
  * name overrides) into a new scan of the original's space that runs the normal start flow; templates resolve again.
- * The restarting user becomes the clone's creator and must still be able to access the revision's task.
+ * The restarting user becomes the clone's creator and must still be able to access the revision's task. Node
+ * allocations are never cloned: they are an admin's intent for one scan (docs/nodes.md §12.9).
  */
 
 export const MAX_UPLOAD_IDS = 32
@@ -152,6 +155,8 @@ interface ScanDocInput {
   secretPaths: ScanDoc['secretPaths']
   uploadIds: string[]
   settings: ScanSettingsDoc
+  /** admin-set node allocations (startScan only); none when empty */
+  nodeAllocations?: NodeAllocationDoc[]
   expectedTotal: number | null
   clonedFrom: string | null
   now: Date
@@ -174,6 +179,7 @@ export function buildScanDoc(input: ScanDocInput): ScanDoc {
     secretPaths: input.secretPaths,
     uploadIds: input.uploadIds,
     settings: input.settings,
+    ...(input.nodeAllocations && input.nodeAllocations.length > 0 ? { nodeAllocations: input.nodeAllocations } : {}),
     round: 1,
     scheduling: {
       state: 'pending',
@@ -279,6 +285,7 @@ async function qualifiedRevisionRef(revision: RevisionDoc, target: TargetSpace):
 export async function startScan(principal: UserPrincipal, body: StartScanBody, config: Config): Promise<ScanDoc> {
   const sizeIssues = configSizeIssues(body, config.maxScanConfigBytes)
   if (sizeIssues.length > 0) throw validationError(sizeIssues)
+  if ((body.nodeAllocations?.length ?? 0) > 0 && !principal.isAdmin) throw apiError('adminRequired', 'node allocations require an admin') // 1
 
   const revision = await resolveRevisionRef(principal, body.revision) // 2, 3
   if (revision.state !== 'ready' || !revision.image || !revision.description) {
@@ -292,6 +299,8 @@ export async function startScan(principal: UserPrincipal, body: StartScanBody, c
   const configs = await validateConfigs(revision.description, { taskConfig: body.taskConfig, scanConfig: body.scanConfig }, scanBinding(scanId)) // 7
   const settings = mergeSettings(revision.settingsDefaults, body.settings, revision.privileged)
   assertSettings(settings, config) // 8
+  const scanRevision = scanRevisionOf(revision)
+  const nodeAllocations = await startNodeAllocations(body.nodeAllocations, { settings, revision: scanRevision }) // 8
   const uploadIds = referencedUploadIds(revision.description, configs.effective)
   await assertUploadsInSpace(uploadIds, target.spaceId) // 9
   const { expectedTotal } = await estimate(revision.description.schedule, configs.effective.scanConfig, config, body.confirm === true) // 10
@@ -303,13 +312,14 @@ export async function startScan(principal: UserPrincipal, body: StartScanBody, c
       space: { spaceId: target.spaceId, groupId: target.groupId },
       name: body.name ?? null,
       task: { id: revision.taskId, name: revision.taskName },
-      revision: scanRevisionOf(revision),
+      revision: scanRevision,
       taskConfig: configs.masked.taskConfig,
       scanConfig: configs.masked.scanConfig,
       secrets: { taskConfig: configs.secrets.taskConfig, scanConfig: configs.secrets.scanConfig },
       secretPaths: revision.description.secretPaths,
       uploadIds,
       settings,
+      nodeAllocations,
       expectedTotal,
       clonedFrom: null,
       now: new Date(),

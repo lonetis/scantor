@@ -1,6 +1,6 @@
 import type { ScantorError } from '#shared/types/common'
 import type { GroupRef } from '#shared/types/groups'
-import type { Condition, Resolution, Scan, ScanProgress, ScanStats, ScanSummary, Scheduling, ScanWorkersSummary } from '#shared/types/scans'
+import type { Condition, Resolution, Scan, ScanNodeAllocation, ScanProgress, ScanStats, ScanSummary, Scheduling, ScanWorkersSummary } from '#shared/types/scans'
 import type { WorkerState } from '#shared/utils/enums'
 import { ACTIVE_WORKER_STATES } from '#shared/utils/enums'
 import { formatQualifiedName } from '#shared/utils/slug'
@@ -12,9 +12,10 @@ import { sortConditions } from './conditions'
 
 // Scan representations (docs/api.md §2 `Scan`, `ScanSummary`): `_id` → `id`, ISO timestamps, `secrets` omitted,
 // plus the space fields (`groupId`, `group`, `ownerId`), the derived `revision.ref`, `progress` and (for `Scan`) the
-// `workers` summary. `userId` is the creator. The ref names the task's current space (`team-a/echo@3` for a task of
-// group team-a, `echo@3` for a personal task): a task can be in another space than the scan (startScan with
-// `group: null`, a moved task or a moved scan), so the context carries both the scans' groups and the tasks' groups.
+// `workers` summary and the node allocations with their node names. `userId` is the creator. The ref names the task's
+// current space (`team-a/echo@3` for a task of group team-a, `echo@3` for a personal task): a task can be in another
+// space than the scan (startScan with `group: null`, a moved task or a moved scan), so the context carries both the
+// scans' groups and the tasks' groups.
 
 const FINISHED_SCHEDULING = new Set(['done', 'failed', 'retrying'])
 
@@ -150,7 +151,22 @@ export function revisionRef(scan: Pick<ScanDoc, 'task' | 'revision'>, context: S
   return `${formatQualifiedName(groupName, scan.task.name)}@${scan.revision.number}`
 }
 
-export function toApiScan(scan: ScanDoc, workerCounts: WorkerStateCounts, context: ScanContext = EMPTY_SCAN_CONTEXT): Scan {
+/** `Scan.nodeAllocations` (docs/api.md §2): sorted by node id, with the node names (null for a deleted node). */
+export function toApiNodeAllocations(scan: Pick<ScanDoc, 'nodeAllocations'>, nodeNames: ReadonlyMap<string, string>): ScanNodeAllocation[] {
+  return (scan.nodeAllocations ?? []).map((entry) => ({
+    nodeId: entry.nodeId,
+    nodeName: nodeNames.get(entry.nodeId) ?? null,
+    workers: entry.workers,
+    maxWorkers: entry.maxWorkers,
+  }))
+}
+
+export function toApiScan(
+  scan: ScanDoc,
+  workerCounts: WorkerStateCounts,
+  context: ScanContext = EMPTY_SCAN_CONTEXT,
+  nodeNames: ReadonlyMap<string, string> = new Map(),
+): Scan {
   return {
     id: scan._id,
     userId: scan.userId,
@@ -165,6 +181,7 @@ export function toApiScan(scan: ScanDoc, workerCounts: WorkerStateCounts, contex
     secretPaths: scan.secretPaths,
     uploadIds: scan.uploadIds,
     settings: scan.settings,
+    nodeAllocations: toApiNodeAllocations(scan, nodeNames),
     round: scan.round,
     scheduling: toApiScheduling(scan.scheduling, scan.secretPaths.scanConfig),
     stats: toApiStats(scan.stats),

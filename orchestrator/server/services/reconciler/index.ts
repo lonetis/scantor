@@ -16,9 +16,9 @@ import { TopologyReconciler, type TopologyResult } from './topology'
 
 /*
  * The scans reconciler (docs/architecture.md §4.1 "reconciler", §11.2, §11.3; docs/queue.md §3.5, §9; docs/nodes.md
- * §12): level-triggered every 10 s and on MongoDB change streams (scans: state, settings, scheduling state; workers:
- * state, processes; nodes: state, info, cordon), debounced by 500 ms, under the `reconciler` lease lock. One tick
- * runs the steps in a fixed order; a failing step is logged and the next steps still run:
+ * §12): level-triggered every 10 s and on MongoDB change streams (scans: state, settings, node allocations, scheduling
+ * state; workers: state, processes; nodes: state, info, cordon), debounced by 500 ms, under the `reconciler` lease
+ * lock. One tick runs the steps in a fixed order; a failing step is logged and the next steps still run:
  *
  *   1 broker alarms → brokerAlarm conditions (and the alarm cache of startScan)
  *   2 topology ensure/remove (+ creating → running, orphan sweeps)        user limits change before assignments
@@ -35,7 +35,7 @@ export const RECONCILE_INTERVAL_MS = 10_000
 export const KICK_DEBOUNCE_MS = 500
 const CHANGE_STREAM_RETRY_MS = 5000
 
-const SCAN_FIELDS = ['state', 'settings', 'scheduling.state']
+export const SCAN_FIELDS = ['state', 'settings', 'nodeAllocations', 'scheduling.state']
 const WORKER_FIELDS = ['state', 'processes']
 const NODE_FIELDS = ['state', 'info', 'cordoned', 'maxWorkers', 'pool', 'labels', 'tokenHash']
 

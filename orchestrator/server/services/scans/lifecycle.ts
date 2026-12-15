@@ -10,8 +10,9 @@ import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { assertPrivilegedAllowed, loadScanRevision } from './access'
 import { setCondition } from './conditions'
-import { stateChangedEvent, subjectOf, writeEvent } from './events'
+import { scaledEvent, stateChangedEvent, subjectOf, writeEvent } from './events'
 import { followScanSpace } from './follow'
+import { assertWorkersCoverAllocations, sameAllocationsFilter } from './node-allocations'
 import { decideTransition } from './state-machine'
 
 /*
@@ -114,24 +115,30 @@ export function scaleIssues(body: ScaleScanBody, config: Pick<Config, 'maxWorker
   return issues
 }
 
+/**
+ * scaleScan: never below the sum of the scan's node allocations (400 at `workers`, docs/nodes.md §12.9). The write is
+ * conditional on the node allocations that were read, so an allocation written meanwhile is checked again.
+ */
 export async function scaleScan(scan: ScanDoc, body: ScaleScanBody, config: Config): Promise<ScanDoc> {
   const issues = scaleIssues(body, config)
   if (issues.length > 0) throw validationError(issues)
-  const workers = body.workers ?? scan.settings.workers
-  const processes = body.processes ?? scan.settings.processes
   decideTransition('scale', scan)
-  if (workers === scan.settings.workers && processes === scan.settings.processes) return scan
-  const result = await transition(scan, 'scale', (_current, now) => ({
-    update: { $set: { 'settings.workers': workers, 'settings.processes': processes, updatedAt: now } },
-  }))
-  await writeEvent({
-    type: 'scan.scaled',
-    level: 'info',
-    ...subjectOf(result.scan),
-    scanId: scan._id,
-    message: `scaled to ${workers} workers × ${processes} processes`,
-    data: { workers, processes },
+  assertWorkersCoverAllocations(scan, body.workers)
+  if ((body.workers ?? scan.settings.workers) === scan.settings.workers && (body.processes ?? scan.settings.processes) === scan.settings.processes) return scan
+  const result = await transition(scan, 'scale', (current, now) => {
+    assertWorkersCoverAllocations(current, body.workers)
+    return {
+      filter: sameAllocationsFilter(current),
+      update: {
+        $set: {
+          'settings.workers': body.workers ?? current.settings.workers,
+          'settings.processes': body.processes ?? current.settings.processes,
+          updatedAt: now,
+        },
+      },
+    }
   })
+  await writeEvent(scaledEvent(result.scan))
   return result.scan
 }
 

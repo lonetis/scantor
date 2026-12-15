@@ -19,6 +19,7 @@ const ROUTES: Record<string, string> = {
   'server/api/scripts/[script]/files/index.put.ts': 'resolveScript',
   'server/api/scripts/[script]/runs/index.post.ts': 'resolveScript',
   'server/api/scans/[scanId]/move.post.ts': 'loadOwnedScan',
+  'server/api/scans/[scanId]/node-allocations.patch.ts': 'loadOwnedScan',
   'server/api/scans/[scanId]/exports.post.ts': 'loadOwnedScan',
   'server/api/scans/[scanId]/restart.post.ts': 'loadOwnedScan',
   'server/api/scans/[scanId]/scale.post.ts': 'loadOwnedScan',

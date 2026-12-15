@@ -130,6 +130,8 @@ export const PENDING_REASONS = [
   'diskLow',
   'pullLimit',
   'optOutNotApplied',
+  'nodeAllocation',
+  'scanNodeLimit',
 ] as const
 export type PendingReason = (typeof PENDING_REASONS)[number]
 

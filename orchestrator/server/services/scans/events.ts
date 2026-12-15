@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Collection } from 'mongodb'
 import type { EventLevel } from '#shared/utils/enums'
-import type { EventDoc } from '../../types/documents'
+import type { EventDoc, ScanDoc } from '../../types/documents'
 import { publishEvents } from '../../utils/event-sinks'
 import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
@@ -98,6 +98,22 @@ export async function writeEvents(inputs: EventInput[], events: Collection<Event
 /** The subject fields of an event about a scan or a worker: its creator and its space. */
 export function subjectOf(doc: { userId: string; spaceId: string; groupId: string | null }): Pick<EventInput, 'userId' | 'spaceId' | 'groupId'> {
   return { userId: doc.userId, spaceId: doc.spaceId, groupId: doc.groupId }
+}
+
+/**
+ * `scan.scaled` (docs/data-model.md §4.11): the scan's workers and processes after scaleScan, or after
+ * updateScanNodeAllocations changed the workers.
+ */
+export function scaledEvent(scan: Pick<ScanDoc, '_id' | 'userId' | 'spaceId' | 'groupId' | 'settings'>): EventInput {
+  const { workers, processes } = scan.settings
+  return {
+    type: 'scan.scaled',
+    level: 'info',
+    ...subjectOf(scan),
+    scanId: scan._id,
+    message: `scaled to ${workers} workers × ${processes} processes`,
+    data: { workers, processes },
+  }
 }
 
 /** `scan.stateChanged` (docs/data-model.md §4.11): level by target state. */

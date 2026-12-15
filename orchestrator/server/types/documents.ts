@@ -371,6 +371,15 @@ export interface ConditionDoc {
   details?: Record<string, unknown>
 }
 
+/** One node of a scan's `nodeAllocations` (docs/data-model.md §4.5); at least one of the two numbers is set. */
+export interface NodeAllocationDoc {
+  nodeId: string
+  /** node allocation (≥ 1): this many of the scan's runners are placed on the node and wait for it, never elsewhere */
+  workers: number | null
+  /** scan node limit: never more of the scan's runners on the node (≥ 0; 0 = none); at least `workers` */
+  maxWorkers: number | null
+}
+
 export interface ScanDoc {
   _id: string
   /** the creator: the user who started the scan, or restarted the original (immutable) */
@@ -400,6 +409,11 @@ export interface ScanDoc {
   secretPaths: SecretPathsDoc
   uploadIds: string[]
   settings: ScanSettingsDoc
+  /**
+   * admin-set node allocations and scan node limits (docs/nodes.md §12.9): at most NODE_ALLOCATIONS_MAX entries, one per
+   * node, sorted by node id; absent on scans without any (= [])
+   */
+  nodeAllocations?: NodeAllocationDoc[]
   round: number
   scheduling: SchedulingDoc
   stats: ScanStatsDoc

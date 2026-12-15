@@ -14,6 +14,7 @@ import { useCollections } from '../../utils/mongo'
 import { generateNodeToken, invalidateNodeTokenCache } from '../../utils/node-tokens'
 import { decodeCursor, encodeCursor, findPage, pageLimit } from '../../utils/pagination'
 import { scantorVersion } from '../../utils/version'
+import { removeNodeFromAllocations } from '../scans/node-allocations'
 import { notifyAssignmentsChanged } from './assignments'
 import { NODE_EVENT_SPACE, recordEvent } from './events'
 import { buildNodeJoin, NODE_TOKEN_PLACEHOLDER } from './join'
@@ -32,8 +33,9 @@ import { markNodeWorkersLost } from './workers'
 
 // Node administration (docs/api.md §4.17, docs/auth.md §10.1, docs/data-model.md §6.7). Tokens are generated here,
 // shown once and stored only as hashes. The built-in node cannot be deleted, rotated, revoked or renamed (409
-// builtInNode). Revocation and deletion mark the node's workers `lost` at once; placement replaces them. Daemon
-// overrides (docs/nodes.md §6.12) change the running daemon instance only; they reach it with the assignments.
+// builtInNode). Revocation and deletion mark the node's workers `lost` at once; placement replaces them. Deletion also
+// removes the node from the node allocations of every scan that still exists. Daemon overrides (docs/nodes.md §6.12)
+// change the running daemon instance only; they reach it with the assignments.
 
 function isDuplicateKey(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 11000
@@ -161,8 +163,10 @@ export async function deleteNode(nodeId: string, adminId: string, log: Logger): 
   await nodes.updateOne({ _id: node._id }, { $set: { tokenHash: null, state: 'revoked', updatedAt: new Date() } })
   invalidateNodeTokenCache()
   const lost = await markNodeWorkersLost(node._id, 'nodeDeleted')
+  // The scans' node allocations and limits on the node go with it: their allocated runners float (docs/nodes.md §12.9).
+  const scans = await removeNodeFromAllocations(node._id, adminId)
   await nodes.deleteOne({ _id: node._id })
-  log.info('node deleted', { nodeId: node._id, name: node.name, lostWorkers: lost.length, by: adminId })
+  log.info('node deleted', { nodeId: node._id, name: node.name, lostWorkers: lost.length, scansReallocated: scans, by: adminId })
 }
 
 export async function rotateNodeToken(nodeId: string, log: Logger): Promise<NodeWithToken> {

@@ -51,6 +51,8 @@ export class NodeView {
   private readonly images = new Map<string, Set<string>>()
   /** workers per (node, scan) */
   private readonly perScan = new Map<string, number>()
+  /** runners per (node, scan), without draining ones (docs/nodes.md §12.9) */
+  private readonly runners = new Map<string, number>()
   /** in-flight pulls per digest: assigned/pulling workers on nodes without the image */
   private readonly pulls = new Map<string, number>()
 
@@ -81,15 +83,22 @@ export class NodeView {
     return this.perScan.get(`${nodeId}\n${scanId}`) ?? 0
   }
 
+  /** The scan's runners on the node that are not draining, including those placed earlier in this pass. */
+  runnersOf(nodeId: string, scanId: string): number {
+    return this.runners.get(`${nodeId}\n${scanId}`) ?? 0
+  }
+
   /** Adds a worker's reservation to a node (and counts its pull while the node lacks the image). */
-  reserve(nodeId: string, worker: Pick<PlacementWorker, 'scanId' | 'digest' | 'resources'>, processes: number, pulling = true): void {
+  reserve(nodeId: string, worker: Pick<PlacementWorker, 'scanId' | 'role' | 'state' | 'digest' | 'resources'>, processes: number, pulling = true): void {
+    const key = `${nodeId}\n${worker.scanId}`
+    // also on a node missing from the snapshot, as phase 1 counts them (a pending runner reserved here gets assigned)
+    if (worker.role === 'runner' && worker.state !== 'draining') this.runners.set(key, (this.runners.get(key) ?? 0) + 1)
     const usage = this.usage.get(nodeId)
     if (!usage) return
     const reserved = cost(worker.resources, processes)
     usage.slots += 1
     usage.cpu += reserved.cpu
     usage.mem += reserved.mem
-    const key = `${nodeId}\n${worker.scanId}`
     this.perScan.set(key, (this.perScan.get(key) ?? 0) + 1)
     if (pulling && !this.has(nodeId, worker.digest)) this.pulls.set(worker.digest, this.pullsInFlight(worker.digest) + 1)
   }

@@ -64,9 +64,43 @@ export const scanSettingsInput = z.strictObject({
 })
 export type ScanSettingsInput = z.infer<typeof scanSettingsInput>
 
+/** At most this many nodes in a scan's node allocations (docs/data-model.md §4.5, §8). */
+export const NODE_ALLOCATIONS_MAX = 64
+
+/**
+ * One node of a scan's node allocations (docs/nodes.md §12.9): `workers` is the node allocation (this many of the
+ * scan's runners are kept on the node), `maxWorkers` the scan node limit (never more of the scan's runners on the node;
+ * 0 = none). In updateScanNodeAllocations an omitted value keeps the stored one and null removes it; in startScan both
+ * mean none. The node itself (it exists and can run the scan) is checked by the server.
+ */
+export const nodeAllocationInput = z.strictObject({
+  nodeId: z.uuid(),
+  workers: z.number().int().min(1).max(100_000).nullable().optional(),
+  maxWorkers: z.number().int().min(0).max(100_000).nullable().optional(),
+})
+export type NodeAllocationInput = z.infer<typeof nodeAllocationInput>
+
+/** Node allocation entries: at most NODE_ALLOCATIONS_MAX, one per node, no allocation above the same entry's limit. */
+const nodeAllocationList = () =>
+  z
+    .array(nodeAllocationInput)
+    .max(NODE_ALLOCATIONS_MAX)
+    .superRefine((entries, ctx) => {
+      const seen = new Set<string>()
+      for (const [index, entry] of entries.entries()) {
+        const nodeId = entry.nodeId.toLowerCase()
+        if (seen.has(nodeId)) ctx.addIssue({ code: 'custom', path: [index, 'nodeId'], message: 'duplicate node' })
+        seen.add(nodeId)
+        if (typeof entry.workers === 'number' && typeof entry.maxWorkers === 'number' && entry.workers > entry.maxWorkers) {
+          ctx.addIssue({ code: 'custom', path: [index, 'workers'], message: 'must be at most maxWorkers' })
+        }
+      }
+    })
+
 /**
  * `StartScan` (docs/api.md §4.13). `group` is three-state: omitted = the space of the revision's task, null = the
- * caller's personal space, a group id or name = that group (a member's group; admins: any group).
+ * caller's personal space, a group id or name = that group (a member's group; admins: any group). `nodeAllocations` is
+ * for admins only (403 adminRequired otherwise).
  */
 export const startScanBody = z.strictObject({
   revision: z.string().trim().min(1).max(200),
@@ -75,6 +109,7 @@ export const startScanBody = z.strictObject({
   taskConfig: configObject().optional(),
   scanConfig: configObject().optional(),
   settings: scanSettingsInput.optional(),
+  nodeAllocations: nodeAllocationList().optional(),
   confirm: z.boolean().optional(),
 })
 export type StartScanBody = z.infer<typeof startScanBody>
@@ -89,6 +124,21 @@ export const restartScanBody = z.strictObject({
   settings: z.strictObject(scalingShape).optional(),
 })
 export type RestartScanBody = z.infer<typeof restartScanBody>
+
+/**
+ * updateScanNodeAllocations (admin, docs/api.md §4.13): `nodes` are merged per node into the stored node allocations
+ * (an entry whose workers and maxWorkers both end up null is removed); `replace: true` replaces the whole list instead,
+ * so `{nodes: [], replace: true}` clears it. `workers` sets settings.workers in the same write.
+ */
+export const updateScanNodeAllocationsBody = z
+  .strictObject({
+    nodes: nodeAllocationList().optional(),
+    workers: scalingShape.workers,
+    replace: z.boolean().optional(),
+  })
+  .refine((body) => body.nodes !== undefined || body.workers !== undefined, 'nodes or workers is required')
+  .refine((body) => body.replace !== true || body.nodes !== undefined, { path: ['nodes'], message: 'replace needs nodes (an empty list clears them)' })
+export type UpdateScanNodeAllocationsBody = z.infer<typeof updateScanNodeAllocationsBody>
 
 /** The longest `?task` of listScans: a qualified name `<group>/<name>`. */
 export const TASK_FILTER_MAX_LENGTH = 64 + QUALIFIED_NAME_SEPARATOR.length + 64

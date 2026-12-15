@@ -13,7 +13,7 @@ import { reconcileCondition } from '../scans/conditions'
 import { type EventInput, subjectOf, writeEvents } from '../scans/events'
 import { followScanSpace } from '../scans/follow'
 import { desiredProcesses, planDesiredWorkers } from './desired'
-import { planPlacement } from './place'
+import { PENDING_MESSAGES, planPlacement } from './place'
 import { specHash } from './spec'
 import type { DesiredPlan, PlacementPlan, PlacementScan, PlacementSnapshot, PlacementWorker } from './types'
 
@@ -28,19 +28,6 @@ import type { DesiredPlan, PlacementPlan, PlacementScan, PlacementSnapshot, Plac
  */
 
 export const STOPPED_WORKER_TTL_MS = 7 * 86_400_000
-
-export const PENDING_MESSAGES: Record<PendingReason, string> = {
-  noNodes: 'no online node is available',
-  archMismatch: 'no online node has the platform of the revision',
-  selectorMismatch: 'no node matches the scan’s node selector',
-  insufficientCapacity: 'no matching node has free capacity',
-  userMaxWorkers: 'the worker limit of the personal space is reached',
-  groupMaxWorkers: 'the worker limit of the group is reached',
-  dindUnavailable: 'no node allows Docker-in-Docker (privileged) workers',
-  diskLow: 'the matching nodes are low on disk space',
-  pullLimit: 'waiting for other image pulls to finish',
-  optOutNotApplied: 'no matching node enforces the current opt-out list',
-}
 
 export interface PlacementDeps {
   config: Pick<Config, 'nodeMinFreeDiskBytes' | 'placementMaxConcurrentPulls' | 'workerCapAdd' | 'optOutEnforcement'>
@@ -70,6 +57,9 @@ function toPlacementScan(scan: ScanDoc): PlacementScan {
       platform: scan.revision.platform,
       privileged: scan.revision.privileged,
     },
+    nodeAllocations: (scan.nodeAllocations ?? [])
+      .map(({ nodeId, workers, maxWorkers }) => ({ nodeId, workers, maxWorkers }))
+      .sort((a, b) => (a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0)),
   }
 }
 
@@ -89,6 +79,7 @@ function toPlacementWorker(worker: WorkerDoc): PlacementWorker {
     privileged: worker.spec.privileged,
     processes: { desired: worker.processes.desired, assigned: worker.processes.assigned, running: worker.processes.running },
     reason: worker.state === 'pending' ? (worker.stateReason?.code ?? null) : null,
+    reasonMessage: worker.state === 'pending' ? (worker.stateReason?.message ?? null) : null,
   }
 }
 
@@ -351,7 +342,7 @@ async function applyPlacementPlan(
     const worker = workerDocs.get(pending.workerId)
     const result = await workers.updateOne(
       { _id: pending.workerId, state: 'pending' },
-      { $set: { stateReason: { code: pending.reason, message: PENDING_MESSAGES[pending.reason], at: now }, updatedAt: now } },
+      { $set: { stateReason: { code: pending.reason, message: pending.message, at: now }, updatedAt: now } },
     )
     if (result.modifiedCount > 0 && worker) {
       events.push({
@@ -360,7 +351,7 @@ async function applyPlacementPlan(
         ...subjectOf(worker),
         scanId: worker.scanId,
         workerId: worker.id,
-        message: `${worker.role} cannot be placed: ${PENDING_MESSAGES[pending.reason]}`,
+        message: `${worker.role} cannot be placed: ${pending.message}`,
         data: { reason: pending.reason },
       })
     }

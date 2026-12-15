@@ -37,16 +37,20 @@ const apiScanExitHelp = "\n\nExit codes when waiting: 0 completed without failed
 // ── start ────────────────────────────────────────────────────────────────────
 
 type apiScanStartOptions struct {
-	revision   string
-	name       string
-	taskConfig string
-	scanConfig string
-	settings   string
-	workers    int
-	processes  int
-	confirm    bool
-	target     apiTargetFlags
-	wait       apiWaitOptions
+	revision        string
+	name            string
+	taskConfig      string
+	scanConfig      string
+	settings        string
+	workers         int
+	processes       int
+	nodeAllocations []string
+	nodeLimits      []string
+	confirm         bool
+	target          apiTargetFlags
+	wait            apiWaitOptions
+	// allocations are the parsed --node-allocation and --node-limit flags, resolved once there is a client.
+	allocations apiNodeAllocationRefs
 }
 
 func newScansStartCommand(app *App) *cobra.Command {
@@ -64,6 +68,9 @@ func newScansStartCommand(app *App) *cobra.Command {
 			"come from the task's manifest defaults; --settings takes a partial settings object (timeoutMs, " +
 			"maxAttempts, backoff, resources, maxAnalysesPerProcess, nodeSelector), and --workers and " +
 			"--processes override it.\n\n" +
+			"Admins can give node allocations and scan node limits of the new scan with --node-allocation NODE=N " +
+			"(keep N runners on the node) and --node-limit NODE=M (at most M runners on the node, 0 for none), by node " +
+			"name or id; 'scantor scans allocate' changes them later.\n\n" +
 			"Scans whose estimated size exceeds the instance's confirmation threshold need --confirm. With " +
 			"--wait the command waits until the scan has settled (finished or paused) and prints it." + apiScanExitHelp,
 		Example: `  scantor scans start echo@latest
@@ -97,6 +104,9 @@ func newScansStartCommand(app *App) *cobra.Command {
 				return err
 			}
 			ctx := cmd.Context()
+			if body.NodeAllocations, err = o.allocations.resolve(ctx, client); err != nil {
+				return err
+			}
 			scan, err := client.StartScan(ctx, body)
 			if err != nil {
 				err = apiWithHint(err, api.CodeConfirmationRequired, "re-run with --confirm to start it anyway")
@@ -129,6 +139,8 @@ func newScansStartCommand(app *App) *cobra.Command {
 	f.StringVar(&o.settings, "settings", "", "partial scan settings: JSON object, @file or - (stdin)")
 	f.IntVar(&o.workers, "workers", 0, "number of runner workers")
 	f.IntVar(&o.processes, "processes", 0, "connector processes per worker")
+	f.StringArrayVar(&o.nodeAllocations, "node-allocation", nil, "node allocation NODE=N: keep N runners on the node (admins only; repeatable)")
+	f.StringArrayVar(&o.nodeLimits, "node-limit", nil, "scan node limit NODE=M: at most M runners on the node, 0 for none (admins only; repeatable)")
 	f.BoolVar(&o.confirm, "confirm", false, "confirm a scan above the instance's confirmation threshold")
 	o.target.addGroup(cmd, "start the scan in this group's space (id or name; default: the space of the revision's task)")
 	o.target.addPersonal(cmd, "start the scan in your personal space (default: the space of the revision's task)")
@@ -167,6 +179,17 @@ func (o *apiScanStartOptions) body(cmd *cobra.Command, app *App, ref string) (ap
 	if given {
 		body.Settings = &settings
 	}
+	allocations, err := apiParseNodeValues("--node-allocation", o.nodeAllocations, 1, false)
+	if err != nil {
+		return body, err
+	}
+	limits, err := apiParseNodeValues("--node-limit", o.nodeLimits, 0, false)
+	if err != nil {
+		return body, err
+	}
+	o.allocations = apiNodeAllocationRefs{}
+	o.allocations.add(allocations, false)
+	o.allocations.add(limits, true)
 	return body, nil
 }
 
@@ -227,8 +250,8 @@ func newScansGetCommand(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <scan>",
 		Short: "Show a scan",
-		Long: "Show a scan: state, progress, analysis counts, scheduling, workers, settings and conditions. With " +
-			"--wait the command waits until the scan has settled (finished or paused)." + apiScanExitHelp,
+		Long: "Show a scan: state, progress, analysis counts, scheduling, workers, settings, node allocations and " +
+			"conditions. With --wait the command waits until the scan has settled (finished or paused)." + apiScanExitHelp,
 		Example: `  scantor scans get 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f
   scantor scans get 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --wait --timeout 2h -o json`,
 		Args: cobra.ExactArgs(1),
@@ -386,6 +409,7 @@ func apiWriteScan(w io.Writer, s *api.Scan) error {
 	kv.add("round", fmt.Sprintf("%d", s.Round))
 	kv.add("workers", apiWorkersText(s.Workers))
 	kv.add("settings", apiSettingsSummary(s.Settings))
+	kv.add("node allocations", apiNodeAllocationsText(s))
 	if s.ClonedFrom != nil {
 		kv.add("restart of", *s.ClonedFrom)
 	}

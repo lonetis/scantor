@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { chooseNode, placementOrder, planPlacement } from '../../../server/services/placement/place'
+import { chooseNode, PENDING_MESSAGES, pendingMessage, placementOrder, planPlacement } from '../../../server/services/placement/place'
 import { NodeView } from '../../../server/services/placement/node-view'
-import type { PlacementSnapshot } from '../../../server/services/placement/types'
-import { at, GiB, node, scan, snapshot, worker } from './helpers'
+import type { PlacementPlan, PlacementSnapshot } from '../../../server/services/placement/types'
+import { allocation, at, GiB, node, scan, snapshot, worker } from './helpers'
 
 // Placement phase 2 (docs/nodes.md §12.2–§12.6): hard filters in a fixed order with pending reasons, the stable
 // spread score, the scheduler's preference for the built-in node, reservations within one pass and live resize.
@@ -31,7 +31,7 @@ describe('planPlacement: filters and pending reasons', () => {
   ])('noNodes with %s', (_name, nodes) => {
     const plan = placeOne({ nodes })
     expect(plan.placements).toEqual([])
-    expect(plan.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'noNodes', previous: null }])
+    expect(plan.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'noNodes', message: PENDING_MESSAGES.noNodes, previous: null }])
     expect(plan.conditions.s1).toEqual({ count: 1, reasons: { noNodes: 1 } })
   })
 
@@ -90,7 +90,7 @@ describe('planPlacement: filters and pending reasons', () => {
       snapshot({ maxConcurrentPulls: 1, scans: [scan('s1', { settings: { workers: 2 } })], workers: [worker('w1', 's1'), worker('w2', 's1')], nodes: [node('n1'), node('n2')] }),
     )
     expect(plan.placements.map((placement) => placement.workerId)).toEqual(['w1'])
-    expect(plan.pending).toEqual([{ workerId: 'w2', scanId: 's1', reason: 'pullLimit', previous: null }])
+    expect(plan.pending).toEqual([{ workerId: 'w2', scanId: 's1', reason: 'pullLimit', message: PENDING_MESSAGES.pullLimit, previous: null }])
   })
 
   it('records the filter that removed the last candidates', () => {
@@ -148,7 +148,7 @@ describe('planPlacement: filters and pending reasons', () => {
       }),
     )
     expect(plan.placements.map((placement) => placement.workerId)).toEqual(['w1', 'w2'])
-    expect(plan.pending).toEqual([{ workerId: 'w3', scanId: 's1', reason: 'userMaxWorkers', previous: null }])
+    expect(plan.pending).toEqual([{ workerId: 'w3', scanId: 's1', reason: 'userMaxWorkers', message: PENDING_MESSAGES.userMaxWorkers, previous: null }])
   })
 
   it('treats maxWorkers 0 as unlimited and ignores other spaces', () => {
@@ -170,7 +170,7 @@ describe('planPlacement: filters and pending reasons', () => {
       }),
     )
     expect(plan.placements.map((placement) => placement.workerId)).toEqual(['w1', 'w2'])
-    expect(plan.pending).toEqual([{ workerId: 'w3', scanId: 's1', reason: 'groupMaxWorkers', previous: null }])
+    expect(plan.pending).toEqual([{ workerId: 'w3', scanId: 's1', reason: 'groupMaxWorkers', message: PENDING_MESSAGES.groupMaxWorkers, previous: null }])
     expect(plan.conditions.s1).toEqual({ count: 1, reasons: { groupMaxWorkers: 1 } })
   })
 
@@ -179,7 +179,7 @@ describe('planPlacement: filters and pending reasons', () => {
     const group = { spaceId: 'group-1', groupId: 'group-1' }
     const plan = placeOne({ nodes: [node('n1')], scans: [scan('s1', group)], workers: [worker('w1', 's1', group)] })
     expect(plan.placements).toEqual([])
-    expect(plan.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'groupMaxWorkers', previous: null }])
+    expect(plan.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'groupMaxWorkers', message: PENDING_MESSAGES.groupMaxWorkers, previous: null }])
   })
 
   it('caps and counts a worker in its scan’s current space when its own copy trails a move of the scan', () => {
@@ -191,16 +191,23 @@ describe('planPlacement: filters and pending reasons', () => {
 
     const running = worker('o1', 's1', { ...stale, state: 'running', nodeId: 'n1', processes: { desired: 1, assigned: 1, running: 1 } })
     const capped = placeOne({ nodes: [node('n1')], scans: [moved], workers: [worker('w1', 's1', stale), running], spaceMaxWorkers: { 'user-b': 1 } })
-    expect(capped.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'userMaxWorkers', previous: null }])
+    expect(capped.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'userMaxWorkers', message: PENDING_MESSAGES.userMaxWorkers, previous: null }])
   })
 
-  it('reports a pending worker only when its reason changes, but always counts it in workersPending', () => {
-    const plan = placeOne({ nodes: [], workers: [worker('w1', 's1', { reason: 'noNodes' })] })
+  it('reports a pending worker only when its reason or message changes, but always counts it in workersPending', () => {
+    const noNodes = { reason: 'noNodes', reasonMessage: PENDING_MESSAGES.noNodes }
+    const plan = placeOne({ nodes: [], workers: [worker('w1', 's1', noNodes)] })
     expect(plan.pending).toEqual([])
     expect(plan.conditions.s1).toEqual({ count: 1, reasons: { noNodes: 1 } })
 
-    const changed = placeOne({ nodes: [node('n1', { pool: 'gpu' })], workers: [worker('w1', 's1', { reason: 'noNodes' })] })
-    expect(changed.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'selectorMismatch', previous: 'noNodes' }])
+    const changed = placeOne({ nodes: [node('n1', { pool: 'gpu' })], workers: [worker('w1', 's1', noNodes)] })
+    expect(changed.pending).toEqual([
+      { workerId: 'w1', scanId: 's1', reason: 'selectorMismatch', message: PENDING_MESSAGES.selectorMismatch, previous: 'noNodes' },
+    ])
+
+    // the same code with another message (an older wording) is written again
+    const reworded = placeOne({ nodes: [], workers: [worker('w1', 's1', { reason: 'noNodes', reasonMessage: 'no node' })] })
+    expect(reworded.pending).toEqual([{ workerId: 'w1', scanId: 's1', reason: 'noNodes', message: PENDING_MESSAGES.noNodes, previous: 'noNodes' }])
   })
 
   it('places no workers of scans that are not running and clears their condition', () => {
@@ -284,6 +291,250 @@ describe('planPlacement: choosing a node', () => {
     expect(placeOne({ nodes: [node('n1', { info: { maxWorkers: 1 } })], workers: [worker('w1', 's1'), draining] }).pending[0]?.reason).toBe('insufficientCapacity')
     const stopped = worker('d2', 's9', { state: 'stopped', nodeId: 'n1', processes: { desired: 1, assigned: 1, running: 1 } })
     expect(placeOne({ nodes: [node('n1', { info: { maxWorkers: 1 } })], workers: [worker('w1', 's1'), stopped] }).placements).toHaveLength(1)
+  })
+})
+
+describe('planPlacement: node allocations and scan node limits (§12.9)', () => {
+  const running = (id: string, scanId: string, nodeId: string, overrides = {}) =>
+    worker(id, scanId, { state: 'running', nodeId, processes: { desired: 1, assigned: 1, running: 1 }, ...overrides })
+  const pendingRunners = (scanId: string, count: number, overrides = {}) =>
+    Array.from({ length: count }, (_, index) => worker(`${scanId}-w${String(index).padStart(2, '0')}`, scanId, { createdAt: at(index), ...overrides }))
+  const nodeOf = (plan: PlacementPlan) => Object.fromEntries(plan.placements.map((placement) => [placement.workerId, placement.nodeId]))
+  const perNode = (plan: PlacementPlan, scanId: string) => {
+    const counts: Record<string, number> = {}
+    for (const placement of plan.placements) if (placement.scanId === scanId) counts[placement.nodeId] = (counts[placement.nodeId] ?? 0) + 1
+    return counts
+  }
+  const allocatedPending = (workerId: string, cause: Parameters<typeof pendingMessage>[0], previous: string | null = null) => ({
+    workerId,
+    scanId: 's1',
+    reason: 'nodeAllocation',
+    message: pendingMessage('nodeAllocation', cause),
+    previous,
+  })
+
+  it('splits the runners of two fully allocated scans exactly over three nodes of 30 slots', () => {
+    // nodes 1, 2, 3 with 30 slots each; scan 1: 10 on node 1 and 20 on node 3; scan 2: 20 on node 2 and 10 on node 3
+    const nodes = ['node-1', 'node-2', 'node-3'].map((id) => node(id, { info: { maxWorkers: 30, cpus: 32 } }))
+    const scans = [
+      scan('s1', { schedulingState: 'done', settings: { workers: 30 }, nodeAllocations: [allocation('node-1', 10), allocation('node-3', 20)] }),
+      scan('s2', {
+        schedulingState: 'done',
+        startedAt: at(10),
+        settings: { workers: 30 },
+        nodeAllocations: [allocation('node-2', 20), allocation('node-3', 10)],
+      }),
+      // a later scan's floating runner takes the emptiest node; one allocated to the full node 3 waits there
+      scan('s3', { schedulingState: 'done', startedAt: at(20) }),
+      scan('s4', { schedulingState: 'done', startedAt: at(30), nodeAllocations: [allocation('node-3', 1)] }),
+    ]
+    const workers = [...pendingRunners('s1', 30), ...pendingRunners('s2', 30), ...pendingRunners('s3', 1), ...pendingRunners('s4', 1)]
+    const plan = planPlacement(snapshot({ scans: shuffle(scans, 3), workers: shuffle(workers, 4), nodes, maxConcurrentPulls: 100 }))
+    expect(perNode(plan, 's1')).toEqual({ 'node-1': 10, 'node-3': 20 })
+    expect(perNode(plan, 's2')).toEqual({ 'node-2': 20, 'node-3': 10 })
+    expect(perNode(plan, 's3')).toEqual({ 'node-1': 1 })
+    expect(plan.pending).toEqual([
+      { workerId: 's4-w00', scanId: 's4', reason: 'nodeAllocation', message: pendingMessage('nodeAllocation', 'insufficientCapacity'), previous: null },
+    ])
+    expect(plan.conditions).toEqual({ s1: null, s2: null, s3: null, s4: { count: 1, reasons: { nodeAllocation: 1 } } })
+  })
+
+  it('places as many pending runners on the allocated nodes as they miss, and the others floating', () => {
+    const nodes = [node('n1'), node('n2'), node('n3')]
+    const plan = planPlacement(
+      snapshot({ scans: [scan('s1', { settings: { workers: 3 }, nodeAllocations: [allocation('n2', 2)] })], workers: pendingRunners('s1', 3), nodes }),
+    )
+    expect(nodeOf(plan)).toEqual({ 's1-w00': 'n2', 's1-w01': 'n2', 's1-w02': 'n1' })
+
+    // a runner already on n2 counts (a draining one does not): one more is allocated, the other two float
+    const placed = [running('r1', 's1', 'n2'), running('d1', 's1', 'n2', { state: 'draining' })]
+    const topUp = planPlacement(
+      snapshot({
+        scans: [scan('s1', { settings: { workers: 4 }, nodeAllocations: [allocation('n2', 2)] })],
+        workers: [...placed, ...pendingRunners('s1', 3)],
+        nodes,
+      }),
+    )
+    expect(nodeOf(topUp)).toEqual({ 's1-w00': 'n2', 's1-w01': 'n1', 's1-w02': 'n3' })
+  })
+
+  it('treats the first pending runners in placement order as the allocated ones', () => {
+    // floating runners prefer the bigger n1; the oldest pending runner goes to its allocated node n2 all the same
+    const nodes = [node('n1', { info: { cpus: 16 } }), node('n2', { info: { cpus: 4 } })]
+    const workers = [worker('a-new', 's1', { createdAt: at(5) }), worker('z-old', 's1', { createdAt: at(0) })]
+    const plan = planPlacement(snapshot({ scans: [scan('s1', { settings: { workers: 2 }, nodeAllocations: [allocation('n2', 1)] })], workers, nodes }))
+    expect(plan.placements.map((placement) => [placement.workerId, placement.nodeId])).toEqual([
+      ['z-old', 'n2'],
+      ['a-new', 'n1'],
+    ])
+  })
+
+  it.each([
+    ['is offline', [node('n1', { state: 'offline' }), node('n2')], 'noNodes'],
+    ['is cordoned', [node('n1', { cordoned: true }), node('n2')], 'noNodes'],
+    ['is gone (deleted)', [node('n2')], 'noNodes'],
+    ['has another platform', [node('n1', { info: { arch: 'arm64' } }), node('n2')], 'archMismatch'],
+    ['is in another pool (allocations never bypass the node selector)', [node('n1', { pool: 'gpu' }), node('n2')], 'selectorMismatch'],
+    ['is low on disk', [node('n1', { info: { diskFreeBytes: 0 } }), node('n2')], 'diskLow'],
+    ['is full', [node('n1', { maxWorkers: 0 }), node('n2')], 'insufficientCapacity'],
+  ] as const)('keeps an allocated runner pending with nodeAllocation while its node %s, never on another node', (_name, nodes, cause) => {
+    const plan = planPlacement(snapshot({ scans: [scan('s1', { nodeAllocations: [allocation('n1', 1)] })], workers: [worker('w1', 's1')], nodes: [...nodes] }))
+    expect(plan.placements).toEqual([])
+    expect(plan.pending).toEqual([allocatedPending('w1', cause)])
+    expect(plan.conditions.s1).toEqual({ count: 1, reasons: { nodeAllocation: 1 } })
+  })
+
+  it('names the strict opt-out gate and the pull limit of an allocated node as the cause', () => {
+    const notEnforcing = placeOne({
+      optOutRequiredRevision: 6,
+      scans: [scan('s1', { nodeAllocations: [allocation('n1', 1)] })],
+      nodes: [node('n1'), node('n2', { optOut: { state: 'applied', revision: 6 } })],
+    })
+    expect(notEnforcing.pending).toEqual([allocatedPending('w1', 'optOutNotApplied')])
+
+    const pulling = running('p1', 's9', 'n2', { state: 'pulling', digest: 'sha256:s1' })
+    const pullLimit = placeOne({
+      maxConcurrentPulls: 1,
+      scans: [scan('s1', { nodeAllocations: [allocation('n1', 1)] }), scan('s9')],
+      workers: [worker('w1', 's1'), pulling],
+      nodes: [node('n1'), node('n2')],
+    })
+    expect(pullLimit.pending).toEqual([allocatedPending('w1', 'pullLimit')])
+  })
+
+  it('places the floating runners of a scan whose allocated node is unavailable, and keeps the allocated ones pending', () => {
+    const nodes = [node('n1', { state: 'offline' }), node('n2')]
+    const plan = planPlacement(
+      snapshot({ scans: [scan('s1', { settings: { workers: 3 }, nodeAllocations: [allocation('n1', 2)] })], workers: pendingRunners('s1', 3), nodes }),
+    )
+    expect(nodeOf(plan)).toEqual({ 's1-w02': 'n2' })
+    expect(plan.pending).toEqual([allocatedPending('s1-w00', 'noNodes'), allocatedPending('s1-w01', 'noNodes')])
+  })
+
+  it('waits for capacity on the allocated node and never preempts another scan’s worker there', () => {
+    const others = [running('o1', 's9', 'n1'), running('o2', 's9', 'n1')]
+    const plan = planPlacement(
+      snapshot({
+        scans: [scan('s1', { nodeAllocations: [allocation('n1', 1)] }), scan('s9', { settings: { workers: 2 } })],
+        workers: [worker('w1', 's1'), ...others],
+        nodes: [node('n1', { info: { maxWorkers: 2 } }), node('n2')],
+      }),
+    )
+    expect(plan.placements).toEqual([])
+    expect(plan.pending).toEqual([allocatedPending('w1', 'insufficientCapacity')])
+  })
+
+  it('reports an allocated runner again only when the cause in its message changes', () => {
+    const waiting = { reason: 'nodeAllocation', reasonMessage: pendingMessage('nodeAllocation', 'noNodes') }
+    const parts = { scans: [scan('s1', { nodeAllocations: [allocation('n1', 1)] })] }
+    expect(placeOne({ ...parts, workers: [worker('w1', 's1', waiting)], nodes: [node('n1', { state: 'offline' })] }).pending).toEqual([])
+    expect(placeOne({ ...parts, workers: [worker('w1', 's1', waiting)], nodes: [node('n1', { maxWorkers: 0 })] }).pending).toEqual([
+      allocatedPending('w1', 'insufficientCapacity', 'nodeAllocation'),
+    ])
+  })
+
+  it('places floating runners within the scan node limits, counting the placements of this pass', () => {
+    const limits = [allocation('n1', null, 1), allocation('n2', null, 1)]
+    const plan = planPlacement(
+      snapshot({
+        scans: [scan('s1', { settings: { workers: 3 }, nodeAllocations: limits })],
+        workers: pendingRunners('s1', 3),
+        nodes: [node('n1'), node('n2')],
+      }),
+    )
+    expect(nodeOf(plan)).toEqual({ 's1-w00': 'n1', 's1-w01': 'n2' })
+    expect(plan.pending).toEqual([{ workerId: 's1-w02', scanId: 's1', reason: 'scanNodeLimit', message: PENDING_MESSAGES.scanNodeLimit, previous: null }])
+    expect(plan.conditions.s1).toEqual({ count: 1, reasons: { scanNodeLimit: 1 } })
+  })
+
+  it('counts the scan’s placed runners against the limit, but neither draining ones nor other scans’ workers', () => {
+    const limited = scan('s1', { settings: { workers: 2 }, nodeAllocations: [allocation('n1', null, 1)] })
+    const nodes = [node('n1'), node('n2', { info: { cpus: 2 } })]
+    // n1 is the better node, but already holds the scan's one runner
+    expect(placeOne({ scans: [limited], workers: [worker('w1', 's1'), running('r1', 's1', 'n1')], nodes }).placements[0]?.nodeId).toBe('n2')
+    expect(placeOne({ scans: [limited], workers: [worker('w1', 's1'), running('d1', 's1', 'n1', { state: 'draining' })], nodes }).placements[0]?.nodeId).toBe(
+      'n1',
+    )
+    expect(placeOne({ scans: [limited], workers: [worker('w1', 's1'), running('o1', 's9', 'n1')], nodes }).placements[0]?.nodeId).toBe('n1')
+  })
+
+  it('applies the scan node limit after the selector and before the capacity filters', () => {
+    const neverOnN1 = scan('s1', { nodeAllocations: [allocation('n1', null, 0)] })
+    expect(placeOne({ scans: [neverOnN1], nodes: [node('n1')] }).pending[0]?.reason).toBe('scanNodeLimit')
+    // the selector names a node of another pool first
+    expect(placeOne({ scans: [neverOnN1], nodes: [node('n1', { pool: 'gpu' })] }).pending[0]?.reason).toBe('selectorMismatch')
+    // n1 is out by the limit, n2 by capacity: the capacity filter empties the set
+    expect(placeOne({ scans: [neverOnN1], nodes: [node('n1'), node('n2', { maxWorkers: 0 })] }).pending[0]?.reason).toBe('insufficientCapacity')
+    // the limit of another scan does not apply
+    expect(placeOne({ scans: [scan('s1'), scan('s9', { nodeAllocations: [allocation('n1', null, 0)] })], nodes: [node('n1')] }).placements).toHaveLength(1)
+  })
+
+  it('lets the space cap win over a node allocation', () => {
+    const plan = planPlacement(
+      snapshot({
+        scans: [scan('s1', { settings: { workers: 2 }, nodeAllocations: [allocation('n1', 2)] })],
+        workers: pendingRunners('s1', 2),
+        nodes: [node('n1')],
+        spaceMaxWorkers: { 'user-a': 1 },
+      }),
+    )
+    expect(nodeOf(plan)).toEqual({ 's1-w00': 'n1' })
+    expect(plan.pending).toEqual([{ workerId: 's1-w01', scanId: 's1', reason: 'userMaxWorkers', message: PENDING_MESSAGES.userMaxWorkers, previous: null }])
+  })
+
+  it('places the scheduler without regard to allocations and limits, and does not count it as a runner', () => {
+    const nodes = [node('builtin', { builtIn: true }), node('n2')]
+    // the scan never runs runners on the built-in node; its scheduler goes there all the same
+    const limited = planPlacement(
+      snapshot({
+        scans: [scan('s1', { nodeAllocations: [allocation('builtin', null, 0)] })],
+        workers: [worker('sched', 's1', { role: 'scheduler' }), worker('w1', 's1')],
+        nodes,
+      }),
+    )
+    expect(nodeOf(limited)).toEqual({ sched: 'builtin', w1: 'n2' })
+    // a scheduler on the allocated node does not count toward the allocation
+    const allocated = planPlacement(
+      snapshot({
+        scans: [scan('s1', { nodeAllocations: [allocation('builtin', 1, 1)] })],
+        workers: [running('sched', 's1', 'builtin', { role: 'scheduler' }), worker('w1', 's1')],
+        nodes,
+      }),
+    )
+    expect(nodeOf(allocated)).toEqual({ w1: 'builtin' })
+  })
+
+  it('gives the same plan for the same snapshot in any input order', () => {
+    const scans = [
+      scan('s1', { settings: { workers: 4 }, nodeAllocations: [allocation('n1', 2), allocation('n3', null, 0)] }),
+      scan('s2', { startedAt: at(10), settings: { workers: 3 }, nodeAllocations: [allocation('n2', 1, 2), allocation('n4', 1)] }),
+      scan('s3', { startedAt: at(20), settings: { workers: 2 } }),
+    ]
+    const workers = [
+      ...pendingRunners('s1', 4),
+      ...pendingRunners('s2', 3, { userId: 'user-b' }),
+      ...pendingRunners('s3', 2),
+      worker('sched', 's2', { userId: 'user-b', role: 'scheduler' }),
+      running('r1', 's1', 'n2'),
+    ]
+    const nodes = [
+      node('n1', { info: { cpus: 4 } }),
+      node('n2', { info: { cpus: 2 } }),
+      node('n3', { builtIn: true, info: { cpus: 2 } }),
+      node('n4', { state: 'offline' }),
+    ]
+    const reference = planPlacement(snapshot({ scans, workers, nodes, maxConcurrentPulls: 100 }))
+    expect(reference.placements.length).toBeGreaterThan(0)
+    expect(reference.pending.map((entry) => entry.reason)).toContain('nodeAllocation')
+    for (let round = 0; round < 5; round++) {
+      const shuffled = snapshot({
+        scans: shuffle(scans, round),
+        workers: shuffle(workers, round + 1),
+        nodes: shuffle(nodes, round + 2),
+        maxConcurrentPulls: 100,
+      })
+      expect(planPlacement(shuffled)).toEqual(reference)
+    }
   })
 })
 

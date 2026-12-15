@@ -173,6 +173,7 @@ defineRouteMeta({
               'secretPaths',
               'uploadIds',
               'settings',
+              'nodeAllocations',
               'round',
               'scheduling',
               'stats',
@@ -221,6 +222,30 @@ defineRouteMeta({
               secretPaths: { type: 'object', additionalProperties: { type: 'array', items: { type: 'string' } } },
               uploadIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
               settings: { $ref: '#/components/schemas/ScanSettings' },
+              nodeAllocations: {
+                type: 'array',
+                maxItems: 64,
+                description:
+                  'Node allocations and scan node limits an admin set (updateScanNodeAllocations), sorted by node id; empty when none. The other runners float over the matching nodes.',
+                items: {
+                  type: 'object',
+                  required: ['nodeId', 'nodeName', 'workers', 'maxWorkers'],
+                  properties: {
+                    nodeId: { type: 'string', format: 'uuid' },
+                    nodeName: { type: ['string', 'null'], description: 'null when the node no longer exists' },
+                    workers: {
+                      type: ['integer', 'null'],
+                      minimum: 1,
+                      description: 'Node allocation: at least this many of the scan’s runners are kept on the node',
+                    },
+                    maxWorkers: {
+                      type: ['integer', 'null'],
+                      minimum: 0,
+                      description: 'Scan node limit: never more of the scan’s runners on the node (0 = none)',
+                    },
+                  },
+                },
+              },
               round: { type: 'integer', minimum: 1, description: 'Retry-failed generation (starts at 1).' },
               scheduling: {
                 type: 'object',

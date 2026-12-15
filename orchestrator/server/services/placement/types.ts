@@ -7,6 +7,18 @@ export const MIB = 1024 * 1024
 /** Per-container memory overhead on top of processes × memoryMiB (docs/data-model.md §4.5.1). */
 export const CONTAINER_OVERHEAD_BYTES = 256 * MIB
 
+/**
+ * One entry of a scan's `nodeAllocations` (docs/nodes.md §12.9): a node allocation (`workers`: this many of the scan's
+ * runners are placed on the node and wait for it, never elsewhere; floating runners may land there too) and/or a scan
+ * node limit (`maxWorkers`: never more of the scan's runners on the node; 0 = none). Runners only: the scheduler
+ * ignores both.
+ */
+export interface PlacementAllocation {
+  nodeId: string
+  workers: number | null
+  maxWorkers: number | null
+}
+
 export interface PlacementScan {
   id: string
   userId: string
@@ -24,6 +36,8 @@ export interface PlacementScan {
     nodeSelector: { pool: string; labels: Record<string, string> }
   }
   revision: { repository: string; digest: string; platform: { os: string; arch: string }; privileged: boolean }
+  /** the admin-set node allocations and scan node limits, sorted by node id; empty for most scans */
+  nodeAllocations: PlacementAllocation[]
 }
 
 export interface PlacementWorker {
@@ -46,6 +60,8 @@ export interface PlacementWorker {
   processes: { desired: number; assigned: number; running: number | null }
   /** the current `stateReason.code` (pending reasons) */
   reason: string | null
+  /** the current `stateReason.message` (pending reasons) */
+  reasonMessage: string | null
 }
 
 export interface PlacementNode {
@@ -95,7 +111,7 @@ export interface DesiredPlan {
   inserts: { scanId: string; role: WorkerRole; count: number }[]
   /** pending workers no longer needed → stopped */
   stops: { workerId: string; scanId: string }[]
-  /** placed workers no longer needed → draining */
+  /** placed workers no longer needed (or above a node allocation's or scan node limit's share) → draining */
   drains: { workerId: string; scanId: string; nodeId: string; reason: string }[]
   /** workers whose processes.desired must follow the scan's settings */
   desiredUpdates: { workerId: string; desired: number }[]
@@ -112,8 +128,8 @@ export interface Placement {
 /** Phase 2 (docs/nodes.md §12.3–§12.6): placements, pending reasons, live resizes and the workersPending condition. */
 export interface PlacementPlan {
   placements: Placement[]
-  /** pending workers whose reason changed */
-  pending: { workerId: string; scanId: string; reason: PendingReason; previous: string | null }[]
+  /** pending workers whose reason (code or message) changed */
+  pending: { workerId: string; scanId: string; reason: PendingReason; message: string; previous: string | null }[]
   resizes: { workerId: string; nodeId: string; assigned: number }[]
   /** per scan: the workersPending details, or null to clear the condition */
   conditions: Record<string, { count: number; reasons: Partial<Record<PendingReason, number>> } | null>
