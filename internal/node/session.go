@@ -78,6 +78,9 @@ type session struct {
 	purged atomic.Bool
 	// workerCount is the number of worker containers of this node the last reconcile pass found.
 	workerCount atomic.Int32
+	// workerMetricsCut is set while statuses leave worker entries out to stay within the master's cap
+	// (addStatusMetrics), so the cut is logged once.
+	workerMetricsCut atomic.Bool
 	// dnsWarned is the resolver state of the last warning that new workers use Docker's DNS.
 	dnsWarned atomic.Pointer[string]
 	// bridges are the bridge interfaces of the worker networks that the opt-out table matches (nil before
@@ -91,9 +94,12 @@ type session struct {
 	statusCh      chan struct{}
 	pollNowCh     chan struct{}
 	resolverCh    chan struct{}
+	metricsCh     chan struct{}
 	netpolCh      chan struct{}
 	optOutFetchCh chan struct{}
 	events        chan sessionEvent
+	// metricsDone is closed when the metrics loop has ended.
+	metricsDone chan struct{}
 
 	logsMu   sync.Mutex
 	answered map[string]time.Time
@@ -122,9 +128,11 @@ func newSession(ctx context.Context, d *Daemon, hello *api.NodeHelloResponse) *s
 		statusCh:      make(chan struct{}, 1),
 		pollNowCh:     make(chan struct{}, 1),
 		resolverCh:    make(chan struct{}, 1),
+		metricsCh:     make(chan struct{}, 1),
 		netpolCh:      make(chan struct{}, 1),
 		optOutFetchCh: make(chan struct{}, 1),
 		events:        make(chan sessionEvent, 4),
+		metricsDone:   make(chan struct{}),
 		answered:      map[string]time.Time{},
 		inflight:      map[string]bool{},
 	}
@@ -208,6 +216,10 @@ func (s *session) start(apiCtx context.Context) {
 	s.goLoop(s.netpolLoop)
 	s.goLoop(s.optOutFetchLoop)
 	s.goLoop(s.gcLoop)
+	s.goLoop(func() {
+		defer close(s.metricsDone)
+		s.metricsLoop()
+	})
 }
 
 func (s *session) goLoop(f func()) {
@@ -248,9 +260,18 @@ func (s *session) handleAPIError(err error) bool {
 
 // shutdown stops gracefully (docs/nodes.md §7.5): no new operations, the long-poll and pulls are
 // cancelled, in-flight create/start/update calls get shutdownGrace, then a final status is sent. Workers
-// keep running.
+// keep running. The metrics helper is removed as soon as the metrics loop has ended, while the rest still
+// winds down: an engine's stop timeout may not wait for all of it.
 func (s *session) shutdown() {
 	s.stopCancel()
+	helperRemoved := make(chan struct{})
+	go func() {
+		defer close(helperRemoved)
+		<-s.metricsDone
+		if s.d.cfg.MetricsHelper {
+			s.removeMetricsHelpers()
+		}
+	}()
 	timer := time.AfterFunc(s.d.t.shutdownGrace, s.opCancel)
 	s.actorsWG.Wait()
 	s.loopsWG.Wait()
@@ -261,6 +282,7 @@ func (s *session) shutdown() {
 	if err := s.sendStatus(ctx); err != nil {
 		s.log.Info("final status not delivered", "err", err)
 	}
+	<-helperRemoved
 }
 
 // abort stops at once without touching any container (409, 426, end of unauthorized mode).
@@ -297,6 +319,7 @@ func (s *session) unauthorizedMode(ctx context.Context) *api.NodeHelloResponse {
 			s.applyDesired(nil, s.appliedRevision())
 			s.purged.Store(true)
 			s.kickResolver()
+			s.kickMetrics()
 		case <-retry.C:
 			resp, delay, kind := s.d.helloOnce(ctx, &b)
 			switch {
@@ -414,6 +437,10 @@ func (s *session) consumeEvents(res client.EventsResult) error {
 			attrs := msg.Actor.Attributes
 			if resolverEvent(attrs, msg.Action, s.node.ID) {
 				s.kickResolver()
+				continue
+			}
+			if metricsEvent(attrs, msg.Action, s.node.ID) {
+				s.kickMetrics()
 				continue
 			}
 			if attrs[container.LabelKind] != string(container.KindWorker) || attrs[container.LabelNode] != s.node.ID || probeEvent(msg.Action) {

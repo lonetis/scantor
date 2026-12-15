@@ -320,6 +320,11 @@ type NodeStatusRequest struct {
 	Workers       []NodeWorkerStatus `json:"workers"`
 	// DaemonConfig is the daemon configuration of this instance (docs/nodes.md §6.12).
 	DaemonConfig *DaemonConfigReport `json:"daemonConfig,omitempty"`
+	// Metrics are the node metrics of the host (docs/nodes.md §6.13); nil before the first sample.
+	Metrics *NodeMetricsReport `json:"metrics,omitempty"`
+	// WorkerMetrics is the usage of the workers with a running container, at most MaxWorkerMetrics entries
+	// and MaxWorkerMetricsBytes of JSON, and only as many as keep the whole body within MaxNodeStatusBytes.
+	WorkerMetrics []NodeWorkerMetrics `json:"workerMetrics,omitempty"`
 }
 
 // NodeStatusResponse is the response of POST /api/node/status; Rev > appliedRev means "poll
@@ -402,6 +407,139 @@ type NodeResolverReport struct {
 	IPv6       bool               `json:"ipv6"`
 	UpstreamOK bool               `json:"upstreamOk"`
 	Stats      *NodeResolverStats `json:"stats"`
+}
+
+// NodeMetricsVersion is the version of the node metrics report.
+const NodeMetricsVersion = 1
+
+// MaxWorkerMetrics and MaxWorkerMetricsBytes bound the workerMetrics of a status report (entries and
+// encoded JSON); MaxMetricsInterfaces bounds the interfaces of its network section. MaxNodeStatusBytes is
+// the master's cap of a status body (NODE_REPORT_BODY_LIMIT, orchestrator/server/utils/body-limits.ts):
+// workerMetrics share it with the rest of the body, which comes first.
+const (
+	MaxWorkerMetrics      = 10000
+	MaxWorkerMetricsBytes = 1 << 20
+	MaxMetricsInterfaces  = 16
+	MaxNodeStatusBytes    = 2 << 20
+)
+
+// Metrics helper states (docs/nodes.md §6.13).
+const (
+	MetricsHelperDisabled = "disabled"
+	MetricsHelperStarting = "starting"
+	MetricsHelperReady    = "ready"
+	MetricsHelperFailed   = "failed"
+)
+
+// Metrics helper error codes (a fixed vocabulary: never log text).
+const (
+	MetricsHelperErrNoImage      = "noImage"
+	MetricsHelperErrCreateFailed = "createFailed"
+	MetricsHelperErrStartFailed  = "startFailed"
+	MetricsHelperErrExited       = "exited"
+	MetricsHelperErrStale        = "stale"
+	MetricsHelperErrUnreadable   = "unreadable"
+)
+
+// NodeMetricsReport is what a node daemon measured about its host and its workers (docs/nodes.md
+// §6.13). Every section is optional: absent means not measured. WindowMs is the span of the CPU shares,
+// the time since the previous pass; it is absent on the first sample, which then has no cpu section. Every
+// rate is per second and needs no WindowMs: the network rates are averaged over the interval between two
+// samples of the metrics helper, the worker rates over the interval between two stats samples of the same
+// container (worker passes run at most every 10 s). Every number is at least 0.
+type NodeMetricsReport struct {
+	V        int                 `json:"v"`
+	At       Time                `json:"at"`
+	WindowMs int64               `json:"windowMs,omitempty"`
+	CPU      *NodeCPUMetrics     `json:"cpu,omitempty"`
+	Load     *NodeLoadMetrics    `json:"load,omitempty"`
+	Memory   *NodeMemoryMetrics  `json:"memory,omitempty"`
+	Disk     *NodeDiskMetrics    `json:"disk,omitempty"`
+	Network  *NodeNetworkMetrics `json:"network,omitempty"`
+	Workers  *NodeWorkersMetrics `json:"workers,omitempty"`
+	Helper   *NodeMetricsHelper  `json:"helper,omitempty"`
+}
+
+// NodeCPUMetrics are the host's CPUs and the shares of their time (0 to 1): usage is everything but idle
+// and iowait, user includes nice, system includes irq and softirq.
+type NodeCPUMetrics struct {
+	Cores  int     `json:"cores"`
+	Usage  float64 `json:"usage"`
+	User   float64 `json:"user"`
+	System float64 `json:"system"`
+	Iowait float64 `json:"iowait"`
+	Steal  float64 `json:"steal"`
+}
+
+// NodeLoadMetrics is the host's load average.
+type NodeLoadMetrics struct {
+	Load1  float64 `json:"load1"`
+	Load5  float64 `json:"load5"`
+	Load15 float64 `json:"load15"`
+}
+
+// NodeMemoryMetrics is the host's memory (usedBytes = totalBytes − availableBytes).
+type NodeMemoryMetrics struct {
+	TotalBytes     int64 `json:"totalBytes"`
+	AvailableBytes int64 `json:"availableBytes"`
+	UsedBytes      int64 `json:"usedBytes"`
+	SwapTotalBytes int64 `json:"swapTotalBytes"`
+	SwapUsedBytes  int64 `json:"swapUsedBytes"`
+}
+
+// NodeDiskMetrics is the engine's storage filesystem: its size, its free bytes and the bytes available
+// to unprivileged users (diskFreeBytes of info).
+type NodeDiskMetrics struct {
+	TotalBytes int64 `json:"totalBytes"`
+	FreeBytes  int64 `json:"freeBytes"`
+	AvailBytes int64 `json:"availBytes"`
+}
+
+// NodeNetworkMetrics is the traffic of the host network namespace, read by the metrics helper: the sum
+// over the default-route interfaces of the sample (over all interfaces when it has none) and at most
+// MaxMetricsInterfaces interfaces, the default-route ones first.
+type NodeNetworkMetrics struct {
+	RxBytesPerSec float64                `json:"rxBytesPerSec"`
+	TxBytesPerSec float64                `json:"txBytesPerSec"`
+	Interfaces    []NodeNetworkInterface `json:"interfaces"`
+}
+
+// NodeNetworkInterface is the traffic of one interface.
+type NodeNetworkInterface struct {
+	Name          string  `json:"name"`
+	Default       bool    `json:"default"`
+	RxBytesPerSec float64 `json:"rxBytesPerSec"`
+	TxBytesPerSec float64 `json:"txBytesPerSec"`
+}
+
+// NodeWorkersMetrics sums the usage of the workers with a running container; a sum is absent while no
+// worker reports its part (Count is the number of workers sampled).
+type NodeWorkersMetrics struct {
+	Count         int     `json:"count"`
+	CPUCores      float64 `json:"cpuCores,omitempty"`
+	MemoryBytes   int64   `json:"memoryBytes,omitempty"`
+	RxBytesPerSec float64 `json:"rxBytesPerSec,omitempty"`
+	TxBytesPerSec float64 `json:"txBytesPerSec,omitempty"`
+}
+
+// NodeMetricsHelper is the state of the metrics helper; Error is a fixed code (MetricsHelperErr*).
+type NodeMetricsHelper struct {
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+}
+
+// NodeWorkerMetrics is the usage of one worker's container at At, from the Docker stats API; a value is
+// absent when the engine reports none (zero), for example a rootless engine without a delegated cgroup
+// controller.
+type NodeWorkerMetrics struct {
+	WorkerID         string  `json:"workerId"`
+	At               Time    `json:"at"`
+	CPUCores         float64 `json:"cpuCores,omitempty"`
+	MemoryBytes      int64   `json:"memoryBytes,omitempty"`
+	MemoryLimitBytes int64   `json:"memoryLimitBytes,omitempty"`
+	RxBytesPerSec    float64 `json:"rxBytesPerSec,omitempty"`
+	TxBytesPerSec    float64 `json:"txBytesPerSec,omitempty"`
+	Pids             int64   `json:"pids,omitempty"`
 }
 
 // CACertificate describes one certificate of SCANTOR_CA_CERT.

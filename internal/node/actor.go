@@ -897,6 +897,16 @@ func (a *actor) report() (api.NodeWorkerStatus, bool) {
 	return st, false
 }
 
+// runningContainer returns the id of the worker's container while it runs (the node metrics sample it).
+func (a *actor) runningContainer() (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.phase != phaseRunning || a.containerID == "" {
+		return "", false
+	}
+	return a.containerID, true
+}
+
 // reportedRemoved counts a delivered report that listed the worker as removed.
 func (a *actor) reportedRemoved() {
 	a.mu.Lock()

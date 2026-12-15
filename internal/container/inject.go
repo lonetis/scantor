@@ -90,6 +90,30 @@ func ResolverHealthcheck() *container.HealthConfig {
 	}
 }
 
+// The container healthcheck of the metrics helper (docs/nodes.md §6.13): `scantor node metrics
+// healthcheck` checks that the helper's state file holds a fresh sample. The helper samples every two
+// seconds; StartInterval reports a started helper healthy within about a second.
+const (
+	MetricsHealthInterval      = 10 * time.Second
+	MetricsHealthTimeout       = 5 * time.Second
+	MetricsHealthRetries       = 3
+	MetricsHealthStartPeriod   = 30 * time.Second
+	MetricsHealthStartInterval = time.Second
+)
+
+// MetricsHealthcheck returns the healthcheck of the metrics helper container, which runs the scantor
+// binary of the daemon's own image (ImageBinaryPath).
+func MetricsHealthcheck() *container.HealthConfig {
+	return &container.HealthConfig{
+		Test:          []string{"CMD", ImageBinaryPath, "node", "metrics", "healthcheck"},
+		Interval:      MetricsHealthInterval,
+		Timeout:       MetricsHealthTimeout,
+		Retries:       MetricsHealthRetries,
+		StartPeriod:   MetricsHealthStartPeriod,
+		StartInterval: MetricsHealthStartInterval,
+	}
+}
+
 // RuntimeEntrypoint returns ["/scantor/scantor", "runtime", mode, args...].
 func RuntimeEntrypoint(mode string, args ...string) []string {
 	return append([]string{BinaryPath, "runtime", mode}, args...)

@@ -2,13 +2,16 @@ package container
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/authconfig"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/registry"
@@ -75,6 +78,28 @@ func Pull(ctx context.Context, docker client.APIClient, ref string, opts PullOpt
 		}
 	}
 	return nil
+}
+
+// maxStatsBytes bounds one stats document: a few KiB, more with many networks or the per-CPU usage of a
+// cgroup v1 host.
+const maxStatsBytes = 1 << 20
+
+// OneShotStats returns one usage sample of a container from the stats API without streaming and without
+// the engine's previous sample (stream=false&one-shot=true): the engine answers at once, so CPU and
+// network rates come from the deltas of the caller's own consecutive samples (docs/nodes.md §6.13). An
+// exited container answers with zeroed counters, as does a rootless engine without a delegated cgroup
+// controller for that controller.
+func OneShotStats(ctx context.Context, docker client.APIClient, id string) (container.StatsResponse, error) {
+	res, err := docker.ContainerStats(ctx, id, client.ContainerStatsOptions{Stream: false, IncludePreviousSample: false})
+	if err != nil {
+		return container.StatsResponse{}, fmt.Errorf("stats of %s: %w", id, err)
+	}
+	defer res.Body.Close()
+	var st container.StatsResponse
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxStatsBytes)).Decode(&st); err != nil {
+		return container.StatsResponse{}, fmt.Errorf("stats of %s: %w", id, err)
+	}
+	return st, nil
 }
 
 // DaemonPlatform returns the operating system and architecture (GOARCH spelling: amd64, arm64) of the

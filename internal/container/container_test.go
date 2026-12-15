@@ -30,7 +30,7 @@ func TestManagedLabelsEveryKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := set.KindNames(); !slices.Equal(got, []string{"build", "editor", "egressHelper", "helper", "network", "resolver", "resolverProbe", "scriptRun", "testRun", "worker"}) {
+	if got := set.KindNames(); !slices.Equal(got, []string{"build", "editor", "egressHelper", "helper", "metrics", "network", "resolver", "resolverProbe", "scriptRun", "testRun", "worker"}) {
 		t.Fatalf("kinds = %v", got)
 	}
 	full := Identity{Worker: "w", Scan: "s", User: "u", Node: "n", SpecHash: "sha256:x", Op: "commit", ScriptRun: "r"}
@@ -48,6 +48,7 @@ func TestManagedLabelsEveryKind(t *testing.T) {
 		KindEgressHelper:  {Node: "n"},
 		KindResolver:      {Node: "n", SpecHash: "sha256:x"},
 		KindResolverProbe: {Node: "n"},
+		KindMetrics:       {Node: "n", SpecHash: "sha256:x"},
 		KindNetwork:       {},
 	}
 	for kind, id := range cases {
@@ -126,7 +127,7 @@ func TestIsManaged(t *testing.T) {
 		t.Fatal("network recognition")
 	}
 	if Name(KindWorker, "abc") != "scantor-w-abc" || Name(KindEditor, "u") != "scantor-editor-u" || Name(KindEgressHelper, "n") != "scantor-netpol-n" || Name(KindScriptRun, "r") != "scantor-s-r" ||
-		Name(KindResolver, "n-abc") != "scantor-dns-n-abc" || Name(KindResolverProbe, "n") != "scantor-dnsprobe-n" {
+		Name(KindResolver, "n-abc") != "scantor-dns-n-abc" || Name(KindResolverProbe, "n") != "scantor-dnsprobe-n" || Name(KindMetrics, "n") != "scantor-metrics-n" {
 		t.Fatal("names")
 	}
 	runLabels, _ := ManagedLabels(KindScriptRun, Identity{User: "u", ScriptRun: "r"})
@@ -588,6 +589,59 @@ func TestResolverHealthcheck(t *testing.T) {
 	}
 	if hc.Interval != 10*time.Second || hc.Timeout != 5*time.Second || hc.Retries != 3 || hc.StartPeriod != 30*time.Second || hc.StartInterval != time.Second {
 		t.Errorf("healthcheck = %+v", hc)
+	}
+}
+
+// The metrics helper's healthcheck runs the binary of the daemon's image (docs/nodes.md §6.13).
+func TestMetricsHealthcheck(t *testing.T) {
+	hc := MetricsHealthcheck()
+	if got := strings.Join(hc.Test, " "); got != "CMD /usr/local/bin/scantor node metrics healthcheck" {
+		t.Errorf("Test = %q", got)
+	}
+	if hc.Interval != 10*time.Second || hc.Timeout != 5*time.Second || hc.Retries != 3 || hc.StartPeriod != 30*time.Second || hc.StartInterval != time.Second {
+		t.Errorf("healthcheck = %+v", hc)
+	}
+}
+
+// statsEngine answers the stats API with body, or fails with err; it records the options.
+type statsEngine struct {
+	client.APIClient
+	body string
+	err  error
+	opts []client.ContainerStatsOptions
+	ids  []string
+}
+
+func (e *statsEngine) ContainerStats(_ context.Context, id string, opts client.ContainerStatsOptions) (client.ContainerStatsResult, error) {
+	e.opts = append(e.opts, opts)
+	e.ids = append(e.ids, id)
+	if e.err != nil {
+		return client.ContainerStatsResult{}, e.err
+	}
+	return client.ContainerStatsResult{Body: io.NopCloser(strings.NewReader(e.body))}, nil
+}
+
+// OneShotStats asks for one sample without streaming and without the engine's previous sample (the
+// engine answers at once) and decodes it.
+func TestOneShotStats(t *testing.T) {
+	e := &statsEngine{body: `{"read":"2026-12-14T10:00:00.5Z","cpu_stats":{"cpu_usage":{"total_usage":1500000000}},` +
+		`"memory_stats":{"usage":300,"limit":1000,"stats":{"inactive_file":100}},"networks":{"eth0":{"rx_bytes":7,"tx_bytes":9}},"pids_stats":{"current":12}}`}
+	st, err := OneShotStats(context.Background(), e, "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.opts) != 1 || e.opts[0].Stream || e.opts[0].IncludePreviousSample || e.ids[0] != "abc" {
+		t.Errorf("options %+v %v", e.opts, e.ids)
+	}
+	if st.CPUStats.CPUUsage.TotalUsage != 1500000000 || st.MemoryStats.Usage != 300 || st.MemoryStats.Stats["inactive_file"] != 100 ||
+		st.Networks["eth0"].TxBytes != 9 || st.PidsStats.Current != 12 || st.Read.Nanosecond() != 500000000 {
+		t.Errorf("stats = %+v", st)
+	}
+	if _, err := OneShotStats(context.Background(), &statsEngine{err: cerrdefs.ErrNotFound}, "gone"); !IsNotFound(err) {
+		t.Errorf("not found: %v", err)
+	}
+	if _, err := OneShotStats(context.Background(), &statsEngine{body: "{"}, "abc"); err == nil {
+		t.Error("a truncated document decoded")
 	}
 }
 

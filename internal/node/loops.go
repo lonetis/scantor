@@ -289,6 +289,8 @@ func (s *session) sendStatus(ctx context.Context) error {
 		Workers:      workers,
 		DaemonConfig: s.d.daemonConfig(),
 	}
+	// The node metrics are a snapshot of the metrics loop: the status never waits for Docker or procfs.
+	s.addStatusMetrics(&body)
 	resp, meta, err := s.d.api.PostNodeStatus(ctx, body)
 	if err != nil {
 		return err

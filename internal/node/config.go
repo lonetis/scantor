@@ -166,6 +166,9 @@ type Config struct {
 	LogFormat string
 	// Overrides is SCANTOR_NODE_OVERRIDES.
 	Overrides OverrideAllowList
+	// MetricsHelper is SCANTOR_NODE_METRICS_HELPER: the daemon runs the metrics helper, which reads the
+	// network counters of the host network namespace (docs/nodes.md §6.13). Never a daemon override.
+	MetricsHelper bool
 	// Settings are the values daemon overrides can replace, as the environment sets them.
 	Settings Settings
 	// Sources maps the key of every daemon configuration value (configKeys) to envconf.SourceEnv or
@@ -220,6 +223,7 @@ func LoadConfig(lookup LookupEnv) (Config, error) {
 		CACert:        r.PEMCertificates("SCANTOR_CA_CERT", envconf.Security()),
 		AllowInsecure: r.Bool("SCANTOR_ALLOW_INSECURE_TRANSPORT", false, envconf.Security()),
 		LogFormat:     r.Enum("SCANTOR_LOG_FORMAT", redact.FormatJSON, []string{redact.FormatJSON, redact.FormatText}),
+		MetricsHelper: r.Bool("SCANTOR_NODE_METRICS_HELPER", true),
 
 		AllowUnisolatedNetworks: r.Bool("SCANTOR_ALLOW_UNISOLATED_NETWORKS", false, envconf.Security()),
 	}

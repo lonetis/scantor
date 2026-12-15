@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -86,6 +87,13 @@ type fakeDocker struct {
 	pullAuth                        map[string]string
 	pullsInFlight, maxPullsInFlight int
 	pullDelay                       time.Duration
+	// statsOf returns the stats sample of a running container (called with mu held; nil: zeroed counters
+	// with the read time now); statsErr fails the stats calls of matching containers; statsDelay makes each
+	// call take that long. statsInFlight and maxStatsInFlight count the calls in progress.
+	statsOf                         func(c *fakeContainer) dcontainer.StatsResponse
+	statsErr                        func(c *fakeContainer) error
+	statsDelay                      time.Duration
+	statsInFlight, maxStatsInFlight int
 }
 
 type fakeContainer struct {
@@ -179,8 +187,8 @@ func (f *fakeDocker) namedCount(op, namePrefix string) int {
 }
 
 // daemonHelperPrefixes are the name prefixes of the containers the daemon runs for itself: the node
-// resolver, its probe and the netpol helper.
-var daemonHelperPrefixes = []string{"scantor-dns-", "scantor-dnsprobe-", "scantor-netpol-"}
+// resolver, its probe, the netpol helper and the metrics helper.
+var daemonHelperPrefixes = []string{"scantor-dns-", "scantor-dnsprobe-", "scantor-netpol-", "scantor-metrics-"}
 
 // workloadCount counts the calls of op on every container except the daemon's own helpers: workers and
 // any foreign container a test placed.
@@ -634,6 +642,53 @@ func (f *fakeDocker) ContainerWait(_ context.Context, ref string, _ client.Conta
 	}
 	c.waiters = append(c.waiters, res)
 	return client.ContainerWaitResult{Result: res, Error: errs}
+}
+
+// ContainerStats answers like the stats API without streaming and without the engine's previous sample
+// (the only form the daemon uses): one document at once, zeroed counters for a container that does not
+// run.
+func (f *fakeDocker) ContainerStats(ctx context.Context, ref string, opts client.ContainerStatsOptions) (client.ContainerStatsResult, error) {
+	f.mu.Lock()
+	f.record("stats " + ref)
+	f.statsInFlight++
+	f.maxStatsInFlight = max(f.maxStatsInFlight, f.statsInFlight)
+	delay := f.statsDelay
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.statsInFlight--
+		f.mu.Unlock()
+	}()
+	if opts.Stream || opts.IncludePreviousSample {
+		return client.ContainerStatsResult{}, fmt.Errorf("unexpected stats options %+v", opts)
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return client.ContainerStatsResult{}, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.findContainer(ref)
+	if c == nil {
+		return client.ContainerStatsResult{}, fmt.Errorf("no such container: %w", errFakeNotFound)
+	}
+	if f.statsErr != nil {
+		if err := f.statsErr(c); err != nil {
+			return client.ContainerStatsResult{}, err
+		}
+	}
+	st := dcontainer.StatsResponse{ID: c.id, Name: "/" + c.name, Read: time.Now()}
+	if c.state.Status == dcontainer.StateRunning && f.statsOf != nil {
+		st = f.statsOf(c)
+	}
+	body, err := json.Marshal(st)
+	if err != nil {
+		return client.ContainerStatsResult{}, err
+	}
+	return client.ContainerStatsResult{Body: io.NopCloser(bytes.NewReader(body))}, nil
 }
 
 // ContainerLogs returns the configured log text of the container in Docker's multiplexed format.

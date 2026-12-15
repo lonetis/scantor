@@ -18,7 +18,8 @@ import (
 
 // `scantor node` runs the node daemon (docs/nodes.md). `scantor node healthcheck` is the container
 // healthcheck of compose and the join snippet; the hidden `scantor node netpol-apply` runs inside the
-// netpol helper container.
+// netpol helper container, `scantor node resolver …` in the node resolver's containers and `scantor node
+// metrics …` in the metrics helper.
 
 func init() { registerCommand("", newNodeCommand) }
 
@@ -62,7 +63,7 @@ func newNodeCommand(app *App) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.AddCommand(newNodeHealthcheckCommand(app), newNodeNetpolApplyCommand(app), newNodeResolverCommand(app))
+	cmd.AddCommand(newNodeHealthcheckCommand(app), newNodeNetpolApplyCommand(app), newNodeResolverCommand(app), newNodeMetricsCommand(app))
 	return cmd
 }
 

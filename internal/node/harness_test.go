@@ -93,6 +93,14 @@ func testTimings() timings {
 	t.probeUnreachableEvery = 200 * time.Millisecond
 	t.probeValid = time.Hour
 	t.probeTimeout = 5 * time.Second
+	t.metricsMinInterval = 50 * time.Millisecond
+	t.workerStatsEvery = 50 * time.Millisecond
+	t.workerStatsTimeout = time.Second
+	t.helperCallTimeout = 5 * time.Second
+	t.helperRestartBase = 50 * time.Millisecond
+	t.helperRestartMax = 200 * time.Millisecond
+	t.helperStartGrace = 500 * time.Millisecond
+	t.helperStale = 2 * time.Second
 	return t
 }
 
@@ -160,6 +168,10 @@ func newHarness(t *testing.T, mutate func(*Config)) *harness {
 	d.t = testTimings()
 	d.statusFile = filepath.Join(t.TempDir(), "scantor-node.status")
 	d.diskFree = func() (int64, error) { return 100 << 30, nil }
+	d.diskStats = func() (diskStats, error) {
+		return diskStats{totalBytes: 200 << 30, freeBytes: 110 << 30, availBytes: 100 << 30}, nil
+	}
+	d.procRoot = writeProcFixture(t, 1)
 	d.mountinfo = filepath.Join(t.TempDir(), "no-mountinfo")
 	d.binarySource = func(context.Context) (*container.Binary, error) {
 		return container.NewBinary([]byte("#!/bin/sh\nexec sleep 1000\n")), nil

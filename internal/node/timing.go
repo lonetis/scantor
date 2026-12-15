@@ -76,6 +76,19 @@ type timings struct {
 	probeUnreachableEvery time.Duration
 	probeValid            time.Duration
 	probeTimeout          time.Duration
+	// Node metrics (§6.13). The host is sampled every status interval in use, at least every
+	// metricsMinInterval apart; the workers at most every workerStatsEvery, each stats call bounded by
+	// workerStatsTimeout. The metrics helper's Docker calls are bounded by helperCallTimeout; an exited
+	// helper is started again after helperRestartBase to helperRestartMax; a running helper without a
+	// sample after helperStartGrace is unreadable, and one whose newest sample is helperStale old is stale.
+	metricsMinInterval time.Duration
+	workerStatsEvery   time.Duration
+	workerStatsTimeout time.Duration
+	helperCallTimeout  time.Duration
+	helperRestartBase  time.Duration
+	helperRestartMax   time.Duration
+	helperStartGrace   time.Duration
+	helperStale        time.Duration
 }
 
 func defaultTimings() timings {
@@ -119,6 +132,15 @@ func defaultTimings() timings {
 		probeUnreachableEvery: time.Minute,
 		probeValid:            15 * time.Minute,
 		probeTimeout:          30 * time.Second,
+
+		metricsMinInterval: time.Second,
+		workerStatsEvery:   10 * time.Second,
+		workerStatsTimeout: 2 * time.Second,
+		helperCallTimeout:  10 * time.Second,
+		helperRestartBase:  2 * time.Second,
+		helperRestartMax:   5 * time.Minute,
+		helperStartGrace:   15 * time.Second,
+		helperStale:        15 * time.Second,
 	}
 }
 

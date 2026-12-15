@@ -25,6 +25,7 @@
 //   - actor.go: the per-worker state machine (pull, create, inject, start, limits, exits, removal).
 //   - spec.go, validate.go, dind.go: the worker container spec, assignment validation and DinD modes.
 //   - resolver.go: the node resolver's manager, container spec, probe and the workers' DNS choice.
+//   - metrics.go, metrics_helper.go: the node metrics (host, workers) and the metrics helper's manager.
 //   - images.go, logs.go, netpol.go, oneshot.go, health.go: pulls and image GC, log tails, the netpol
 //     helper, one-shot helper containers, the status file, healthcheck and clock offset.
 package node
@@ -46,6 +47,7 @@ import (
 
 	"github.com/lonetis/scantor/internal/api"
 	"github.com/lonetis/scantor/internal/container"
+	"github.com/lonetis/scantor/internal/hostmetrics"
 	"github.com/lonetis/scantor/internal/version"
 )
 
@@ -91,6 +93,13 @@ type Daemon struct {
 	// ("host") of the node resolver (integration tests).
 	resolverImage   string
 	resolverNetwork string
+	// metricsImage and metricsNetwork do the same for the metrics helper.
+	metricsImage   string
+	metricsNetwork string
+	// procRoot is the procfs the node metrics read the host from; diskStats measures the engine's storage
+	// filesystem.
+	procRoot  string
+	diskStats func() (diskStats, error)
 
 	started    time.Time
 	host       hostInfo
@@ -130,6 +139,10 @@ type Daemon struct {
 	rm       *resolverManager
 	resolver atomic.Pointer[resolverReport]
 	dnsMu    sync.RWMutex
+	// mm is the node metrics loop's state and metrics its published snapshot (metrics.go); both survive
+	// sessions.
+	mm      *metricsManager
+	metrics atomic.Pointer[metricsSnapshot]
 
 	binaryMu sync.Mutex
 	binary   *container.Binary
@@ -153,6 +166,9 @@ func New(opts Options) (*Daemon, error) {
 		mountinfo:  "/proc/self/mountinfo",
 		resolvConf: "/etc/resolv.conf",
 		rm:         newResolverManager(),
+		procRoot:   hostmetrics.DefaultProcRoot,
+		diskStats:  func() (diskStats, error) { return diskUsage("/") },
+		mm:         newMetricsManager(),
 	}
 	d.lookupNetIP = net.DefaultResolver.LookupNetIP
 	d.eff.Store(newEffective(opts.Config.Settings.clone(), 0, nil, nil))

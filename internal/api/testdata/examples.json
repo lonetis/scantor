@@ -780,7 +780,77 @@
           "upstreams": "private and special-purpose servers can only be configured in the node environment (SCANTOR_NODE_DNS_*)"
         }
       }
-    }
+    },
+    "metrics": {
+      "v": 1,
+      "at": "2026-10-21T10:05:10.000Z",
+      "windowMs": 10000,
+      "cpu": {
+        "cores": 16,
+        "usage": 0.42,
+        "user": 0.3,
+        "system": 0.1,
+        "iowait": 0.01,
+        "steal": 0
+      },
+      "load": {
+        "load1": 6.2,
+        "load5": 5.9,
+        "load15": 5.1
+      },
+      "memory": {
+        "totalBytes": 68719476736,
+        "availableBytes": 41231686042,
+        "usedBytes": 27487790694,
+        "swapTotalBytes": 0,
+        "swapUsedBytes": 0
+      },
+      "disk": {
+        "totalBytes": 1000204886016,
+        "freeBytes": 460800000000,
+        "availBytes": 409600000000
+      },
+      "network": {
+        "rxBytesPerSec": 1250000,
+        "txBytesPerSec": 310000,
+        "interfaces": [
+          {
+            "name": "eth0",
+            "default": true,
+            "rxBytesPerSec": 1250000,
+            "txBytesPerSec": 310000
+          },
+          {
+            "name": "eth1",
+            "default": false,
+            "rxBytesPerSec": 1200,
+            "txBytesPerSec": 800
+          }
+        ]
+      },
+      "workers": {
+        "count": 1,
+        "cpuCores": 1.5,
+        "memoryBytes": 812646400,
+        "rxBytesPerSec": 950000,
+        "txBytesPerSec": 240000
+      },
+      "helper": {
+        "state": "ready"
+      }
+    },
+    "workerMetrics": [
+      {
+        "workerId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+        "at": "2026-10-21T10:05:08.000Z",
+        "cpuCores": 1.5,
+        "memoryBytes": 812646400,
+        "memoryLimitBytes": 1342177280,
+        "rxBytesPerSec": 950000,
+        "txBytesPerSec": 240000,
+        "pids": 14
+      }
+    ]
   },
   "NodeStatusResponse": {
     "serverTime": 1761040815002,

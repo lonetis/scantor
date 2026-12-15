@@ -61,6 +61,7 @@ func TestLoadConfigRemoteNode(t *testing.T) {
 		"SCANTOR_NODE_DNS_UPSTREAM_QPS":      "1500",
 		"SCANTOR_NODE_DNS_AUTHORITATIVE_QPS": "0",
 		"SCANTOR_NODE_OVERRIDES":             "dns.mode, maxWorkers",
+		"SCANTOR_NODE_METRICS_HELPER":        "false",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +72,7 @@ func TestLoadConfigRemoteNode(t *testing.T) {
 		URL: "https://scantor.example.com", Token: testToken, DinD: DinDSysbox,
 		EgressDeny:    []netip.Prefix{netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("fd00:ec2::254/128")},
 		AllowInsecure: true, LogFormat: "text",
-		Overrides: OverrideAllowList{Keys: []string{"dns.mode", "maxWorkers"}},
+		Overrides: OverrideAllowList{Keys: []string{"dns.mode", "maxWorkers"}}, MetricsHelper: false,
 		Settings: Settings{
 			MaxWorkers: 8, PidsLimit: 1024, ShmSize: 1 << 30, Nofile: 4096, LogMaxSize: 10 << 20, LogMaxFiles: 5,
 			ImageRetention: 2 * time.Hour, PullTimeout: 5 * time.Minute, LogLevel: -4,
@@ -332,15 +333,16 @@ func TestLoadConfigInvalidValuesFallBackWithWarnings(t *testing.T) {
 		"SCANTOR_NODE_WORKER_LOG_MAX_SIZE": "0",
 		"SCANTOR_NODE_PULL_TIMEOUT":        "0s",
 		"SCANTOR_LOG_LEVEL":                "verbose",
+		"SCANTOR_NODE_METRICS_HELPER":      "maybe",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := cfg.Settings; s.PidsLimit != defaultPidsLimit || s.ShmSize != defaultShmSize || s.LogMaxSize != defaultLogMaxSize || s.PullTimeout != defaultPullTimeout || s.LogLevel != 0 {
+	if s := cfg.Settings; s.PidsLimit != defaultPidsLimit || s.ShmSize != defaultShmSize || s.LogMaxSize != defaultLogMaxSize || s.PullTimeout != defaultPullTimeout || s.LogLevel != 0 || !cfg.MetricsHelper {
 		t.Errorf("fallbacks = %+v", cfg)
 	}
 	joined := strings.Join(cfg.Warnings, "\n")
-	for _, name := range []string{"SCANTOR_SECRET", "SCANTOR_NODE_PIDS_LIMIT", "SCANTOR_NODE_SHM_SIZE", "SCANTOR_NODE_WORKER_LOG_MAX_SIZE", "SCANTOR_NODE_PULL_TIMEOUT", "SCANTOR_LOG_LEVEL"} {
+	for _, name := range []string{"SCANTOR_SECRET", "SCANTOR_NODE_PIDS_LIMIT", "SCANTOR_NODE_SHM_SIZE", "SCANTOR_NODE_WORKER_LOG_MAX_SIZE", "SCANTOR_NODE_PULL_TIMEOUT", "SCANTOR_LOG_LEVEL", "SCANTOR_NODE_METRICS_HELPER"} {
 		if !strings.Contains(joined, name) {
 			t.Errorf("no warning for %s in %q", name, joined)
 		}
