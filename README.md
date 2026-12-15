@@ -32,10 +32,13 @@ Python scripts.
 - **Test before you publish**: test runs on the platform or locally, immutable numbered revisions
   (`echo@3`), and every publish check (manifest, Dockerfile policy, type check) available locally.
 - **Scale out**: workers run on the master and on any number of remote nodes. Nodes connect outbound
-  only, so they work behind NAT and firewalls. Pools and labels choose where a scan runs. Every node runs
+  only, so they work behind NAT and firewalls. Pools and labels choose where a scan runs, and admins can keep
+  a number of a scan's workers on chosen nodes (node allocations) or cap them per node. Every node runs
   its own DNS resolver with one cache for all its workers, resolving through upstream servers or
   iteratively from the root servers, and admins can adjust a running node's worker limit, worker settings
-  and DNS from the web UI, the CLI or an agent.
+  and DNS from the web UI, the CLI or an agent. The node canvas of the web UI draws the master and every node
+  with its live CPU, memory, disk and network load and its workers by scan, and its cards cordon, edit and
+  allocate scans to their nodes; each node's page charts its load over the last day.
 - **Live control**: pause, resume, scale workers and processes while a scan runs, cancel, retry failed
   analyses, restart.
 - **Robust execution**: retries with backoff, per-analysis timeouts, crash recovery, a circuit breaker
@@ -59,8 +62,9 @@ Python scripts.
   can move between a group and your personal space.
 - **Responsible scanning**: a public disclaimer page at its own host name tells the operators of scanned hosts
   who scans them and takes their opt-out requests. Admins review the requests and keep an opt-out list of
-  addresses, ranges, domains and AS numbers; every node rejects its workers' connections to them in a firewall
-  table and refuses their domains in its DNS resolver, and task code puts the page's URL into its User-Agent.
+  addresses, ranges, domains and AS numbers, which they can export and import into another master; every node
+  rejects its workers' connections to them in a firewall table and refuses their domains in its DNS resolver, and
+  task code puts the page's URL into its User-Agent.
 - **Self-hosted with Docker Compose**: prebuilt images on GHCR, optional Traefik with automatic
   wildcard TLS, and an optional Cloudflare Tunnel that serves the web UI, the API and the MCP server at a
   second URL without an open port, for example for claude.ai.
@@ -436,6 +440,7 @@ first with `scantor uploads create domains.txt` and pass `{"upload": "<id>"}` as
 |---|---|---|
 | pause, resume | `scantor scans pause <scan>`, `scantor scans resume <scan>` | stop and continue consuming analyses; nothing is lost |
 | scale | `scantor scans scale <scan> --workers 8 --processes 4` | changes a running scan live |
+| allocate (admins) | `scantor scans allocate <scan> --node scan-eu-1=4 --limit builtin=0` | keeps 4 of the scan's workers on `scan-eu-1` and none on the built-in node; the rest are placed as usual |
 | cancel | `scantor scans cancel <scan>` | stops the scan for good; results so far are kept |
 | retry failed | `scantor scans retry-failed <scan>` | runs failed and lost analyses again in the same scan |
 | restart | `scantor scans restart <scan>` | starts a new scan with the same revision, configs and settings |
@@ -585,6 +590,7 @@ scantor disclaimer set --title "Research scans by Example University" --content 
 scantor opt-outs requests list --state pending
 scantor opt-outs requests approve <optOutRequestId>
 scantor opt-outs create 198.51.100.0/24 example.org --note "asked by mail"
+scantor opt-outs export -f opt-outs.json  # the whole list, which opt-outs import reads on another master
 scantor opt-outs blocklist                # the compiled list and which nodes enforce it
 ```
 

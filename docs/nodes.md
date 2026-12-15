@@ -4,8 +4,8 @@ This document specifies everything about compute nodes. On the node side it cove
 (`scantor node`, part of the `scantor` binary, package `internal/node`): its configuration, how the built-in
 node differs from remote nodes, the join flow, registration with the instance lease, the assignments
 long-poll, the reconcile loop, the exact Docker container spec of a worker, the node resolver that answers the
-workers' DNS queries, daemon overrides, status reporting, offline handling, image and disk hygiene, the egress
-deny helper, and the registry and transport security of a node. On the orchestrator side it covers placement,
+workers' DNS queries, daemon overrides, the node metrics and the metrics helper, status reporting, offline handling,
+image and disk hygiene, the egress deny helper, and the registry and transport security of a node. On the orchestrator side it covers placement,
 the function that maps desired workers to nodes. The
 wire formats of `/api/node/*` and `/api/registry/token` are defined in [api](api.md) §6–§7; node and worker
 documents and their state machines are in [data model](data-model.md) §4.7, §4.8, §6.6 and §6.7; the
@@ -34,6 +34,7 @@ system context is in [architecture](architecture.md). The worker process itself 
    │             /scantor/scantor ── start                            │
    │          ── node resolver scantor-dns-* (host network, §6.11)   │
    │          ── netpol helper scantor-netpol-* (opt-out table, §9)  │
+   │          ── metrics helper scantor-metrics-* (host net, §6.13)  │
    │   workers: task image + injected runtime + connector processes  │
    │            DNS: 127.0.0.11 ─► <worker network gateway>:53       │
    └──────────────────────────────────────────────────────────────────┘
@@ -46,12 +47,15 @@ system context is in [architecture](architecture.md). The worker process itself 
   place until its first assignments response tells it the current list.
 - The daemon only ever makes outbound HTTP(S) requests to `SCANTOR_URL`. It listens on no port. The node
   resolver it runs listens only on port 53 of the worker network's gateway address and answers only the
-  node's own workers (§6.11).
+  node's own workers (§6.11); the metrics helper listens on no port and opens no connection (§6.13).
 - The daemon manages only containers it created itself. It identifies them by the managed labels it set
   (`scantor.managed=true`, `scantor.kind`, `scantor.node=<nodeId>`) plus the name prefix of the kind:
-  `scantor-w-` for workers, `scantor-dns-` for the node resolver, `scantor-dnsprobe-` for its probe and
-  `scantor-netpol-` for the netpol helper. It never touches any other container on the host. It does not
-  touch the helper, editor, build and test-run containers that the orchestrator creates on the master either.
+  `scantor-w-` for workers, `scantor-dns-` for the node resolver, `scantor-dnsprobe-` for its probe,
+  `scantor-netpol-` for the netpol helper and `scantor-metrics-` for the metrics helper. It never touches any
+  other container on the host. It does not touch the helper, editor, build and test-run containers that the
+  orchestrator creates on the master either.
+- Every status carries the node metrics: what the daemon measured about its host (CPU, memory, load, disk,
+  network) and its workers (§6.13).
 - A node is trusted like the master. It sees everything about the scans placed on it: configs including
   secrets, worker tokens and per-scan AMQP credentials ([architecture](architecture.md) §6.2, zone Z3).
 
@@ -87,6 +91,7 @@ with the source of every value.
 | `SCANTOR_NODE_DNS_UPSTREAM_QPS` | Queries per second to each upstream server or host nameserver (0 = no limit). Overridable (`dns.upstreamQps`). |
 | `SCANTOR_NODE_DNS_AUTHORITATIVE_QPS` | Queries per second to each root and authoritative server in mode `iterative` (0 = no limit). Overridable (`dns.authoritativeQps`). |
 | `SCANTOR_NODE_OVERRIDES` | Which daemon overrides this daemon accepts: `all`, `none`, or a comma list of override keys (`maxWorkers,dns.mode,…`, the keys of `schemas/daemon-overrides.json`). Security-relevant: it is the node operator's limit on what master admins may change on this node (§6.12). Never overridable. |
+| `SCANTOR_NODE_METRICS_HELPER` | `true` runs the metrics helper, which reads the network traffic of the host network namespace for the node metrics; `false` runs none and removes one that runs, and the node metrics then have no `network` section (helper state `disabled`, §6.13). The other node metrics need no helper. Not security-relevant; not overridable. |
 | `SCANTOR_CA_CERT` | PEM bundle of additional trusted CAs. The daemon trusts it and passes it on to workers (§11). |
 | `SCANTOR_ALLOW_INSECURE_TRANSPORT` | `true` allows plaintext to public hosts (§11). The daemon passes it on to workers. |
 | `SCANTOR_LOG_LEVEL`, `SCANTOR_LOG_FORMAT` | Daemon logging (`debug`/`info`/`warn`/`error`; `json`/`text`); the node resolver logs at the same level and format. The level of the daemon's own logger is overridable (`logLevel`); the resolver keeps the environment's. |
@@ -109,8 +114,8 @@ node record) are **admin-owned** attributes of the node record (`createNode`/`up
 report them and cannot change them.
 
 The daemon must run as a container with the Docker socket mounted. It uses its own container image as the
-image of the netpol helper (§9), of the node resolver and of its probe (§6.11), and its own rootfs to measure
-free disk (§7.2). The `scantor` image runs as
+image of the netpol helper (§9), of the node resolver and of its probe (§6.11) and of the metrics helper (§6.13),
+and its own rootfs to measure free disk (§7.1). The `scantor` image runs as
 root by default, which is required for the Docker socket. Docker Engine 25 or newer (API ≥ 1.44) is
 required: on an older engine the daemon exits with code 2 at start (§5.1). Docker 29 is the tested
 version.
@@ -130,6 +135,7 @@ version.
 | DinD | `SCANTOR_BUILTIN_NODE_DIND`. Keep it `disabled`: enabling DinD here makes every user with `canRunPrivileged`, and every member of a group with it, root on the master. | `SCANTOR_NODE_DIND` |
 | Opt-out table (§9.3) | on the bridges of `scantor-sandbox` (primary; master workers and editors) and `scantor-egress` (test runs, git helpers), so test runs are covered and wait for it in strict mode | on the bridge of `scantor-workers` |
 | Max workers | `SCANTOR_BUILTIN_NODE_MAX_WORKERS`, kept small: the master also runs MongoDB, RabbitMQ, RustFS and builds | `SCANTOR_NODE_MAX_WORKERS` (`0` = number of CPUs) |
+| Node metrics (§6.13) | the master host: they include the load of MongoDB, RabbitMQ, RustFS, builds, editors, test runs and script runs, which are no workers of the node | the node host (or what its setup lets containers see, §6.13.4) |
 | Daemon overrides (§6.12) | survive orchestrator restarts (the built-in daemon keeps its instance); a restart of the `node` service clears them | cleared when the daemon restarts |
 | Placement preference | the scheduler worker prefers it (§12.4) | spread |
 
@@ -238,16 +244,21 @@ The UI shows both snippets next to a checklist:
                                       before the desired set
      reconcile loop (§6)
      status loop (§7)
+     metrics loop (§6.13)           — every status interval in use: the host, the metrics helper (created,
+                                      adopted or replaced here) and, at most every 10 s, the workers' usage;
+                                      publishes the node metrics the status sends
      docker events watcher          — label=scantor.managed=true, type=container; resolver events of this node
-                                      kick the resolver manager (health_status included); other events trigger
+                                      kick the resolver manager (health_status included), metrics helper events
+                                      of this node the metrics loop (except exec_*); other events trigger
                                       reconcile (except the exec_* and health_status events of healthcheck probes,
                                       §6.3); a reconnect does both
      image GC loop (§8)             — every 10 min
 ```
 
-No step waits for the node resolver: status reports, the lease and adoption never depend on it, so a resolver
-that never becomes healthy cannot make the node go offline. Only a worker that needs a new container in the first
-seconds waits, at most for the settle window of §6.11.
+No step waits for the node resolver or the node metrics: status reports, the lease and adoption never depend on
+them, so a resolver that never becomes healthy or a Docker engine whose stats calls hang cannot make the node go
+offline. Only a worker that needs a new container in the first seconds waits, at most for the settle window of
+§6.11.
 
 ### 5.2 Hello and the instance lease
 
@@ -556,7 +567,8 @@ crashes resets to 0 after the container has run 10 min without exiting
 ### 6.6 Stopping and removing (graceful stop, drain)
 
 A worker is removed from the desired set when it is drained (scale-in, pause, scheduling finished, scan
-terminal, cancel) or lost ([data model](data-model.md) §6.6). The daemon then runs:
+terminal, cancel, a changed node allocation or a lowered scan node limit, §12.9) or lost
+([data model](data-model.md) §6.6). The daemon then runs:
 
 ```
 remove(c):
@@ -1323,6 +1335,191 @@ with `updateNode`. With the `maxWorkers` override an admin can raise a node abov
 `SCANTOR_NODE_MAX_WORKERS` until the daemon restarts, unless the operator leaves `maxWorkers` out of
 `SCANTOR_NODE_OVERRIDES`.
 
+### 6.13 Node metrics and the metrics helper
+
+Every node daemon measures its host and its workers, the **node metrics** ([architecture](architecture.md) D31), and
+sends them with each status as the optional top-level keys `metrics` and `workerMetrics` ([api](api.md) §7.3; never
+in hello). The join command, the mounts and the image stay as they are: CPU, memory, load and disk come from the
+daemon's own container, worker usage from the Docker stats API, and only the host's network traffic needs a
+container of its own, the **metrics helper**, because the daemon's bridge network namespace shows only its own
+interface. The host files are parsed with `github.com/prometheus/procfs`, the `/proc` parser of the Prometheus
+node_exporter, which the binary already linked through zdns; the master re-exports the values for Prometheus
+([deployment](deployment.md) §13.1).
+
+#### 6.13.1 Sampler (`internal/node/metrics.go`, `internal/hostmetrics`)
+
+One goroutine per session, the **metrics loop**, does all of it. It runs a pass at once and then every status
+interval in use (the last `nextStatusMs` of a status response, otherwise the hello's `statusIntervalMs`, never more
+often than once per second), so a shorter interval the master asks for also makes the samples finer. A pass:
+
+| Section | Source | Values |
+|---|---|---|
+| `cpu` | the aggregate `cpu` line of the daemon's `/proc/stat` and the number of its `cpuN` lines | `cores`; the shares of the CPU time since the previous pass, each between 0 and 1 (4 decimals): `usage` = 1 − (idle + iowait) / total, `user` (with nice), `system` (with irq and softirq), `iowait`, `steal`. Absent on the first pass and when the total went back (CPUs taken offline) |
+| `load` | `/proc/loadavg` | `load1`, `load5`, `load15` |
+| `memory` | `/proc/meminfo` | `totalBytes`, `availableBytes` (`MemAvailable`; `MemFree + Buffers + Cached` on kernels without it), `usedBytes` = total − available, `swapTotalBytes`, `swapUsedBytes` |
+| `disk` | `statfs("/")` of the daemon's own root filesystem, the engine's storage filesystem (§7.1) | `totalBytes` (`Blocks × Bsize`), `freeBytes` (`Bfree × Bsize`, root's reserve included), `availBytes` (`Bavail × Bsize`, what `info.diskFreeBytes` measures at each status) |
+| `network` | the metrics helper's newest sample (§6.13.2) | rates of up to 16 interfaces and their sums; only while the helper is `ready`, from its second sample on |
+| `workers` | the worker pass below | `count` of the workers sampled and the sums of their `cpuCores`, `memoryBytes`, `rxBytesPerSec`, `txBytesPerSec` |
+| `helper` | the helper's manager (§6.13.3) | `state` and a fixed `error` code |
+
+`windowMs` is the time since the previous pass, the span of the CPU shares; `at` is the time of the pass on the
+daemon's clock. The files `/proc/stat`, `/proc/meminfo` and `/proc/loadavg` are not namespaced, so the daemon reads
+them from its own container; what they show depends on the setup (§6.13.4). Each file is read on its own, a
+section that cannot be read is absent, and a panic of a parser becomes an error.
+
+**Worker pass**, at most every 10 s whatever the status interval: one stats sample (`stream=false&one-shot=true`,
+`container.OneShotStats`) of every worker whose container runs, 8 calls at a time, each within 2 s. Per worker
+(`workerMetrics`, by `workerId`):
+
+- `cpuCores` = Δ `cpu_stats.cpu_usage.total_usage` (ns) / Δ `read` (ns) between two samples of the same container
+  (3 decimals); `rxBytesPerSec`, `txBytesPerSec` = Δ of the sums over the container's `networks` / Δ `read`. A
+  counter that went back (a restarted container) gives no rate in that window; the first sample of a container has
+  none.
+- `memoryBytes` = `memory_stats.usage` − the reclaimable page cache (`inactive_file` on cgroup v2,
+  `total_inactive_file` on cgroup v1, as `docker stats` computes it), never below 0; `memoryLimitBytes` =
+  `memory_stats.limit`; `pids` = `pids_stats.current`.
+- A value the engine reports as zero is left out: a rootless engine returns zeros for every cgroup controller that
+  is not delegated to its user (§6.13.4), and a container without network statistics gives no rates.
+- A failed or timed-out call keeps the container's previous sample and is logged once; a container that is gone
+  meanwhile is not counted as a failure. The worker usage never fails the pass.
+
+**Publishing.** The pass stores an immutable snapshot (the report and the worker entries of the last worker pass) in
+a daemon-level atomic pointer; `sendStatus` only loads it (and fits the worker entries into the body, **Bounds**), so
+the heartbeat never waits for Docker or `/proc`, like the resolver report (§6.11.4). An event of the metrics helper
+runs only the helper's part of a pass and publishes again, so the windows of the host's rates stay one interval long.
+
+**Bounds.** `workerMetrics` holds at most 10 000 entries and 1 MiB of JSON, sorted by worker id and cut from the end
+(a warning in the daemon log); the `workers` sums still count every sampled worker. The entries also share the
+master's 2 MiB cap of a status body ([api](api.md) §1.5, `api.MaxNodeStatusBytes`, drift-tested against
+`NODE_REPORT_BODY_LIMIT`) with the rest of the body, which comes first: `sendStatus` encodes the body without them
+and keeps only the entries that fit in what is left (4 KiB of slack; the snapshot carries their sizes, so the cut
+encodes nothing else), none when nothing fits, and logs the cut once. So the node metrics never push a status over
+the cap: a refused (413) status would take the node offline. `network.interfaces` holds at most 16 entries. Ratios
+are rounded to 4 decimals, cores to 3, rates to whole bytes per second, and every number is at least 0. A problem is
+logged once as a warning when it appears or changes, its repetitions at debug level.
+
+#### 6.13.2 Metrics helper (kind `metrics`)
+
+```
+name        scantor-metrics-<nodeId>
+labels      ManagedLabels(KindMetrics, Identity{Node, SpecHash})  scantor.spec-hash = "sha256:<64 hex>"
+image       the daemon's own image id (self-inspection, as for the node resolver); none → state failed (noImage)
+Entrypoint  ["/usr/local/bin/scantor"]
+Cmd         ["node", "metrics", "serve", "--node", "<nodeId>", "--interval", "2s", "--spec-hash", "<sha256:…>"]
+User        "65534:65534"
+Env         ["GOMAXPROCS=1"]
+StopTimeout 2 (container.Config)
+Healthcheck ["CMD", "/usr/local/bin/scantor", "node", "metrics", "healthcheck"]: interval 10 s, timeout 5 s,
+            retries 3, start period 30 s, start interval 1 s   (container.MetricsHealthcheck)
+HostConfig  NetworkMode host; UsernsMode host only when userns-remap is on; CapDrop ALL; no CapAdd;
+            SecurityOpt [no-new-privileges:true]; ReadonlyRootfs true; Tmpfs {"/run": "size=1m,mode=1777"};
+            Memory = MemorySwap = 64 MiB; PidsLimit 64; RestartPolicy no;
+            LogConfig local, max-size 1m, max-file 2, compress false; no mounts; no ports; no Init
+```
+
+- **Spec hash** = `sha256:` + the hex SHA-256 of the canonical JSON `{image: <image id>, cmd: <Cmd without
+  --spec-hash>}`. A daemon upgrade (a new image) replaces the helper.
+- **`scantor node metrics serve`** (hidden; flags only, it reads no environment) samples at once and then every
+  `--interval` (0.5–5 s): it reads `/proc/net/dev` and `/proc/net/route` of its network namespace, the host's,
+  rewrites `/run/scantor-metrics/state.json` (tmpfs, atomic rename) and prints the same sample as one JSON line of
+  less than 4 KiB on stdout:
+
+```json
+{"v":1,"node":"2d9e4f1a-…","spec":"sha256:…","at":"2026-12-14T10:00:00.123456789Z",
+ "net":[{"name":"eth0","default":true,"rxBytes":918273645,"txBytes":123456789,"rxPackets":812345,"txPackets":423456}]}
+```
+
+  `net` holds cumulative counters: `lo` and the interfaces of containers and virtual bridges (`veth*`, `br-*`,
+  `docker*`, `virbr*`, `cni*`, `flannel*`, `cali*`) are left out, because their traffic is counted again on a host
+  interface or never leaves the host, and so is every interface but a default-route one that never carried a packet
+  (the fallback devices a kernel creates per tunnel module, `gre0`, `sit0`, `tunl0` and the like, would otherwise
+  take the places of the interfaces that carry traffic); names must match `^[A-Za-z0-9_.:@-]{1,15}$`; the interfaces
+  of an IPv4 default route that is up come first (`default: true`), then the others by name, at most 16. When the counters cannot be
+  read, the line carries `"error":"unreadable"` and an empty `net`. A failed write to stdout ends the process; the
+  daemon starts it again. The helper opens no socket, holds no credential and writes only its tmpfs.
+- **`scantor node metrics healthcheck`** exits 0 while the state file is younger than 10 s and holds counters, and
+  prints the sample line whenever the file is readable.
+- **Transport.** There is no port and no shared file: the daemon reads the newest line of the helper's log
+  (`ContainerLogs`, stdout, tail 1, demultiplexed, at most 64 KiB) on every pass and on every event of the helper.
+  The forced `local` log driver makes the log readable whatever the engine's default driver. A line counts only with
+  version 1, this node, the desired spec hash, a valid time, at most 16 unique valid interface names, and a time not
+  before the container's current start (the log keeps the lines of earlier runs). Rates come from two consecutive
+  samples of the same container (Δ bytes / Δ `at`); an interface whose counters went back, or that the previous
+  sample lacks, has no rate in that window. `network.rxBytesPerSec` and `txBytesPerSec` sum the default-route
+  interfaces of the newest sample, or every listed interface when that sample has none: the members of a bond or a
+  tunnel over the uplink carry the same traffic again. A default-route interface without a rate in a window adds
+  nothing to the sums of that window (0 when it is the only one); the other interfaces never stand in for it.
+
+#### 6.13.3 Manager and states (`internal/node/metrics_helper.go`)
+
+The metrics loop is the helper's manager; all Docker I/O for the helper happens there, each call within 10 s. It runs
+on every pass and on every Docker event of this node's helper except the `exec_*` events of its healthcheck (§5.1);
+these events never trigger reconcile.
+
+```
+helperPass():
+  own := list kind=metrics containers of this node   // labels + name prefix + scantor.node (LBL-5); others are
+                                                     // ignored and logged once
+  if SCANTOR_NODE_METRICS_HELPER is false or the session purged its workers (§7.4)
+      → remove every own helper; state disabled; return
+  if the daemon has no image of its own → remove every own helper; failed (noImage); return
+  cur := the own container named scantor-metrics-<nodeId> with the desired spec hash that is not dead
+  remove every other own container (another spec after an upgrade, a dead one, leftovers)
+  cur is created or exited → start it, after the backoff (an exit counts as a failure: 2 s doubling up to 5 min;
+                             failed (exited) while it waits)
+  cur is running           → read its newest sample:
+                               fresh (younger than 15 s)                  → ready; the backoff is reset
+                               none or an invalid one, within 15 s of
+                               its start                                  → starting
+                               none or an invalid one after that          → failed (unreadable)
+                               a sample with "error"                      → failed (unreadable)
+                               older than 15 s                            → failed (stale)
+  cur == nil               → create and start it, after the backoff and never in unauthorized mode (§7.4);
+                             starting, or failed (createFailed, startFailed) with the same backoff
+```
+
+`metrics.helper.state` ([api](api.md) §7.3):
+
+| State | Meaning |
+|---|---|
+| `disabled` | `SCANTOR_NODE_METRICS_HELPER=false`, or unauthorized mode purged the node's containers; no `network` |
+| `starting` | the helper was created or started and has not printed a sample of this run yet |
+| `ready` | its newest sample is fresh; `network` is reported from the second sample on |
+| `failed` | `error` is a fixed code: `noImage`, `createFailed`, `startFailed`, `exited`, `stale` or `unreadable`; no `network` |
+
+Every state but `ready` forgets the samples, so the rates start afresh. A change of state is logged once (a failure
+as a warning with the cause and a hint that names the container); error details stay in the daemon's log.
+
+**Lifecycle.** Unlike the node resolver, the helper never outlives its daemon: it holds no state, and a gap of a few
+seconds in the network rates costs nothing. On SIGTERM the session removes it as soon as the metrics loop has
+ended, while the rest of the shutdown still winds down, so a short stop timeout of the engine does not leave it
+behind (§7.5); the next daemon instance creates a new one. A session abort (409, 426) and a killed daemon leave it
+running: the next session, of the same process or of a new daemon, adopts it when its spec matches and replaces it
+otherwise. The purge of unauthorized mode removes it (§7.4), and so does a daemon started with
+`SCANTOR_NODE_METRICS_HELPER=false`.
+
+#### 6.13.4 What each setup measures
+
+The daemon and the helper read the host from inside containers, so the node metrics describe what the kernel shows
+a container of the node's engine:
+
+| Setup | CPU, memory, load (the daemon's `/proc`) | disk | network (the helper's host network namespace) | workers (stats API) |
+|---|---|---|---|---|
+| rootful Docker on Linux | the host | the engine's storage filesystem | the host's interfaces (physical, bond, VLAN, Wi-Fi) | per container |
+| rootless Docker, RootlessKit `--detach-netns` (the default of current `dockerd-rootless.sh`) | the host | the filesystem of the user's data root | the host's interfaces: host-network containers share dockerd's namespace, the host's; the node's traffic is part of it | the values of the cgroup v2 controllers delegated to the user (systemd delegates `memory` and `pids` by default, `cpu` only with `Delegate=cpu …`); none with cgroup v1 |
+| rootless Docker, `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` | the host | the same | RootlessKit's namespace: its interface (`tap0` with slirp4netns, `eth0` with pasta or lxc-user-nic) carries the traffic of this engine's containers only, not the host's other traffic | the same |
+| Docker Desktop | the LinuxKit VM (the CPUs and memory of Desktop's settings) | the VM's disk | the VM's interface, which carries all container traffic | per container |
+| Docker-in-Docker (the daemon inside a DinD container, as the test stack's `remote-1`) | the outer machine: the files are not namespaced, so two DinD nodes on one machine both report all of it | the DinD's `/var/lib/docker` | the DinD container's interface: the node's own traffic | per container |
+| LXC guest (Proxmox) | the physical host: LXCFS virtualises only the guest's own `/proc` mount, and every container mounts a fresh procfs | the guest's storage filesystem | the guest's interfaces | per container |
+
+- The built-in node runs on the master host: its node metrics include MongoDB, RabbitMQ, RustFS, builds, editors,
+  test runs and script runs, which are not workers of the node (§3).
+- `info.cpus` and `info.memoryBytes` (Docker's `/info`, placement capacity, §7.1) and `metrics.cpu.cores` and
+  `metrics.memory.totalBytes` (`/proc` in a container) agree on rootful, rootless and Docker Desktop hosts. They differ
+  in an LXC guest (dockerd sees LXCFS's values, containers the physical host's) and where a cpuset limits the engine
+  (`/info` counts the allowed CPUs, `/proc/stat` all of them).
+- Disk I/O, the host's other filesystems and per-CPU values are not measured (§16).
+
 ## 7. Status reports
 
 ### 7.1 `POST /api/node/status`
@@ -1360,6 +1557,11 @@ Sent every `config.statusIntervalMs` (±10 % jitter), and additionally right aft
   invalid sub-report is stored as null, never a 400 (§6.12.3).
 - `info.resolver.stats` carry `optOutDomains` (the opted-out names the serving resolver refuses) and `blocked` (the
   queries it refused, §6.11.10).
+- `metrics` and `workerMetrics` are the node metrics (§6.13), top-level keys of the status only, never part of
+  `info` or hello: `metrics` is `{v, at, windowMs?, cpu?, load?, memory?, disk?, network?, workers?, helper?}`,
+  `workerMetrics` one entry per worker whose running container was sampled. Both are the metrics loop's last
+  snapshot, read without a Docker call, and absent until its first pass and from older daemons. The orchestrator
+  parses them apart from the heartbeat, like the other optional reports.
 - `clockOffsetMs`: per response, `sample = serverTime + rtt/2 − localTimeAtResponse`. As in the runtime
   ([runtime](runtime.md) §5.2), the first sample sets the offset and later samples with `rtt ≤ 2000 ms`
   update it with an EWMA (α = 0.2); slower samples, such as an assignments long-poll the server held, are
@@ -1388,10 +1590,38 @@ That is the container healthcheck in compose and in the join snippet.
 | `info.diskFreeBytes < SCANTOR_NODE_MIN_FREE_DISK` | node excluded from new placements (`diskLow`) |
 | `info.resolver.state` entered `failed`, `degraded` or `unreachable` | event `node.resolverFailed` (warning); `ready` again after one of them, also through `starting`, `disabled`, absent reports or a new daemon instance → `node.resolverReady` (info) (§6.11.5). Neither notifies |
 | `daemonConfig` of the current instance | stored with `reportedAt`; `appliedOverridesRev` ends `pending` in the `Node` representation (§6.12.3) |
-| no status for `SCANTOR_NODE_OFFLINE_AFTER` | node `offline`, its active workers `lost` (§7.4) |
+| `metrics` (§6.13) | stored as `nodes.metrics` with `receivedAt` (the `Node` representation's `metrics`); a sample whose `at` is later than the stored one also becomes one document of the node metrics history (below); an invalid one is stored as null, an absent one keeps the stored sample |
+| `workerMetrics` | the usage of the node's own workers, kept in the orchestrator's memory for the node overview (below) |
+| `metrics` of an online node | the node metrics gauges of `/api/metrics` ([deployment](deployment.md) §13.1) |
+| no status for `SCANTOR_NODE_OFFLINE_AFTER` | node `offline`, its active workers `lost` (§7.4), its worker metrics dropped |
 
 A node may only report workers assigned to it. Other entries are ignored and logged
 ([api](api.md) §7.3).
+
+**Node metrics history.** Every new sample of a node (its `metrics.at` later than the stored one) becomes one
+`nodeMetrics` document ([data model](data-model.md) §4.25) with the numbers the node canvas and the node's metrics
+card chart: CPU usage, load, used and total memory and disk, the host network rates, the CPU and memory of the worker
+containers and the node's active workers. Its time is the sample time moved to the master's clock with `clockOffsetMs`
+(never later than the status), so every node's history lines up on one clock. A TTL index expires the documents after
+`SCANTOR_NODE_METRICS_RETENTION`; at 0 no history is kept. Reads (`getNodeMetrics`, `getNodeOverview`,
+[api](api.md) §4.17) average the samples per time step in MongoDB, so a window has a bounded number of points whatever
+the status interval was. `deleteNode` deletes the node's history.
+
+**Worker metrics.** The `workerMetrics` of a status replace the node's entries in an in-process store of the `api`
+component, the precedent of the in-flight store ([architecture](architecture.md) §14): only workers assigned to the
+reporting node are kept, an entry expires three status intervals (the interval the node was asked for) after its
+status, an invalid list removes the node's entries, and a node that goes offline or is deleted loses them. Nothing is
+written to MongoDB, so the overview shows no worker usage after an orchestrator restart until each node's next status.
+
+**Live interval.** While an admin watches node metrics, nodes report more often: serving `getNodeOverview` or
+`getNodeMetrics` keeps the watch on for 60 s, and while it is on, every status response answers `nextStatusMs` with
+the live interval, the smaller of `SCANTOR_NODE_LIVE_STATUS_INTERVAL` and `SCANTOR_NODE_STATUS_INTERVAL` (0 turns it
+off). The daemon already follows `nextStatusMs` (§7.1) and samples once per status interval in use, so the canvas
+shows fresh samples within one live interval of each other, and nodes fall back to the status interval at their first
+status after the watch ended. Hello's `config.statusIntervalMs` and the offline window stay as they are; the
+healthcheck follows the interval in use, which the daemon records in its status file (§7.1). The watch is
+process-local state of the `api` component like the worker metrics; the overview's `statusIntervalMs` tells the UI
+which interval is in use.
 
 ### 7.3 On-demand worker logs
 
@@ -1438,7 +1668,7 @@ It stops creating containers, keeps the existing ones running, and retries `hell
 still unauthorized after `offlineAfterMs` (the last known value; 60 s if unknown), it stops and removes
 all managed worker containers, because the orchestrator has already marked them lost. The purge also makes the
 desired node resolver `disabled`, so the resolver is removed once the drained workers are gone, and no probe runs
-in this mode (§6.11.4). The operator restarts the daemon with the new token. Before the first successful
+in this mode (§6.11.4); it removes the metrics helper at once and creates none in this mode (§6.13.3). The operator restarts the daemon with the new token. Before the first successful
 `hello` the daemon does not know its node id and cannot attribute containers to itself (§1, §6.1): a 401
 there only retries `hello` every 60 s and never removes containers.
 
@@ -1449,15 +1679,17 @@ calls in progress, sends a final status (2 s timeout, best effort) and exits 0. 
 and are adopted by the next daemon instance (§6.1). As long as that happens within
 `SCANTOR_NODE_OFFLINE_AFTER`, daemon upgrades and restarts are transparent. The node resolver keeps running
 too, so workers keep resolving names; the next instance adopts it, probes it, and replaces it when its image (an
-upgrade) or its configuration changed (§6.11.4). The daemon overrides end with the instance (§6.12.3).
+upgrade) or its configuration changed (§6.11.4). The metrics helper does not: the daemon removes it as soon as its
+metrics loop has ended, without waiting for the rest of the shutdown, and the next instance creates a new one
+(§6.13.3). The daemon overrides end with the instance (§6.12.3).
 
 Planned node maintenance:
 
 | Goal | Procedure |
 |---|---|
-| upgrade or restart the daemon | `docker pull` the new image, recreate the daemon container. Workers continue and are adopted. Old workers keep their injected runtime until they are recreated; that is fine within the version window. |
+| upgrade or restart the daemon | `docker pull` the new image, recreate the daemon container. Workers continue and are adopted. Old workers keep their injected runtime until they are recreated; that is fine within the version window. The old daemon removes its metrics helper, and the new one creates one of its own image. |
 | reboot the host | Optionally cordon the node first (`updateNode {cordoned: true}`). After the reboot, workers that are still desired are restarted (`RestartPolicy: no`, so the daemon does it), and so is the node resolver. If the host is gone longer than the offline window, they are lost and replaced elsewhere, and the daemon removes the stale containers when it comes back. |
-| decommission | Cordon the node and wait until no workers remain (scans finish or are scaled), or delete the node at once (`deleteNode`: workers lost and replaced). Then stop the daemon. It removes remaining workers itself after the unauthorized window, and its node resolver once those workers are gone; a resolver left behind (the daemon was removed earlier) goes with `docker rm -f $(docker ps -aq --filter label=scantor.kind=resolver)` (§6.11.9). |
+| decommission | Cordon the node and wait until no workers remain (scans finish or are scaled), or delete the node at once (`deleteNode`: workers lost and replaced). Then stop the daemon. It removes remaining workers and its metrics helper itself after the unauthorized window, and its node resolver once those workers are gone (a stopping daemon removes its metrics helper anyway); a resolver left behind (the daemon was removed earlier) goes with `docker rm -f $(docker ps -aq --filter label=scantor.kind=resolver)` (§6.11.9). |
 
 ## 8. Image and disk hygiene
 
@@ -1470,7 +1702,7 @@ Planned node maintenance:
 | log rotation | `local` driver per container (§6.3). |
 | image GC | Every 10 min. Candidates are images whose repository is `<config.registry.host>/tasks/*` or whose repository name ends in `/scantor-base-python`, `/scantor-base-js` or `/scantor-base-go`. For each candidate the daemon keeps an in-memory `lastUsed` (set to the daemon start time for images found at start, and refreshed whenever a desired or existing container references the image). Candidates not referenced by any existing container and unused for `SCANTOR_NODE_IMAGE_RETENTION` are removed with `DELETE /images/{id}?noprune=false` (never `force`). |
 | emergency GC | When `diskFreeBytes < config.minFreeDiskBytes`, the GC runs immediately with retention 0 for unreferenced candidates. At most once per 5 min. |
-| what is never touched | Images not matching the patterns (among them the daemon's own image, which the node resolver, its probe and the netpol helper run), volumes, networks, build cache, and on the master the draft images `tasks/<taskId>:draft-*` and the script images `scripts/<scriptId>:<packSha256>` (neither matches the patterns; the orchestrator's GC handles both, [tasks](tasks.md), [scripts](scripts.md) §6.8), and the script-run containers `scantor-s-*` (kind `scriptRun`; the daemon reconciles only kind `worker`, and only the resolver manager handles kinds `resolver` and `resolverProbe`, §6.11.4). |
+| what is never touched | Images not matching the patterns (among them the daemon's own image, which the node resolver, its probe, the netpol helper and the metrics helper run), volumes, networks, build cache, and on the master the draft images `tasks/<taskId>:draft-*` and the script images `scripts/<scriptId>:<packSha256>` (neither matches the patterns; the orchestrator's GC handles both, [tasks](tasks.md), [scripts](scripts.md) §6.8), and the script-run containers `scantor-s-*` (kind `scriptRun`; the daemon reconciles only kind `worker`, only the resolver manager handles kinds `resolver` and `resolverProbe`, §6.11.4, and only the metrics loop kind `metrics`, §6.13.3). |
 
 On the master, task images built by the task pipeline are tagged
 `localhost:${SCANTOR_REGISTRY_PORT}/tasks/<taskId>:<revisionId>` and already exist locally, so the
@@ -1876,8 +2108,9 @@ Placement is part of the reconciler (`orchestrator/server/services/placement`). 
 deterministic function from a snapshot (running scans, active workers, nodes, the worker caps of the spaces) to a
 list of writes.
 It runs under the `reconciler` lock on the 10 s tick and on change-stream events of `scans` (state,
-settings), `workers` (state) and `nodes` (state, info, cordon), debounced by 500 ms. Healthy workers never
-move: `workers.nodeId` is set once.
+settings, node allocations), `workers` (state) and `nodes` (state, info, cordon), debounced by 500 ms. Healthy
+workers never move: `workers.nodeId` is set once. Admins can keep a scan's runners on chosen nodes and cap them per
+node with node allocations and scan node limits (§12.9).
 
 ### 12.1 Desired workers
 
@@ -1890,6 +2123,9 @@ for scan in scans where state ∈ {creating, paused, completed, failed, cancelle
 reconcile counts per (scan, role), counting workers in states pending … backoff (not draining/stopped/lost):
     missing → insert workers {state: pending, role, epoch (scheduler: ++scan.scheduling.epoch), processes, spec}
     surplus → pick victims (§12.5) → pending victims: stopped; placed victims: draining (+ nodes.assignmentsRev++)
+for the runners of a running scan with node allocations or scan node limits (§12.9):
+    victims := allocationVictims(scan, runners)             // also runners above a limit or the floating budget
+    insert want − (count − |victims|) runners                // the new pending runners fill the allocations
 ```
 
 `processes.desired`: `scan.settings.processes` for runners; always 1 for scheduler workers, because a
@@ -1930,6 +2166,7 @@ removed the last remaining candidates. These reasons are the `workersPending` re
 | 1 | `node.state == online`, not `cordoned`, `tokenHash != null` | `noNodes` |
 | 2 | `node.info.os == revision.platform.os` and `node.info.arch == revision.platform.arch` | `archMismatch` |
 | 3 | `node.pool == settings.nodeSelector.pool` and `node.labels ⊇ settings.nodeSelector.labels` | `selectorMismatch` |
+| 3a | runners only: the scan has no scan node limit on the node, or its runners on the node (`assigned` … `backoff`, placements of this pass included, draining ones not) are fewer than the limit (§12.9) | `scanNodeLimit` |
 | 4 | privileged revision: `node.info.dindMode != disabled` (non-privileged revisions pass every node) | `dindUnavailable` |
 | 5 | opt-out enforcement (§9.4): `requiredRevision` is null (`bestEffort`, no compiled address, or no blocklist), or `node.info.optOut.state == applied` and `node.info.optOut.revision ≥ requiredRevision` | `optOutNotApplied` |
 | 6 | `node.info.diskFreeBytes ≥ SCANTOR_NODE_MIN_FREE_DISK` | `diskLow` |
@@ -1938,6 +2175,13 @@ removed the last remaining candidates. These reasons are the `workersPending` re
 
 `pullsInFlight(d)` = workers in state `assigned` or `pulling` with `spec.digest == d` on nodes where
 `has(node, d)` is false.
+
+An allocated runner (§12.9) starts with the nodes whose node allocation still misses runners instead of every node,
+and runs the same filters 1–8 over them. When they empty its set, its reason is `nodeAllocation` ("the nodes the
+scan's runners are allocated to cannot take them now") whatever the filter, and its `stateReason.message` appends the
+filter's own message, for example "… cannot take them now (no matching node has free capacity)"; a node allocation of
+a node that no longer exists gives "(no online node is available)". Filter 0 still comes first: a space at its cap
+waits with `userMaxWorkers` or `groupMaxWorkers`, allocated or not.
 
 `requiredRevision` is read once per placement pass from the blocklist descriptor (`requiredRevisionFor`: null unless
 `SCANTOR_OPT_OUT_ENFORCEMENT=strict` and the blocklist holds addresses). Filter 5 sits after the arch, selector and
@@ -1961,19 +2205,26 @@ choose:
 ```
 place(snapshot):
   writes := []
+  for scan in running scans, entry in scan.nodeAllocations:       // §12.9
+    missing(scan, entry.nodeId) := max(0, entry.workers − runnersOf(entry.nodeId, scan))
+  pendingAllocated(scan) := Σ missing(scan, ·)
   pending := workers where state == pending
              order by (role == scheduler ? 0 : 1), scan.startedAt, worker.createdAt, worker._id
   for w in pending:
     s := space(w.spaceId)                                   // §12.8; missing = not placeable
     if s == null or (s.maxWorkers > 0 and activeCount(s) >= s.maxWorkers):
         setPending(w, w.groupId == null ? "userMaxWorkers" : "groupMaxWorkers"); continue
-    cands := nodes; reason := null
-    for (f, r) in FILTERS[1..7]:
+    allocated := w.role == runner and pendingAllocated(w.scan) > 0     // §12.9: the first ones in this order
+    if allocated: pendingAllocated(w.scan) −= 1
+    cands := allocated ? [n for n in nodes if missing(w.scan, n) > 0] : nodes
+    reason := allocated and cands == [] ? "nodeAllocation" (cause noNodes) : null
+    for (f, r) in (reason == null ? FILTERS[1..8] : []):           // 3a included
         next := [n for n in cands if f(n, w)]
-        if next == [] : reason := r; break
+        if next == [] : reason := allocated ? "nodeAllocation" (cause r) : r; break
         cands := next
-    if reason != null: setPending(w, reason); continue
+    if reason != null: setPending(w, reason, message); continue    // re-reported when the code or message changes
     n := choose(cands, w)
+    if allocated: missing(w.scan, n) −= 1
     dind := w.spec.privileged ? n.info.dindMode : null
     writes += updateOne({_id: w._id, state: "pending"},
                         {$set: {state: "assigned", nodeId: n._id, assignedAt: now,
@@ -1990,7 +2241,20 @@ victims(scan, role, k):                                     // scale-in, §12.1
   order: pending first, then by busyCount(w) ascending (in-memory busy[] from state polls),
          then score(node) descending, then createdAt descending
   take k
+
+allocationVictims(scan, runners):                           // §12.9; runners of a running scan with entries
+  ordered := runners in victims() order
+  for entry with entry.maxWorkers != null:                   // 1. a lowered limit
+    take placedOn(entry.nodeId) − entry.maxWorkers of the node's runners      // "scan node limit lowered"
+  for entry with entry.workers != null:                      // 2. kept: the runners victims() ranks last
+    keep the last entry.workers of the node's remaining runners
+  floating := placed runners neither taken nor kept
+  take |floating| − (settings.workers − Σ entry.workers) of them             // "node allocation changed"
+  take the surplus over settings.workers: pending first, kept ones last       // "scaled in"
 ```
+
+The first victims, as many as the scan has runners above `settings.workers`, carry the scale-in reason ("scaled in");
+the others are replaced by the inserts of §12.1.
 
 - Writes are conditional (`{state: "pending"}`). A concurrent change makes the update a no-op, and the
   next pass decides again.
@@ -2020,7 +2284,11 @@ The state poll returns `min(desired, applied)` while scaling up and `desired` at
 - Deterministic: the same snapshot gives the same placements, so a unit test can table-drive it.
 - Fair enough: schedulers first, then FIFO by scan start. There are no priorities in v1.
 - No preemption, no rebalancing, no bin-packing. Spread maximises headroom for live scale-up and limits
-  the blast radius of a node failure.
+  the blast radius of a node failure. The one exception to "no rebalancing" is admin intent (§12.9): a lowered scan
+  node limit drains the scan's runners above it, and a node allocation that grows or moves drains the floating
+  runners beyond the floating budget, like a scale-in; new pending runners fill the allocation. Lowering a node
+  allocation alone drains nothing, so a scan node limit is what moves runners off a node. Placement itself never moves
+  a healthy worker and never stops another scan's worker to make room for an allocated runner.
 - Capacity is reservation-based (declared per-process resources), not measured usage.
 
 ### 12.8 Worker caps per space
@@ -2052,11 +2320,75 @@ reached" or "the worker limit of the group is reached", the wording of the dashb
 - Moving a running scan moves its workers: the next pass counts them in the new space. Workers placed before the move
   keep running even when the new space is above its cap (no preemption, §12.7); only new placements wait.
 
+### 12.9 Node allocations and scan node limits
+
+Admins can steer the runners of one scan per node ([architecture](architecture.md) D32). The scan document holds
+them in the top-level field `nodeAllocations` ([data model](data-model.md) §4.5), never in `settings`: settings are
+read by every member of the scan's space, cloned by a restart and part of manifests and bundles, while these are admin
+intent for one scan. One entry per node, at most `NODE_ALLOCATIONS_MAX` (64), sorted by node id:
+
+| Field | Meaning |
+|---|---|
+| `workers` (node allocation, ≥ 1 or null) | placement keeps at least this many of the scan's runners on the node: they are placed only there and wait while the node cannot take them; floating runners may join them unless a scan node limit keeps them off |
+| `maxWorkers` (scan node limit, ≥ 0 or null) | never more than this many of the scan's runners on the node; 0 keeps them off it |
+
+- An entry has at least one value, and `workers ≤ maxWorkers` when both are set. The allocations sum to at most
+  `settings.workers`: the remaining **floating** runners (`settings.workers − Σ workers`) are placed as before (§12.3,
+  §12.4), never beyond a scan node limit. When the sum equals `settings.workers`, the scan is placed entirely by hand.
+- Runners only. The scheduler ignores both (it still prefers the built-in node, §12.4).
+- Written only by admins: `updateScanNodeAllocations` (`PATCH /api/scans/{scanId}/node-allocations`, a merge per node
+  or a `replace`, optionally with the scan's `workers` in the same conditional write) and the admin-only
+  `nodeAllocations` of `startScan` ([api](api.md) §4.13). Every member of the scan's space reads them in the `Scan`
+  representation, with node names. `scaleScan` refuses `workers` below the sum (400 at `workers`); `restartScan` does
+  not copy them. The CLI has `scantor scans allocate` and `scans start --node-allocation/--node-limit`; the dashboard
+  edits them in the scan page's "Node allocations" dialog and in the new-scan form's advanced settings
+  ([ui](ui.md) §5.12, §5.13). `updateScanNodeAllocations` is no MCP tool; `start_scan` takes `nodeAllocations` only from
+  admin-level sessions (403 `adminRequired` otherwise).
+- Checked when written, so an entry never waits forever for a node that can never run the scan: the node exists,
+  matches the scan's node selector (pool and labels: allocations never bypass the pools that separate trust levels,
+  [security](security.md) MC-7), and, once it has reported them, has the revision's platform and allows Docker-in-
+  Docker for a privileged revision. An entry that removes a node is never checked, so the entry of a changed node can
+  always be removed.
+- `deleteNode` removes the node from the allocations of every scan but `deleting` and `deleted` ones (event
+  `scan.nodeAllocationsChanged` with `reason: nodeDeleted`); its runners float from then on. Terminal scans lose the
+  entry too, because a retry of failed analyses runs them again and an entry of a missing node would keep its
+  allocated runners waiting.
+
+**Phase 1** (§12.1, `allocationVictims`): per running scan with entries, `placedOn(n)` counts its runners on node `n`
+in `assigned` … `backoff` (draining ones not). The excess over a scan node limit drains first ("scan node limit
+lowered"); on each allocated node the `workers` runners that the victim order (§12.5) ranks last are kept; the other
+placed runners float, and those beyond the floating budget drain ("node allocation changed"); the ordinary surplus over
+`settings.workers` follows, pending runners first and kept ones last ("scaled in"). The inserts replace every victim
+beyond the scale-in, so the new pending runners fill the allocations in the same pass. Lowering a node allocation alone
+drains nothing: the runners above it count as floating and stay while the floating budget allows them. A scan node
+limit (for example equal to the allocation) keeps floating runners off the node.
+
+**Phase 2** (§12.5): per running scan, `missing(n) = max(0, workers − placedOn(n))` for every allocated node, counted
+once before the pending workers. The first `Σ missing` pending runners of the scan in placement order are allocated
+runners: their candidates are the nodes that still miss runners, then filters 1–8 run as usual, `choose` picks among
+them, and `missing` of the chosen node goes down. They never fall back to other nodes: when the filters empty their
+set, they wait with `nodeAllocation`, and the message names the filter (§12.3). The other pending runners float: every
+node, with filter 3a. Filter 3a counts the scan's runners on the node including this pass's placements, so a scan node
+limit holds within one pass.
+
+Guarantees: healthy workers never move (a lowered limit, or an allocation that grows or moves, drains and replaces,
+§12.7); no preemption (an allocated runner waits for capacity and never evicts another scan's worker); every filter
+still applies (space cap, platform, selector, Docker-in-Docker, the strict opt-out gate, disk, capacity, the pull
+limit); the plan is deterministic (entries are sorted by node id). A changed list triggers placement through the
+change stream (`nodeAllocations` is a watched field).
+
+Example (schedulers aside): nodes 1, 2 and 3 with 30 slots each. Scan 1 (30 workers) gets 10 on node 1 and 20 on node 3, scan 2
+(30 workers) 20 on node 2 and 10 on node 3. Placement fills exactly these slots in any input order; a later scan with
+floating runners finds only node 1 (20 free) and node 2 (10 free), and a runner allocated to the full node 3 waits
+with `nodeAllocation` "(no matching node has free capacity)".
+
 ## 13. Operational reference
 
 | Symptom | Where to look |
 |---|---|
 | workers stay `pending` | scan condition `workersPending` → reasons (§12.3); `GET /api/nodes` capacity |
+| runners stay `pending` with `nodeAllocation` | the worker's `stateReason.message` names what the allocated nodes lack (offline or cordoned, capacity, disk, the opt-out gate); bring the node back, or change the scan's node allocations (`scantor scans allocate`, §12.9) |
+| runners stay `pending` with `scanNodeLimit` | every node of the scan's node selector holds its scan node limit: raise or remove a limit, or add nodes to the pool (§12.9) |
 | node `offline` while the daemon runs | daemon logs: transport refusals, 401 |
 | daemon logs 409 `nodeInstanceConflict` or "standing by" | two daemons run with one token (§5.2); stop one of them |
 | `imagePullFailed` | realm reachability from the node host (§10.1), registry TLS trust (§10.3), `insufficient_scope` (the worker is not assigned to the node) |
@@ -2087,6 +2419,12 @@ reached" or "the worker limit of the group is reached", the wording of the dashb
 | a worker's connection to an opted-out address times out instead of failing at once | the kernel's ICMP rate limit (§9.3); `nft list table inet scantor_optout` shows the rule's counter |
 | an opted-out name still resolves in a worker | the worker uses Docker's DNS (created while the resolver was not `ready`) or its own DNS servers; `info.resolver.stats.optOutDomains` shows what the resolver refuses (§6.11.10) |
 | the daemon configuration warns "the daemon configuration report is truncated" | the node has more CA certificates, deny CIDRs or warnings than the report lists (§6.12.1); the daemon applies all of them |
+| node metrics without `network`; `metrics.helper` `failed` with `noImage` | the daemon does not run as a container of the engine it controls, or its self-inspection failed (§2); the other node metrics are still measured |
+| `metrics.helper` `failed` with `createFailed` or `startFailed` | the daemon log names Docker's error; the daemon retries with a backoff that grows to 5 min |
+| `metrics.helper` `failed` with `exited`, `stale` or `unreadable` | `docker logs scantor-metrics-<nodeId>` and `docker inspect --format '{{json .State.Health}}' scantor-metrics-<nodeId>`: the helper keeps exiting, stopped printing samples or cannot read `/proc/net/dev` (§6.13.3) |
+| `metrics.helper` `disabled` | `SCANTOR_NODE_METRICS_HELPER=false` on the node, or unauthorized mode (§7.4) |
+| `workerMetrics` without `cpuCores` (or without any usage) on a rootless node | systemd delegates only `memory` and `pids` to the user by default, and cgroup v1 none: the stats API returns zeros. A drop-in for `user@.service` with `Delegate=cpu cpuset io memory pids` adds CPU (§6.13.4, [deployment](deployment.md) §10.1) |
+| the node metrics' memory or CPU count differs from `info.memoryBytes` or `info.cpus` | an LXC guest (LXCFS) or a cpuset on the engine: `info` is Docker's view and stays the placement capacity (§6.13.4) |
 
 ## 14. Decisions made in this document
 
@@ -2176,6 +2514,26 @@ lead review:
     and in strict mode a worker is created only on bridges the table already covers. Domain refusal lives in the node
     resolver (§6.11.10) and never gates; it is passed as argv chunks outside `--config`, so the resolver is replaced
     only when the domain list changes.
+24. **Node metrics come from the daemon and one unprivileged host-network helper of its own image** (§6.13,
+    [architecture](architecture.md) D31): the daemon reads the host's CPU, memory and load from its own `/proc` (not
+    namespaced) and the disk from its own root filesystem, the workers' usage from one-shot calls of the Docker stats
+    API at most every 10 s, and the network from the metrics helper, which shares the host network namespace and
+    hands its samples over through its log. The status carries them as one immutable snapshot, so the heartbeat never
+    waits for them. A node_exporter container would need a new image and registry (not covered by
+    `SCANTOR_IMAGE_PREFIX` and the join checklist), a TCP listener that workers could reach through the host's
+    addresses, host mounts that fail on Docker Desktop and 100 KB of text per scrape; its parser, procfs, is
+    linked into the binary instead. The helper holds no state, so it is removed with its daemon rather than adopted
+    like the node resolver, and it needs no capability, mount or port.
+25. **Node allocations and scan node limits are admin intent on the scan, enforced by placement** (§12.9,
+    [architecture](architecture.md) D32): a top-level scan field, not a setting, so members cannot set it, a restart
+    does not clone it, and manifests and bundles never carry it. Allocated runners wait for their nodes instead of
+    falling back, because an allocation that silently runs elsewhere would defeat the reason to set it, and they still
+    pass every filter, so pools keep separating trust levels. A lowered limit drains the runners above it, and an
+    allocation that grows or moves drains the floating runners beyond the floating budget (an intent-driven exception
+    to "no rebalancing", §12.7), because a gate on new placements alone would never reach the runners already placed
+    elsewhere; placement still moves no healthy worker and preempts no other scan. Lowering an allocation alone drains
+    nothing and leaves the runners above it floating, because the admin asked for fewer guaranteed runners there, not
+    for fewer runners; a scan node limit asks for that.
 
 ## 15. Backbone change requests (written here as if applied)
 
@@ -2197,7 +2555,10 @@ lead review:
 | Multi-arch task images | Filter 2 becomes membership in `revision.image.platforms`; pulls by index digest already work. |
 | Separate builder nodes | A node capability flag (`info.builder`) and a job kind dispatched through assignments; the daemon already runs arbitrary containers by spec. |
 | WebSocket or HTTP/2 push instead of long-poll | The assignments endpoint is idempotent and revisioned (`rev`), so a push channel can carry the same payload. |
-| Measured-usage placement | Status reports could carry container stats (`/containers/{id}/stats`); the score function is the only place to change. |
+| Measured-usage placement | Status reports carry the workers' usage and the host's CPU and memory (§6.13); the score function is the only place to change. |
+| More node metrics (disk I/O, other filesystems, per-CPU values, totals of the engine's cgroup) | The helper's sample line and the report are versioned (`v`) and every section is optional; `/proc/diskstats` and `/proc/mounts` are procfs readers already, and `CgroupnsMode: host` with the engine's root cgroup would give totals that agree with Docker's view in LXC guests and DinD. |
+| Node-wide default scan node limit | A `maxWorkersPerScan` of the node record, read into the snapshot with the node, would join filter 3a as the smaller of it and the scan's entry. |
+| Node allocations of the scheduler | Phase 2 already handles the scheduler first; an allocation entry with a `role` would give it candidates of its own, like an allocated runner. |
 | nftables egress backend | The netpol helper already runs `nft` for the opt-out table and detects the iptables backend for the egress chain; the egress deny list could move into the same nftables table behind the same command. |
 | Additional DinD runtimes (rootless DinD, gVisor) | `SCANTOR_NODE_DIND` is an enum mapped to a container profile in §6.9. |
 | Pull-through cache on nodes | Assignments carry digests, so a node-local registry mirror can serve them without protocol changes. |

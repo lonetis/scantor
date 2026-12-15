@@ -112,12 +112,13 @@ only the web UI, the API for users and the MCP server, and answers 404 to the re
    ```
 
 The daemon needs the Docker socket and runs as root in its container. It manages only the containers it
-created (workers `scantor-w-…`, its DNS resolver `scantor-dns-…` with the probe `scantor-dnsprobe-…`, and the
-firewall helper `scantor-netpol-…`, which applies the egress deny rules and the opt-out table) and the network
-`scantor-workers`, which it creates with traffic between
-containers disabled. Optional daemon settings (`SCANTOR_NODE_MAX_WORKERS`, `SCANTOR_NODE_DIND`,
+created (workers `scantor-w-…`, its DNS resolver `scantor-dns-…` with the probe `scantor-dnsprobe-…`, the
+firewall helper `scantor-netpol-…`, which applies the egress deny rules and the opt-out table, and the
+[metrics helper](#node-metrics) `scantor-metrics-…`) and the network `scantor-workers`, which it creates with traffic
+between containers disabled. Optional daemon settings (`SCANTOR_NODE_MAX_WORKERS`, `SCANTOR_NODE_DIND`,
 `SCANTOR_NODE_EGRESS_DENY`, the worker container limits such as `SCANTOR_NODE_PIDS_LIMIT`, the DNS resolver's
-`SCANTOR_NODE_DNS_*`, `SCANTOR_NODE_OVERRIDES`, logging) are environment variables of the daemon container;
+`SCANTOR_NODE_DNS_*`, `SCANTOR_NODE_OVERRIDES`, `SCANTOR_NODE_METRICS_HELPER`, logging) are environment variables of
+the daemon container;
 `.env.example` lists them all with their defaults (section "Node resolver" for the DNS settings). Admins can
 change some of them on a running daemon ([daemon overrides](#daemon-overrides)). Never give a remote node
 `SCANTOR_SECRET`.
@@ -163,12 +164,22 @@ the scan's `nodeSelector.pool` (default `shared`) and whose labels include all o
 | reserve nodes for specific scans | `--pool remote`, then start scans with `--settings '{"nodeSelector": {"pool": "remote"}}'` |
 | select by property | `--label region=eu`, then `--settings '{"nodeSelector": {"pool": "remote", "labels": {"region": "eu"}}}'` |
 | limit workers on a node | the admin worker limit `scantor nodes update <node> --max-workers 8` (persistent), or `SCANTOR_NODE_MAX_WORKERS` on the daemon (0 = number of CPUs); the smaller one wins. An admin can also replace the daemon's value until the daemon restarts, also above `SCANTOR_NODE_MAX_WORKERS` ([daemon overrides](#daemon-overrides)) |
-| stop new workers before maintenance | `scantor nodes update <node> --cordoned` (`--cordoned=false` lifts it) |
+| stop new workers before maintenance | `scantor nodes update <node> --cordoned` (`--cordoned=false` lifts it), or the switch "Cordon" on the node's card in **Admin → Nodes** |
+| put a scan's runners on chosen nodes (admins) | a **node allocation** keeps at least N of the scan's runners on a node: `scantor scans allocate <scan> --node <node>=N`; they wait for that node and never run elsewhere. A **scan node limit** caps them there: `--limit <node>=M` (0 keeps them off the node). The other runners are placed as usual. `scantor scans start --node-allocation <node>=N --node-limit <node>=M` sets both at the start, the scan page has "Node allocations", and a node's card on the node canvas has "Allocate scan" and edits the allocations of the scans on its node |
 
 Workers are placed only on online nodes with the right architecture (an image built on an `amd64`
 master runs only on `amd64` nodes), enough free CPUs, memory and disk, and Docker-in-Docker support for
 privileged tasks. When no node fits, the scan shows the condition `workersPending` with the reason.
 `scantor nodes workers <node>` lists what runs on a node.
+
+Node allocations and scan node limits apply to a scan's runners only (the scheduler goes where it fits), never bypass
+the scan's pool and labels, and sum to at most the scan's workers: `scantor scans scale` refuses fewer workers. An
+allocated node must be in the scan's pool, carry its labels and, once it has reported them, match the image's
+platform. Lowering a limit drains the runners above it gracefully, like a scale-in. A larger or moved allocation
+drains the runners elsewhere that no longer fit beside the allocations (the scan's workers minus the allocated ones),
+and new runners take their place on the allocated node. Lowering an allocation alone drains nothing, because the
+runners above it may stay as floating runners: set a scan node limit to move runners off a node. Deleting a node
+removes it from the allocations of every scan; its runners then float.
 
 ## TLS and certificates
 
@@ -318,6 +329,39 @@ Like the workers, the resolver keeps running when the daemon stops or restarts, 
 name resolution; the new daemon adopts it and replaces it with one of its own image. How tasks see name resolution
 is described in [errors and retries](errors-and-retries.md#name-resolution-in-workers).
 
+## Node metrics
+
+Every node daemon measures its host and its workers and sends the result to the master with each status report:
+the host's CPU usage and cores, load, memory and swap, the disk that holds Docker's images and containers, the
+network traffic of its interfaces, and per worker its CPU cores, memory, network traffic and processes. The master
+shows them in the web UI, on the node canvas of **Admin → Nodes** (every node's latest values with the last 15
+minutes, and its workers by scan) and on each node's page (charts over the last 15 minutes up to 24 hours), and
+exports them for Prometheus. Nothing has to be set up for it: the join command, the ports and the mounts stay the
+same.
+
+The daemon reads CPU, memory, load and disk from its own container and the workers' usage from Docker. Only the
+network traffic of the host is invisible from the daemon's container, so the daemon runs one small container for it,
+the **metrics helper** `scantor-metrics-…`: from the daemon's own image, on the host network, as an unprivileged user
+without any capability, mount or port, sampling the interface counters every two seconds. It opens no network
+connection; the daemon reads its samples from its log. Loopback, container and bridge interfaces are left out, and
+the traffic of the default-route interfaces is the node's total. Unlike the DNS resolver, the metrics helper stops
+with the daemon, and the next daemon starts a new one. `SCANTOR_NODE_METRICS_HELPER=false` turns it off; the node
+then reports everything but its network traffic.
+
+What the numbers describe depends on how Docker runs on the node, because the daemon sees the host from inside a
+container:
+
+| Docker setup | CPU, memory, load | Network traffic | Workers |
+|---|---|---|---|
+| rootful Docker | the host | the host's interfaces | all values |
+| rootless Docker | the host | with RootlessKit's default `--detach-netns`: the host's interfaces; with `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false`: the interface of RootlessKit, which carries only the containers' traffic | memory and processes; CPU only when systemd delegates the `cpu` controller to the user (a drop-in for `user@.service` with `Delegate=cpu cpuset io memory pids`) |
+| Docker Desktop | its virtual machine | the virtual machine's interface | all values |
+| Docker-in-Docker | the whole outer machine (two such nodes on one machine both report all of it) | the Docker-in-Docker container's interface | all values |
+| LXC container (for example on Proxmox) | the physical host, while the node's CPU and memory count from Docker show the container's limits | the container's interfaces | all values |
+
+The built-in node runs on the master, so its numbers include the master's own services (database, message broker,
+object storage, builds, editors).
+
 ## Daemon overrides
 
 Admins can change selected settings of a running daemon without touching the node host: in the web UI (**Admin →
@@ -362,7 +406,7 @@ scantor nodes daemon-overrides reset scan-eu-1
 
 | Task | Procedure |
 |---|---|
-| upgrade the daemon | pull the new image and recreate the daemon container; running workers continue and are adopted by the new daemon, which also replaces the DNS resolver with one of the new image; daemon overrides end with the old daemon |
+| upgrade the daemon | pull the new image and recreate the daemon container; running workers continue and are adopted by the new daemon, which also replaces the DNS resolver with one of the new image and starts a new metrics helper (the old daemon removes its own); daemon overrides end with the old daemon |
 | reboot the host | optionally cordon the node first; after the reboot the daemon restarts the workers that are still needed and the DNS resolver |
 | decommission | cordon the node and wait until no workers remain (`scantor nodes workers <node>`), or delete the node at once (its workers are replaced elsewhere); then stop the daemon. The DNS resolver outlives the daemon like the workers: remove it with `docker rm -f $(docker ps -aq --filter label=scantor.kind=resolver)` once the daemon is gone |
 
@@ -377,9 +421,10 @@ daemon overrides, the DNS resolver failing and recovering, the opt-out list fail
 
 `docker ps` on the node host shows the health of every container: the daemon is `healthy` while it reports
 to the master, a worker (`scantor-w-<id>`) is `healthy` while the master answers its state polls, and the DNS
-resolver (`scantor-dns-<id>-<hash>`) is `healthy` while it answers and its upstream or root servers do. The health
-of workers is informational; restarts follow the daemon's own rules. The resolver is the exception: the daemon uses
-its health to decide whether new workers use it and restarts it when it stays unhealthy.
+resolver (`scantor-dns-<id>-<hash>`) is `healthy` while it answers and its upstream or root servers do, and the
+metrics helper (`scantor-metrics-<id>`) while it samples. The health of workers and of the metrics helper is
+informational; restarts follow the daemon's own rules. The resolver is the exception: the daemon uses its health to
+decide whether new workers use it and restarts it when it stays unhealthy.
 
 ## Troubleshooting
 
@@ -392,7 +437,7 @@ its health to decide whether new workers use it and restarts it when it stays un
 | the daemon log shows `nodeInstanceConflict` or says it is standing by | a second daemon runs with the same token, on this host or another: stop one of them |
 | the daemon log says the worker network is not usable | a network named `scantor-workers` exists that scantor did not create as an isolated network (the log names what differs): remove it with `docker network rm scantor-workers` and the daemon creates it again |
 | scans show `imagePullFailed` | the node host's Docker cannot reach or trust the registry or the master's API URL: check DNS and firewall from the host, the CA in `/etc/docker/certs.d/` and the host trust store, or `insecure-registries` |
-| scans show `workersPending` | read the reason: `selectorMismatch` (pool or labels), `archMismatch` (no node with the image's architecture), `insufficientCapacity`, `dindUnavailable`, `optOutNotApplied` (the matching nodes do not apply the current opt-out list: see the rows below), `diskLow`; `userMaxWorkers` and `groupMaxWorkers` are the worker limits of a user's personal space and of a group, not of a node |
+| scans show `workersPending` | read the reason: `selectorMismatch` (pool or labels), `archMismatch` (no node with the image's architecture), `insufficientCapacity`, `dindUnavailable`, `optOutNotApplied` (the matching nodes do not apply the current opt-out list: see the rows below), `diskLow`, `nodeAllocation` (the nodes the scan's runners are allocated to cannot take them now: the worker's reason says why, for example offline or full), `scanNodeLimit` (every matching node holds the scan's node limit); `userMaxWorkers` and `groupMaxWorkers` are the worker limits of a user's personal space and of a group, not of a node |
 | workers cannot reach the broker on port 443 | the broker is routed by TLS server name: the URL must use the hostname `amqp.<domain>`, never an IP address |
 | large uploads from workers fail | a proxy or CDN in front of `s3.<domain>` re-chunks requests (disable proxying for that host), or uploads take longer than Traefik's read timeout (`SCANTOR_TRAEFIK_READ_TIMEOUT` on the master) |
 | the node page warns about the clock | the node's clock is off by more than 2 s: enable NTP on the host |
@@ -406,6 +451,8 @@ its health to decide whether new workers use it and restarts it when it stays un
 | a daemon override stays "pending" or is listed as refused | the daemon has not polled since (offline), runs an older version, or does not allow the key (`SCANTOR_NODE_OVERRIDES`); the reason is shown next to the key |
 | the DNS resolver is `failed` with `createFailed` and a detail starting "resolver config:" | the resolver's configuration from `SCANTOR_NODE_DNS_*`, `SCANTOR_NODE_EGRESS_DENY` and the DNS daemon overrides is invalid (the daemon log names the problem): fix the variable or reset the overrides |
 | workers cannot resolve the master's hostname, and the resolver's log (`docker logs scantor-dns-…`) says "no usable host nameservers" | the host's `/etc/resolv.conf` has no nameserver the resolver can use: set a `dns` server in Docker's `daemon.json` (or use a public hostname for the master) |
+| the node's metrics lack the network traffic, and the metrics helper is `failed` | `noImage`: the daemon does not run as a container of the Docker engine it controls; `exited`, `stale` or `unreadable`: see `docker logs scantor-metrics-<id>` and its health (`docker inspect --format '{{json .State.Health}}' scantor-metrics-<id>`); `createFailed` or `startFailed`: the daemon log names Docker's error. The daemon keeps trying, and the other numbers are reported meanwhile |
+| a rootless node reports no CPU usage of its workers | systemd delegates only the `memory` and `pids` controllers to users by default: add a drop-in for `user@.service` with `Delegate=cpu cpuset io memory pids`, as Docker's documentation of rootless mode describes |
 | the node's daemon configuration warns that the report is truncated | the node has more CA certificates or deny-list entries than the report shows; the daemon applies all of them |
 | the opt-out list is `failed` with `bridgeNotFound` | rootless Docker with RootlessKit `--detach-netns`: the helper sees no worker bridge. See **Rootless Docker** under [join a node](#join-a-node) |
 | the opt-out list is `failed` with `nftFailed` | the kernel has no nf_tables, or `nft` refused the table; the daemon log has `nft`'s message |

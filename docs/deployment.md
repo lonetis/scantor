@@ -38,8 +38,10 @@ volumes and variables. Variables are only *named* here and documented with their
  network: scantor-tunnel (compose): orchestrator and cloudflared (profile cloudflare-tunnel; outbound to Cloudflare
    on port 7844, no host port) ──► orchestrator :3000 (tunnel URL) and :3002 (disclaimer host, a second route)
  host network: node resolver scantor-dns-* of the built-in node, bound only to the scantor-sandbox gateway :53;
-   netpol helper scantor-netpol-* (one-shot: egress deny chain and opt-out table)
- host Docker daemon: builds (BuildKit), helpers, editors, test runs, script runs, master workers, node resolver
+   netpol helper scantor-netpol-* (one-shot: egress deny chain and opt-out table); metrics helper scantor-metrics-*
+   of the built-in node (no port: it reads the host's interface counters for the node metrics)
+ host Docker daemon: builds (BuildKit), helpers, editors, test runs, script runs, master workers, node resolver,
+   metrics helper
 ```
 
 Host ports and the address variable they bind to. Only Traefik's and the registry's are in
@@ -120,7 +122,7 @@ through an SSH tunnel to `SCANTOR_ADMIN_BIND_ADDRESS`, for example
 | traefik | `traefik:v3.7` | same | Docker Hub |
 | cloudflared | `cloudflare/cloudflared:2026.11.1` | same | Docker Hub |
 | (spawned) editor | `${SCANTOR_IMAGE_PREFIX}scantor-editor:${SCANTOR_IMAGE_TAG}` | `scantor-editor:dev` | `editor/Dockerfile` target `editor` |
-| (spawned) helpers, netpol helper, node resolver and its probe | `${SCANTOR_IMAGE_PREFIX}scantor:${SCANTOR_IMAGE_TAG}` (the node daemon's own image for the last three) | `scantor:dev` | root `Dockerfile` |
+| (spawned) helpers, netpol helper, node resolver and its probe, metrics helper | `${SCANTOR_IMAGE_PREFIX}scantor:${SCANTOR_IMAGE_TAG}` (the node daemon's own image for all but the workspace helpers) | `scantor:dev` | root `Dockerfile` |
 | (build base) | `${SCANTOR_IMAGE_PREFIX}scantor-base-{python,js,go}:${SCANTOR_IMAGE_TAG}` | `scantor-base-{python,js,go}:dev` | `connectors/<lang>/Dockerfile` |
 
 - In production `SCANTOR_IMAGE_PREFIX` points at GHCR (`ghcr.io/lonetis/`) and `SCANTOR_IMAGE_TAG`
@@ -182,10 +184,10 @@ Boot steps are in [architecture](architecture.md) §4.1. In addition, step 6 doe
 | command | `["node"]` (the image entrypoint is `scantor`) |
 | depends_on | `orchestrator` (`service_healthy`) |
 | healthcheck | `/usr/local/bin/scantor node healthcheck` every 30 s, 3 retries, `start_period` 60 s ([nodes](nodes.md) §7.1) |
-| other | `container_name: scantor-node`, `stop_grace_period: 30s`. Workers and the node resolver keep running when it stops ([nodes](nodes.md) §7.5). |
-| networks | `scantor` only (reaches `orchestrator:3000`). The workers it creates join `scantor-sandbox`; its node resolver runs on the host network, bound to the `scantor-sandbox` gateway ([nodes](nodes.md) §6.11). |
+| other | `container_name: scantor-node`, `stop_grace_period: 30s`. Workers and the node resolver keep running when it stops; it removes its metrics helper ([nodes](nodes.md) §7.5). |
+| networks | `scantor` only (reaches `orchestrator:3000`). The workers it creates join `scantor-sandbox`; its node resolver runs on the host network, bound to the `scantor-sandbox` gateway ([nodes](nodes.md) §6.11), and so does its metrics helper, which binds nothing ([nodes](nodes.md) §6.13). Its node metrics describe the master host, the infrastructure services included. |
 | volumes | `${SCANTOR_DOCKER_SOCKET}` at `/var/run/docker.sock` |
-| env | `SCANTOR_URL=${SCANTOR_INTERNAL_URL}`, `SCANTOR_NODE_BUILTIN=true`, `SCANTOR_SECRET`, `SCANTOR_NODE_MAX_WORKERS=${SCANTOR_BUILTIN_NODE_MAX_WORKERS}`, `SCANTOR_NODE_DIND=${SCANTOR_BUILTIN_NODE_DIND}`, `SCANTOR_NODE_EGRESS_DENY`, `SCANTOR_NODE_PIDS_LIMIT`, `SCANTOR_NODE_SHM_SIZE`, `SCANTOR_NODE_NOFILE`, `SCANTOR_NODE_WORKER_LOG_MAX_SIZE`, `SCANTOR_NODE_WORKER_LOG_MAX_FILES`, `SCANTOR_NODE_IMAGE_RETENTION`, `SCANTOR_NODE_PULL_TIMEOUT`, `SCANTOR_NODE_DNS_MODE`, `SCANTOR_NODE_DNS_UPSTREAMS`, `SCANTOR_NODE_DNS_ROOT_SERVERS`, `SCANTOR_NODE_DNS_LOCAL_DOMAINS`, `SCANTOR_NODE_DNS_CACHE_SIZE`, `SCANTOR_NODE_DNS_MAX_LOOKUPS`, `SCANTOR_NODE_DNS_UPSTREAM_QPS`, `SCANTOR_NODE_DNS_AUTHORITATIVE_QPS`, `SCANTOR_NODE_OVERRIDES`, `SCANTOR_LOG_LEVEL`, `SCANTOR_LOG_FORMAT`. The node resolver and daemon override variables apply to the built-in node unchanged (no `SCANTOR_BUILTIN_NODE_*` alias) |
+| env | `SCANTOR_URL=${SCANTOR_INTERNAL_URL}`, `SCANTOR_NODE_BUILTIN=true`, `SCANTOR_SECRET`, `SCANTOR_NODE_MAX_WORKERS=${SCANTOR_BUILTIN_NODE_MAX_WORKERS}`, `SCANTOR_NODE_DIND=${SCANTOR_BUILTIN_NODE_DIND}`, `SCANTOR_NODE_EGRESS_DENY`, `SCANTOR_NODE_PIDS_LIMIT`, `SCANTOR_NODE_SHM_SIZE`, `SCANTOR_NODE_NOFILE`, `SCANTOR_NODE_WORKER_LOG_MAX_SIZE`, `SCANTOR_NODE_WORKER_LOG_MAX_FILES`, `SCANTOR_NODE_IMAGE_RETENTION`, `SCANTOR_NODE_PULL_TIMEOUT`, `SCANTOR_NODE_DNS_MODE`, `SCANTOR_NODE_DNS_UPSTREAMS`, `SCANTOR_NODE_DNS_ROOT_SERVERS`, `SCANTOR_NODE_DNS_LOCAL_DOMAINS`, `SCANTOR_NODE_DNS_CACHE_SIZE`, `SCANTOR_NODE_DNS_MAX_LOOKUPS`, `SCANTOR_NODE_DNS_UPSTREAM_QPS`, `SCANTOR_NODE_DNS_AUTHORITATIVE_QPS`, `SCANTOR_NODE_OVERRIDES`, `SCANTOR_NODE_METRICS_HELPER`, `SCANTOR_LOG_LEVEL`, `SCANTOR_LOG_FORMAT`. The node resolver, daemon override and node metrics variables apply to the built-in node unchanged (no `SCANTOR_BUILTIN_NODE_*` alias) |
 
 ### 4.3 mongo
 
@@ -578,6 +580,7 @@ services:
       - SCANTOR_NODE_DNS_UPSTREAM_QPS=${SCANTOR_NODE_DNS_UPSTREAM_QPS}
       - SCANTOR_NODE_DNS_AUTHORITATIVE_QPS=${SCANTOR_NODE_DNS_AUTHORITATIVE_QPS}
       - SCANTOR_NODE_OVERRIDES=${SCANTOR_NODE_OVERRIDES}
+      - SCANTOR_NODE_METRICS_HELPER=${SCANTOR_NODE_METRICS_HELPER}
       - SCANTOR_LOG_LEVEL=${SCANTOR_LOG_LEVEL}
       - SCANTOR_LOG_FORMAT=${SCANTOR_LOG_FORMAT}
 
@@ -1436,6 +1439,7 @@ restart ([auth](auth.md)).
 | editors | `SCANTOR_EDITOR_MAX_RUNNING`, `SCANTOR_EDITOR_MEMORY_LIMIT`, `SCANTOR_EDITOR_CPUS`, `SCANTOR_EDITOR_PIDS_LIMIT`, `SCANTOR_EDITOR_IDLE_TIMEOUT` | [editor](editor.md) |
 | workspace helpers | `SCANTOR_HELPER_CONCURRENCY`, `SCANTOR_HELPER_CONCURRENCY_PER_USER`, `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_PIDS_LIMIT`, `SCANTOR_HELPER_TIMEOUT`, `SCANTOR_WORKSPACE_MAX_BYTES` | [editor](editor.md) §9; the per-user cap counts the helpers of one acting user across their personal and group workspaces, and the size cap applies to each workspace (every group workspace has its own) |
 | placement on full disks | `SCANTOR_NODE_MIN_FREE_DISK` | no new workers on a node below it; emergency image GC on the node |
+| node metrics history | `SCANTOR_NODE_METRICS_RETENTION`, `SCANTOR_NODE_LIVE_STATUS_INTERVAL` | one MongoDB document per node and new node metrics sample, expired by a TTL index after the retention (0 keeps none, [data model](data-model.md) §4.25); while an admin watches node metrics, every node reports at the live interval, so statuses and samples come more often for that minute ([nodes](nodes.md) §7.2) |
 | node resolver memory and threads | `SCANTOR_NODE_DNS_CACHE_SIZE` | the resolver container's memory limit is 2 × the cache + 768 MiB (with `GOMEMLIMIT` at 80 % of it): one cache size for the answer cache and one for zdns' delegation cache in mode `iterative`, which is sized from it; `PidsLimit 1024`, `GOMAXPROCS` ≤ 16; on the master it comes on top of the infrastructure ([nodes](nodes.md) §6.11.2). The answer cache counts the estimated memory of its answers, not their wire size (a single A answer about 512 bytes), so a size holds fewer answers than its byte count suggests ([nodes](nodes.md) §6.11.7) |
 | node resolver lookups | `SCANTOR_NODE_DNS_MAX_LOOKUPS`, `SCANTOR_NODE_DNS_UPSTREAM_QPS`, `SCANTOR_NODE_DNS_AUTHORITATIVE_QPS` | lookups in flight per node (one client address starts at most a quarter of them and waits for at most half), queries per second to each upstream or authoritative server, and 64 queries per lookup; beyond them a query gets SERVFAIL at once instead of piling up. One client address holds at most 32 of the resolver's 1024 client TCP connections ([nodes](nodes.md) §6.11.7) |
 
@@ -1532,6 +1536,7 @@ configure:
 | client addresses | the default port driver (`builtin`) of RootlessKit makes every connection come from one internal address, so all users share the per-IP authentication rate limits and logs show no client IP, and every visitor of the disclaimer page shares one submission limit. The `slirp4netns` port driver (or the `pasta` network driver) keeps source addresses: `DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=slirp4netns` in the environment of the user's `docker.service`; or serve the disclaimer page through the tunnel, which carries the client address in `X-Forwarded-For` (§10.3) |
 | egress deny list | the netpol helper finds no `DOCKER-USER` chain in the daemon's network namespace, so `egressDenyApplied` stays `false` ([nodes](nodes.md) §9.2); block the cloud metadata ranges in the host's firewall |
 | opt-out table | with `--detach-netns` the netpol helper does not see the worker bridges either, so the built-in node reports `info.optOut` `failed` with `bridgeNotFound` while an address is opted out ([nodes](nodes.md) §9.4): `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` (as for the node resolver below) fixes it. Until then, with `SCANTOR_OPT_OUT_ENFORCEMENT=strict`, placement skips the node and test runs fail after their wait; `bestEffort` keeps scanning without the table (§10.3) |
+| node metrics | the stats API reports a worker's usage only for the cgroup v2 controllers delegated to the user: systemd delegates only `memory` and `pids` by default, so the workers' CPU usage stays absent until a drop-in for `user@.service` sets `Delegate=cpu cpuset io memory pids` (and with cgroup v1 there is none at all). The metrics helper shares the namespace host-network containers get: with `--detach-netns` the host's own interfaces (all of the host's traffic), with `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` RootlessKit's namespace, whose interface carries the traffic of this engine's containers only ([nodes](nodes.md) §6.13.4) |
 | node resolver | current `dockerd-rootless.sh` starts RootlessKit with `--detach-netns`: host-network containers then join dockerd's own namespace, which does not hold the worker bridges, so the built-in node's resolver cannot bind the `scantor-sandbox` gateway (`failed`, `bindUnavailable`) and workers keep Docker's DNS. To use the resolver, set `DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false` in the environment of the user's `docker.service` (as for the port driver above) and restart it; host-network containers then share RootlessKit's namespace with the bridges. Otherwise set `SCANTOR_NODE_DNS_MODE=disabled` to skip it ([nodes](nodes.md) §6.11.1) |
 | data on NFS | the network filesystem refuses `chown` from rootless containers: `data-init` (§4.9) makes the MongoDB, RabbitMQ and RustFS directories world-writable, and the `prepare` helper does the same for the roots of workspaces and editor homes, whose user and group directories then get mode 0755 ([editor](editor.md) §9.4). Keep every such directory below a parent that only the deploying user can enter (`chmod 700`), or keep the data in named volumes, which live in the user's Docker data root (`~/.local/share/docker`). MongoDB and RabbitMQ are not meant for network filesystems anyway (§5.1). |
 
@@ -1702,6 +1707,9 @@ Node-side requirements of the node resolver ([nodes](nodes.md) §6.11):
 A node that cannot meet these still resolves names: whenever its resolver is not `ready`, new workers use Docker's
 DNS (the host's nameservers), so the resolver is never a single point of failure for them.
 
+The node metrics need nothing more of the node host: the metrics helper binds no port and connects nowhere, and the
+daemon sends its samples with the status it sends anyway ([nodes](nodes.md) §6.13).
+
 Master-side prerequisites for remote nodes:
 
 | Need | Traefik mode | Without Traefik (private network only) |
@@ -1765,6 +1773,11 @@ table is the complete metric catalogue; other documents ([queue](queue.md) §6.1
 | `scantor_node_resolver_ready` | gauge | `node` | 1 while the node resolver is `ready`, else 0 ([nodes](nodes.md) §6.11.5) |
 | `scantor_node_resolver_qps` | gauge | `node` | queries per second the node resolver answers, as last reported |
 | `scantor_node_resolver_cache_hit_ratio` | gauge | `node` | cache hits / queries of the node resolver since it started |
+| `scantor_node_cpu_usage_ratio`, `scantor_node_load1` | gauge | `node` | CPU time in use (0–1) and the one-minute load average of an online node's host, as its daemon last reported them in its node metrics ([nodes](nodes.md) §6.13) |
+| `scantor_node_memory_total_bytes`, `scantor_node_memory_available_bytes` | gauge | `node` | memory of an online node's host, as last reported |
+| `scantor_node_disk_total_bytes` | gauge | `node` | size of an online node's Docker storage filesystem, as last reported |
+| `scantor_node_network_receive_bytes_per_second`, `scantor_node_network_transmit_bytes_per_second` | gauge | `node` | host network rates of an online node, as last reported (absent without its metrics helper) |
+| `scantor_node_workers_cpu_cores`, `scantor_node_workers_memory_bytes` | gauge | `node` | CPU cores and memory the worker containers of an online node use, as last reported |
 | `scantor_node_opt_out_applied` | gauge | `node` | 1 while an online node enforces the current opt-out list (its `info.optOut` is `applied` with a revision at least the required one, or nothing is required), whatever `SCANTOR_OPT_OUT_ENFORCEMENT` says, else 0 ([nodes](nodes.md) §9.4) |
 | `scantor_opt_out_requests` | gauge | `state` (`pending`, `approved`, `rejected`) | opt-out requests by state |
 | `scantor_opt_outs` | gauge | `kind` (`ip`, `cidr`, `domain`, `asn`) | opt-outs by kind |
@@ -1777,6 +1790,13 @@ table is the complete metric catalogue; other documents ([queue](queue.md) §6.1
 | `scantor_http_requests_total` | counter | `method`, `route` (route pattern, never the raw path), `status` | API traffic |
 | `scantor_http_request_duration_seconds` | histogram | `method`, `route` | API latency |
 | `scantor_registry_gc_last_success_timestamp_seconds` | gauge | – | registry GC (§14.1) |
+
+The node metrics families re-export what each node daemon measured about its host and its workers and sent with its
+latest status ([nodes](nodes.md) §6.13), for online nodes with a valid report and only for the values the daemon
+measured, so an operator's Prometheus and Grafana chart every node without reaching the nodes. Inside scantor the
+dashboard shows the same numbers: the node canvas and a node's metrics card read the node metrics history, kept for
+`SCANTOR_NODE_METRICS_RETENTION`, and while they are open every node reports at the live interval
+`SCANTOR_NODE_LIVE_STATUS_INTERVAL` ([api](api.md) §4.17, [nodes](nodes.md) §7.2).
 
 The registry metrics (`registry:5001/metrics`) are reachable only inside the `scantor` network; a future
 monitoring profile scrapes them. RabbitMQ runs without its Prometheus plugin (§4.4); the orchestrator's
@@ -1796,6 +1816,9 @@ monitoring profile scrapes them. RabbitMQ runs without its Prometheus plugin (§
 - The node resolver logs in the node daemon's level and format to Docker's `local` driver (10 MiB × 3 files):
   one line with its stats every 60 s, its start, binds and checks, never a line per query below `debug`. Read it
   with `docker logs scantor-dns-<nodeId>-<hash12>` on the node host ([nodes](nodes.md) §6.11.8).
+- The metrics helper logs nothing but its samples, one JSON line every 2 s, to Docker's `local` driver (1 MiB × 2
+  files), where the node daemon reads them ([nodes](nodes.md) §6.13.2); `docker logs --tail 1 scantor-metrics-<nodeId>`
+  shows the newest. The node daemon logs its problems with the node metrics once per change.
 - `/api/health` (public) reports the component status for load balancers and uptime checks.
 
 ## 14. Maintenance recipes
@@ -1928,6 +1951,8 @@ API keys and remote node tokens survive, because they are stored as hashes.
 | the orchestrator exits: `SCANTOR_DISCLAIMER_URL must have another host name than …` | the disclaimer host name equals another host name of the master (often `localhost` in development) | use a host name of its own, in development `http://disclaimer.localhost:3002` (§10.3) |
 | every visitor hits the submission limit; the orchestrator warned about `SCANTOR_TRUST_PROXY=false` | behind Traefik the page sees Traefik's address for every visitor (or rootless Docker's builtin port driver hides addresses) | set `SCANTOR_TRUST_PROXY=true`, or serve the page through the tunnel (§10.1, §10.3) |
 | scans stay pending with `optOutNotApplied`, test runs fail with "the opt-out list is not enforced on the built-in node" | `SCANTOR_OPT_OUT_ENFORCEMENT=strict` and the nodes do not report the required revision (`scantor opt-outs blocklist`): rootless Docker with a detached network namespace (`bridgeNotFound`), no `nf_tables` (`nftFailed`), or daemons of the previous minor version | fix the nodes ([nodes](nodes.md) §9.4, §13), upgrade them, or set `bestEffort` (§10.3) |
+| a node's metrics have no network section and `metrics.helper` is `failed` | the metrics helper cannot be created (`noImage`: the daemon is not a container of the engine it controls; `createFailed`, `startFailed`), keeps exiting (`exited`) or stopped sampling (`stale`, `unreadable`) | the daemon log names the cause; `docker logs` and `docker inspect` of `scantor-metrics-<nodeId>` on the node host ([nodes](nodes.md) §6.13.3) |
+| a rootless node reports no CPU usage (or no usage at all) of its workers | the user's cgroup lacks delegated controllers (only `memory` and `pids` by default), so the stats API returns zeros | a drop-in for `user@.service` with `Delegate=cpu cpuset io memory pids` (§10.1) |
 | workers see lookup timeouts and SERVFAIL at high query rates, the kernel log says `nf_conntrack: table full, dropping packet`, or `info.resolver.stats.conntrackUsed` approaches 1 | Docker's embedded DNS opens a new socket for every forwarded query, so every lookup of a worker creates a connection-tracking entry on the host that lives about 30 s (UDP); with a table of 262144 entries that is about 8700 new lookups per second for the whole host, A and AAAA counting twice, next to the workers' own connections | raise the table: `sysctl -w net.netfilter.nf_conntrack_max=1048576` (persist it in `/etc/sysctl.d/`; about 300 bytes of kernel memory per entry), optionally `net.netfilter.nf_conntrack_udp_timeout=10`; raise `net.core.rmem_max` (the resolver asks for up to 4 MiB of receive buffer) for bursts; lower `processes` or spread the scan over more nodes |
 
 ## 16. Decisions made in this document
@@ -1998,6 +2023,11 @@ fixed subdomains of 14, are flagged for lead review:
     attached to `scantor-sandbox`, whose bridge carries the built-in node's opt-out table, and its own outbound
     traffic must never depend on the order in which Docker picks a default route. The netpol helper needs
     `nftables` in the scantor image; no service, volume or data-location variable is added.
+20. **The metrics helper is no compose service** ([architecture](architecture.md) D31): the node daemon creates it from
+    its own image on every node, the built-in one included, so the master's compose files gain only the variable
+    `SCANTOR_NODE_METRICS_HELPER` of the `node` service, and remote nodes need no change of their join command. It
+    binds no port, so no port, router or firewall rule is added, and it goes with its daemon, so `docker compose down`
+    removes it too.
 
 ## 17. Backbone change requests (written here as if applied)
 

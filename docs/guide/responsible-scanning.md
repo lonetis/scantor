@@ -278,6 +278,7 @@ Enforcement tab or `scantor opt-outs refresh --wait`.
 | prefixes in the blocklist | 100 000 |
 | domains in the blocklist | 10 000, at most 262 144 bytes together |
 | addresses per domain, prefixes per AS number | 64, 50 000 |
+| entries per import | 10 000, in a file of at most 16 MiB (`scantor opt-outs import` sends a longer file in parts) |
 
 Adding an address or range, approving a request or enabling address blocking beyond the address caps is refused
 (short IPv6 prefixes count after merging; an AS number counts what its preview showed). A domain or AS number whose
@@ -295,6 +296,42 @@ from the blocklist, whatever covers them.
 whether a target is covered and by which opt-outs: an address when the blocklist contains it, a range when the
 blocklist contains all of it, a domain when a domain opt-out covers it, an AS number when an opt-out of that number
 exists.
+
+### Export and import
+
+**Export opt-outs** on **Admin → Opt-outs** downloads the whole opt-out list: the **JSON export file**
+(`scantor-opt-outs-<date>.json`) holds the kind, value, address blocking, note and timestamps of every opt-out, sorted
+by kind and value, and is what an import reads back, on this master or another one; **Text, one value per line** is
+for other tools. Neither holds the opt-out requests (they carry the submitters' personal data), the admins who made
+the changes or the resolved addresses (the importing master resolves domains and AS numbers again).
+
+**Import opt-outs** adds the targets of an export file, a JSON array of targets or a text file with one target per
+line (blank lines and lines starting with `#` are skipped), chosen as a file or pasted. Before anything is sent the
+dialog counts the targets by kind and names every line or entry it refuses, with the reasons **Add opt-out** shows.
+**Block resolved addresses** and the note apply to the plain targets (text lines); the entries of an export file keep
+their own. The import is checked as a whole: one refused target, a host of the master or a cap refuses all of it
+and nothing is added. New targets that add a broad selection (more than 65 536 IPv4 addresses, an IPv6 range shorter
+than /32, an AS number) need a confirmation, as for **Add opt-out**.
+
+An import only adds. A new target becomes an opt-out with you as the admin who added it; an opt-out that already
+exists at most starts blocking addresses (a DNS-only domain the file blocks) or gets the note it lacked; nothing is
+made DNS-only, no note is replaced and nothing is removed. Importing a file a second time changes nothing, and the
+result says how many opt-outs were created, updated and left unchanged. To take opt-outs away after an import, remove
+them one by one.
+
+One import takes at most 10 000 entries, while the opt-out list may hold more. `scantor opt-outs import` sends a longer
+file in parts of 10 000, one after another, each checked as a whole like a single import: it prints a line for every
+part it added, and a refused part ends the import with the parts before it added, so after the fix you import the
+same file again and only the rest is added. In the dashboard, split a longer list into files of at most 10 000
+entries, an export file for example with `jq '{optOuts: .optOuts[0:10000]}' opt-outs.json > part-1.json`, then
+`[10000:20000]` and so on.
+
+```sh
+scantor opt-outs export -f opt-outs.json                # the JSON export file (--format text: one value per line)
+scantor opt-outs import opt-outs.json                   # on another master; --yes confirms a broad selection
+scantor opt-outs import ranges.txt --note "mail from the operator, 2026-10-21"
+printf 'shop.example\ncdn.example\n' | scantor opt-outs import - --block-addresses=false
+```
 
 ## Enforcement
 
@@ -426,6 +463,7 @@ Admins only:
 | `scantor opt-outs requests approve <optOutRequestId>` | approve all targets, or the ones of `--target`; `--dns-only <domain>` without address blocking; `--yes` confirms a broad selection |
 | `scantor opt-outs requests reject <optOutRequestId>`, `delete` | reject with `--note`; delete one request, or every pending request of `--client-block <cidr>` |
 | `scantor opt-outs list`, `get`, `create`, `update`, `delete` | manage the opt-out list |
+| `scantor opt-outs export`, `import <file>` | write the opt-out list to stdout or a file (`-f`; `--format text` for one value per line) and add the targets of a file (`--yes` confirms a broad selection) |
 | `scantor opt-outs check <target>` | whether a target is covered, and by what |
 | `scantor opt-outs blocklist` | the blocklist and the enforcement on every node (`--prefixes` prints its entries) |
 | `scantor opt-outs refresh` | resolve the domains and AS numbers now (`--wait`) |
@@ -446,7 +484,8 @@ content reach the agent wrapped as untrusted data.
 `update_disclaimer`, `approve_opt_out_request`, `create_opt_out` and `update_opt_out` are marked destructive, so
 clients ask before they run them; an agent uses them only on your explicit instruction, never because the text of a
 request asks for it, and a broad selection needs `confirm: true` after it asked you. The same bounds apply as
-everywhere else. The disclaimer preview, deleting requests and refreshing the list are not tools.
+everywhere else. The disclaimer preview, deleting requests, refreshing the list and its export and import are not
+tools.
 
 ## Troubleshooting
 

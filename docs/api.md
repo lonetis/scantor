@@ -33,7 +33,7 @@ the system context is in [architecture](architecture.md).
 | `x-admin-only` | boolean | when true | `true` iff `x-scantor-scope` is `admin`; hides the tool from non-admin MCP sessions and requires OAuth scope `scantor:admin` |
 | `x-read-only` | boolean | when true | a non-GET operation without side effects (`queryAnalyses`, `aggregateAnalyses`, `estimateTemplate`, `scriptRuntimeStreamAnalyses`, `scriptRuntimeAggregate`, `previewDisclaimer`, `checkOptOut`); MCP marks it read-only and allows it with scope `scantor:read`, unless it is also `x-admin-only` (`checkOptOut` still needs `scantor:admin`; `previewDisclaimer` is no MCP tool) |
 | `x-session-only` | boolean | when true | only a browser session may call the operation; API keys (both configurations) and MCP get 403 `sessionRequired`. Enforced centrally by the auth middleware's operation registry ([auth](auth.md) §5.4). Set on `setAccountPassword`, `removeAccountPassword`, `createApiKey`, `createToolsSession` |
-| `x-destructive` | boolean | when true | a non-`DELETE` operation that discards work or data or revokes access; MCP sets `destructiveHint` from it ([mcp](mcp.md) §4.2). Set on `cancelScan`, `cancelTestRun`, `cancelScriptRun`, `banUser`, `rotateNodeToken`, the five move operations (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`: they revoke the access of the old space's members, §5.4), and `updateDisclaimer`, `approveOptOutRequest`, `createOptOut` and `updateOptOut` (they change the public page or add coverage that blocks every worker of the master from reaching the targets, §4.24, §4.25) (`revokeNodeToken`, `deleteOptOut` and the opt-out request deletes are `DELETE`s and destructive by method) |
+| `x-destructive` | boolean | when true | a non-`DELETE` operation that discards work or data or revokes access; MCP sets `destructiveHint` from it ([mcp](mcp.md) §4.2). Set on `cancelScan`, `cancelTestRun`, `cancelScriptRun`, `banUser`, `rotateNodeToken`, `updateScanNodeAllocations` (it drains the runners above a lowered scan node limit and, when a node allocation grows or moves, the floating runners beyond the floating budget, §4.13), the five move operations (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`: they revoke the access of the old space's members, §5.4), and `updateDisclaimer`, `approveOptOutRequest`, `createOptOut`, `updateOptOut` and `importOptOuts` (they change the public page or add coverage that blocks every worker of the master from reaching the targets, §4.24, §4.25) (`revokeNodeToken`, `deleteOptOut` and the opt-out request deletes are `DELETE`s and destructive by method) |
 
 - `operationId`: camelCase, verb first (`list…`, `get…`, `create…`, `update…`, `delete…`, `start…`,
   `pause…`, `approve…`, `reject…`, `check…`, `refresh…`, `preview…`, …), unique across the document.
@@ -204,8 +204,9 @@ task's space (§4.13).
   CLI escapes every path segment (`url.PathEscape`) and adds that hint to a 400 or 404 that did not come from scantor
   for a path with `%2F`.
 - Query parameters: booleans `true`/`false`, integers in decimal, lists comma-separated.
-- Body caps: `SCANTOR_MAX_REQUEST_BYTES` for every JSON body (413 `payloadTooLarge`); streaming routes have
-  their own cap (task and script upload `SCANTOR_TASK_MAX_PACK_BYTES`, list upload `SCANTOR_MAX_UPLOAD_BYTES`); machine
+- Body caps: `SCANTOR_MAX_REQUEST_BYTES` for every JSON body (413 `payloadTooLarge`), except an import of the
+  opt-out list (`POST /api/opt-outs/import`: 16 MiB, or `SCANTOR_MAX_REQUEST_BYTES` when that is larger, room for its
+  10 000 entries with notes); streaming routes have their own cap (task and script upload `SCANTOR_TASK_MAX_PACK_BYTES`, list upload `SCANTOR_MAX_UPLOAD_BYTES`); machine
   routes: `/api/runtime/*` 1 MiB, `/api/script-runtime/*` 1 MiB except `finish` and `checkpoint`
   (`max(1 MiB, SCANTOR_MAX_RESULT_BYTES) + 128 KiB`), `/api/node/status` and `/api/node/workers/*/logs` 2 MiB; protocol routes, most of
   them reachable without a credential: `/api/auth/*`, `/api/registry/token`, `/mcp` and the root `/.well-known/*`
@@ -250,7 +251,7 @@ its refused prefixes answer `notFound`.
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `validationFailed` | 400 | request body/query/params rejected by the zod schema, a value outside a bound of the addressed resource (a file `offset` beyond its size), more than one space selector (§1.3), or a restart of another user's script run without its secrets (§4.21); `details.issues` |
+| `validationFailed` | 400 | request body/query/params rejected by the zod schema, a value outside a bound of the addressed resource (a file `offset` beyond its size), more than one space selector (§1.3), or a restart of another user's script run without its secrets (§4.21); `details.issues` (an import of the opt-out list: at most 100 of them, `details.issueCount` counts all, §4.25) |
 | `badRequest` | 400 | malformed JSON or contradictory parameters |
 | `queryRejected` | 400 | forbidden operator or stage in a query, aggregation or export filter, or a sort that exceeds limits; `details.path` |
 | `passkeysDisabled` | 400 | passkey flow requested while passkeys are disabled |
@@ -285,7 +286,7 @@ its refused prefixes answer `notFound`.
 | `payloadTooLarge` | 413 | body cap exceeded, or a workspace helper cap (files, bytes, workspace size); `details: {limit, actual?}` |
 | `unsupportedMediaType` | 415 | |
 | `configInvalid` | 422 | task/scan/analysis config rejected by the revision schema; `details.issues: [{path, message}]` (JSON pointers) |
-| `confirmationRequired` | 422 | estimated analyses above `SCANTOR_SCAN_CONFIRM_THRESHOLD` (`details: {expectedTotal, threshold}`), an MCP script run over all analyses without `settings.limit` (`details: {scans: [{id, name, analyses}], packSha256}`), or an opt-out selection that adds an AS number, more than 65 536 IPv4 addresses or an IPv6 prefix shorter than /32 (`createOptOut`, `approveOptOutRequest`; `details: {ipv4Addresses, ipv6Prefixes, asns}`); retry with `confirm: true` |
+| `confirmationRequired` | 422 | estimated analyses above `SCANTOR_SCAN_CONFIRM_THRESHOLD` (`details: {expectedTotal, threshold}`), an MCP script run over all analyses without `settings.limit` (`details: {scans: [{id, name, analyses}], packSha256}`), or an opt-out selection that adds an AS number, more than 65 536 IPv4 addresses or an IPv6 prefix shorter than /32 (`createOptOut`, `approveOptOutRequest`, `importOptOuts`; `details: {ipv4Addresses, ipv6Prefixes, asns}`); retry with `confirm: true` |
 | `scanTooLarge` | 422 | estimate above `SCANTOR_MAX_ANALYSES_PER_SCAN`; `details: {expectedTotal, max}` |
 | `manifestInvalid` | 422 | uploaded or imported folder has no valid `scantor.yaml` (a script upload: `scantor-script.yaml`); `details.errors: BuildError[]` |
 | `invalidPath` | 422 | upload/write path rule violated; `details.path` |
@@ -384,11 +385,14 @@ space fields.
 | `RevisionSummary` | `revisions` | `{id, number, ref, state, source.kind, source.packSha256, privileged, errorsCount, createdAt, finishedAt}` (`ref` qualified like `Revision.ref`) |
 | `TestRun` | `testRuns` | + space fields (the task's space); − `secrets`, `uploadIds`, keys; + `analyses: TestRunAnalysis[]` (when requested); `userId` = starter |
 | `TestRunAnalysis` | `testRunAnalyses` | as `Analysis` without round/worker fields |
-| `Scan` | `scans` | + space fields; − `secrets`; + `progress {scheduled, terminal, total, percent, etaSeconds}`, `workers {desired, active, pending, byState}`; `revision.ref` is qualified while the scan's task is a group task (named by the task's current group, which may differ from the scan's space), but only for a caller who can access the task's space (admins always): for anyone else it is the bare `<task>@<n>`, so a scan never names a group the caller is not a member of; `userId` = starter (of a restart clone: the restarter) |
+| `Scan` | `scans` | + space fields; − `secrets`; + `progress {scheduled, terminal, total, percent, etaSeconds}`, `workers {desired, active, pending, byState}`; `nodeAllocations` always an array (empty without any) of `{nodeId, nodeName, workers, maxWorkers}`, sorted by node id, `nodeName` null for a deleted node ([nodes](nodes.md) §12.9; every reader of the scan sees them); `revision.ref` is qualified while the scan's task is a group task (named by the task's current group, which may differ from the scan's space), but only for a caller who can access the task's space (admins always): for anyone else it is the bare `<task>@<n>`, so a scan never names a group the caller is not a member of; `userId` = starter (of a restart clone: the restarter) |
 | `ScanSummary` | `scans` | `{id, userId, groupId, group, ownerId, name, task, revision {id, number, ref}, state, stateReason, settings.workers, settings.processes, progress, stats, conditionsCount, createdAt, completedAt}` (`userId` = creator; `ref` as in `Scan`) |
 | `Analysis` | `analyses` | `id` = `_id`; `files[].key` omitted; secrets masked |
 | `Worker` | `workers` | − `spec.specHash`; + `node {id, name}`, + `scan {id, name}` |
-| `Node` | `nodes` | − `tokenHash`, `instance.id`, `daemonOverrides`; `daemonConfig` → `NodeDaemonConfig` (only from `getNode`, the daemon overrides routes and `listNodes` with `include=daemonConfig`; absent otherwise, also from `createNode`, `updateNode`, `rotateNodeToken` and `revokeNodeToken`; null when no daemon of the current instance reported a valid one); + `activeWorkers`. `info.resolver` (the node resolver's report, [nodes](nodes.md) §6.11.5) is always included; it is absent until a daemon that runs a node resolver reported it, and its `stats` carry `optOutDomains` and `blocked`. `info.optOut` (`NodeOptOutReport`) is always included too: absent until a daemon that enforces opt-outs reported it (a previous-minor daemon never does), null when its report was invalid. `maxWorkers` is the admin worker limit; `info.maxWorkers` is the daemon's value, a daemon override included |
+| `Node` | `nodes` | − `tokenHash`, `instance.id`, `daemonOverrides`; `daemonConfig` → `NodeDaemonConfig` (only from `getNode`, the daemon overrides routes and `listNodes` with `include=daemonConfig`; absent otherwise, also from `createNode`, `updateNode`, `rotateNodeToken` and `revokeNodeToken`; null when no daemon of the current instance reported a valid one); + `activeWorkers`. `info.resolver` (the node resolver's report, [nodes](nodes.md) §6.11.5) is always included; it is absent until a daemon that runs a node resolver reported it, and its `stats` carry `optOutDomains` and `blocked`. `info.optOut` (`NodeOptOutReport`) is always included too: absent until a daemon that enforces opt-outs reported it (a previous-minor daemon never does), null when its report was invalid. `maxWorkers` is the admin worker limit; `info.maxWorkers` is the daemon's value, a daemon override included. + `metrics` (`NodeMetrics`, always present): the latest node metrics, null until a daemon that measures them reported and while its last report was invalid; never the history (`getNodeMetrics`) |
+| `NodeMetrics` | `nodes.metrics` | the node metrics of the daemon's latest status ([nodes](nodes.md) §6.13) without the format version `v`: `{at, receivedAt, windowMs?, cpu?, load?, memory?, disk?, network?, workers?, helper?}`; a section or key the daemon did not measure is absent (an older daemon, a setup that hides it, the first sample without rates); `at` is the sample time on the daemon's clock, `receivedAt` the master's time of the status; `helper.error` only when set |
+| `NodeMetricsPoint` | `nodeMetrics`, averaged | `{at, cpuUsage, load1, memoryUsedBytes, memoryTotalBytes, diskUsedBytes, diskTotalBytes, rxBytesPerSec, txBytesPerSec, workersCpuCores, workersMemoryBytes, activeWorkers}`: the average of the history samples of one time step that starts at `at`, each null where no sample of the step knew it; bytes and rates are whole numbers, `cpuUsage` has 4 decimals, `workersCpuCores` 3, `load1` and `activeWorkers` 2 |
+| `NodeOverview` | `nodes`, `nodeMetrics`, `workers`, `scans`, the worker metrics in memory, the master's Docker engine | §4.17 |
 | `NodeDaemonConfig` | `nodes.daemonConfig` + `nodes.daemonOverrides` of the current instance | `{values, sources, warnings, overrides, overridesRev, appliedOverridesRev, pending, rejected, overriddenBy, overriddenAt, reportedAt}`: the daemon's report ([nodes](nodes.md) §6.12.1; `sources` and `rejected` mirror the structure of `values`), `overrides` = the override values (`{}` when none; `dns` nested), `overridesRev` = their `rev` (0 when none), `pending` = `appliedOverridesRev < overridesRev`, `overriddenBy`/`overriddenAt` = `updatedBy`/`updatedAt` of the overrides (null when none). Secrets are never part of it |
 | `Export` | `exports` | + space fields (the scan's space); − `key`; + `download {url, expiresAt}` when `ready`; `userId` = requester |
 | `Bundle` | `bundles` | + space fields (the task's space); − `userId`, `taskId`, `taskName`, `key`, `fileName`, `jobId`, `updatedAt`; `revisionId`, `revisionNumber` → `revision {id, number, ref}` (`ref` qualified for a group task; `image`, `download.fileName` and `commands` never name the group); + `download {url, expiresAt, fileName}` when `ready` (presigned anew on every representation), + `commands {load, run, describe}` |
@@ -417,6 +421,8 @@ space fields.
 | `OptOutRequest` | `optOutRequests` | + `expiresAt` (derived: `decidedAt + SCANTOR_OPT_OUT_REQUEST_RETENTION_DAYS`; null while pending or while the retention is 0); + `optOuts: OptOutSummary[]` (the opt-outs of `optOutIds` that still exist, in that order; one read per page or document); `targets[].preview` null until the preview job ran, without `shortIpv6Prefixes`; `decidedBy` = admin id |
 | `OptOutBlocklist` | `meta` `optOutBlocklist` + nodes | `{revision, requiredRevision, sha256, enforcement, gating, empty, counts, pendingRequests, compiledAt, refreshedAt, error, refresh, nodes, prefixes?}`: `enforcement` = `SCANTOR_OPT_OUT_ENFORCEMENT`; `gating` = strict and `requiredRevision` ≠ null (placement and test runs wait for enforcing nodes); `empty` = no prefixes and no domains (nodes remove their table); `counts.excluded` = domain and AS-number opt-outs a cap left out; `pendingRequests` = pending opt-out requests; `refresh` = the active `optOutRefresh` job (`JobRef`) or null; `nodes` = every node that is not revoked, by name, as `{id, name, builtIn, state, enforcing, current, optOut, dnsDomains}` with `enforcing` = the node's report enforces `requiredRevision` (`state` `applied`, `revision` ≥ `requiredRevision`; always true while it is null), whatever the mode, `current` = the report's `revision` equals `revision`, `optOut` = `NodeOptOutReport` or null (a daemon that does not report it), `dnsDomains` = its resolver's `stats.optOutDomains` (null without a resolver report); `prefixes` `{v4, v6, domains}` only with `?prefixes=true`; − `entriesRev`, `compiledEntriesRev`, `lastRequestEventAt`. A missing document reads as revision 0, `requiredRevision` null, the empty list's `sha256`, `empty` true, counts 0 |
 | `OptOutCheck` | computed | `{target: {kind, value}, covered, matches: [{optOutId, kind, value, via}], blocklistRevision}` (§4.25) |
+| `OptOutExportFile` | `optOuts` | `{format: "scantor-opt-outs", version: 1, exportedAt, count, optOuts: [{kind, value, blockAddresses, note, createdAt, updatedAt}]}` sorted by kind and value: what an import needs, − `id`, `optOutRequestId`, `createdBy`, `updatedBy`, `resolution` (they belong to this master or are resolved again) |
+| `OptOutImportResult` | computed | `{created, updated, unchanged, items: [{id, kind, value, outcome}]}`: one item per target in input order (entries of one target merged), `outcome` `created`, `updated` (address blocking turned on or a missing note filled) or `unchanged` |
 | `ScanSettings`, `ScantorError`, `FileRef`, `BuildError`, `Description` | [data model](data-model.md) §4 | identical |
 
 `Task`:
@@ -540,6 +546,10 @@ A failed revision has `"state": "failed"`, `"image": null` and for example
   "secretPaths": { "taskConfig": ["/apiKey"], "scanConfig": [], "analysisConfig": [], "result": [] },
   "uploadIds": [],
   "settings": { "workers": 4, "processes": 2, "timeoutMs": 300000, "maxAttempts": 3, "backoff": { "initialMs": 5000, "factor": 2, "maxMs": 600000, "jitter": true }, "resources": { "cpus": 1, "memoryMiB": 512 }, "maxAnalysesPerProcess": 1000, "nodeSelector": { "pool": "shared", "labels": {} }, "privileged": false },
+  "nodeAllocations": [
+    { "nodeId": "2d9e4f1a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", "nodeName": "scan-eu-1", "workers": 2, "maxWorkers": null },
+    { "nodeId": "8f1e2d3c-4b5a-4c6d-9e7f-0a1b2c3d4e5f", "nodeName": "scan-us-1", "workers": null, "maxWorkers": 0 }
+  ],
   "round": 1,
   "scheduling": { "state": "running", "confirmed": 42000, "tailHash": "sha256:9b1c…", "epoch": 1, "restarts": 0, "resolved": { "schedule": { "template": "tranco", "scanConfig": { "list": "262W9", "subdomains": false, "offset": 0, "limit": 100000 }, "provenance": { "listId": "262W9", "date": "2026-10-20", "sourceUrl": "https://tranco-list.eu/download/262W9/100000", "sha256": "77aa…", "fetchedAt": "2026-10-21T10:00:03.120Z" }, "expectedTotal": 100000, "at": "2026-10-21T10:00:03.500Z" } }, "error": null, "startedAt": "2026-10-21T10:00:02.000Z", "checkpointAt": "2026-10-21T10:05:00.000Z", "doneAt": null },
   "stats": { "pending": 0, "retrying": 17, "succeeded": 39811, "failed": 102, "lost": 0, "cancelled": 0, "expectedTotal": 100000, "ratePerMin": 8100, "recountedAt": "2026-10-21T10:05:00.000Z" },
@@ -1019,6 +1029,35 @@ opt-outs whose `resolution.excluded` is set. `pendingRequests` is the cheap coun
 }
 ```
 
+`OptOutExportFile` (`exportOptOuts`, `format=json`; `importOptOuts` takes its `optOuts` as they are):
+
+```json
+{
+  "format": "scantor-opt-outs",
+  "version": 1,
+  "exportedAt": "2026-10-22T07:30:00.000Z",
+  "count": 2,
+  "optOuts": [
+    {"kind": "cidr", "value": "192.0.2.0/24", "blockAddresses": true, "note": null, "createdAt": "2026-10-21T09:10:00.000Z", "updatedAt": "2026-10-21T09:10:00.000Z"},
+    {"kind": "domain", "value": "example.org", "blockAddresses": false, "note": "approved after a mail from the operator", "createdAt": "2026-10-21T09:10:00.000Z", "updatedAt": "2026-10-21T11:02:00.000Z"}
+  ]
+}
+```
+
+`OptOutImportResult` (`importOptOuts`):
+
+```json
+{
+  "created": 1,
+  "updated": 1,
+  "unchanged": 0,
+  "items": [
+    {"id": "5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d", "kind": "cidr", "value": "192.0.2.0/24", "outcome": "created"},
+    {"id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d", "kind": "domain", "value": "example.org", "outcome": "updated"}
+  ]
+}
+```
+
 ## 3. Better-auth endpoints (not in OpenAPI)
 
 better-auth is mounted at `/api/auth/*` (catch-all handler) with discovery at the origin root. Only these
@@ -1273,6 +1312,7 @@ built-in node enforces that revision on `scantor-egress`, at most 120 s, and the
 | `name` | string ≤ 100 | optional label |
 | `taskConfig`, `scanConfig` | object | validated with defaults against the revision schemas (422 `configInvalid`); referenced uploads must lie in the scan's space (404) |
 | `settings` | partial `ScanSettings` without `privileged` | merged over the revision's `settingsDefaults` |
+| `nodeAllocations` | `NodeAllocationInput[]` (≤ 64, one per node) | admins only (403 `adminRequired` for anyone else, before the revision is resolved; an empty list is accepted): the scan's node allocations and scan node limits, `{nodeId, workers? (1 … 100 000), maxWorkers? (0 … 100 000)}` with at least one value ([nodes](nodes.md) §12.9); checked against the merged settings and the revision at step 8 of §5.1 |
 | `confirm` | boolean | required `true` when the estimate exceeds `SCANTOR_SCAN_CONFIRM_THRESHOLD` |
 
 | Operation | operationId | Scope | MCP | Request | Response |
@@ -1282,10 +1322,11 @@ built-in node enforces that revision on `scantor-egress`, at most 120 s, and the
 | `GET /api/scans/{scanId}` | `getScan` | owner | **yes** | `?wait` | `Scan` (tombstones are returned with `state: "deleted"` until purged) |
 | `POST /api/scans/{scanId}/pause` | `pauseScan` | owner | **yes** | – | `Scan`; 409 `invalidState` |
 | `POST /api/scans/{scanId}/resume` | `resumeScan` | owner | **yes** | – | `Scan`; 403 `privilegedNotAllowed`; 409 `invalidState`, `revisionUnavailable` |
-| `POST /api/scans/{scanId}/scale` | `scaleScan` | owner | **yes** | `{workers?, processes?}` (at least one) | `Scan`; 409 `invalidState` (allowed in `creating`, `running`, `paused`) |
+| `POST /api/scans/{scanId}/scale` | `scaleScan` | owner | **yes** | `{workers?, processes?}` (at least one) | `Scan`; 400 `validationFailed` at `workers` below the sum of the scan's node allocations; 409 `invalidState` (allowed in `creating`, `running`, `paused`) |
+| `PATCH /api/scans/{scanId}/node-allocations` | `updateScanNodeAllocations` (`x-destructive`) | admin | no | `{nodes?: NodeAllocationInput[] (≤ 64, one per node), workers?, replace?}`: `nodes` merge per node into the stored list (an omitted value keeps the stored one, `null` removes it, a node left without both values is removed), `replace: true` replaces the list (`{nodes: [], replace: true}` clears it); `workers` sets `settings.workers` in the same conditional write; at least one of `nodes` and `workers` | 200 `Scan` ([nodes](nodes.md) §12.9; event `scan.nodeAllocationsChanged`, and `scan.scaled` when `workers` changed; none for an unchanged result); 400 `validationFailed` with issues at `nodes.<i>.nodeId` ("node not found", a node selector, platform or Docker-in-Docker mismatch once the node reported its platform), `nodes.<i>.workers`/`maxWorkers` (an allocation above the limit), `workers` (below the allocations' sum or above `SCANTOR_MAX_WORKERS_PER_SCAN`) or `nodes` (more than 64 nodes, or a sum above the scan's workers without `workers`); 403 `adminRequired`; 404 scan; 409 `invalidState` outside `creating`, `running`, `paused`, or when the scan changed concurrently twice in a row. A node allocation keeps at least its runners on the node (floating runners may join them unless a scan node limit keeps them off). Runners above a lowered limit drain like a scale-in, and so do the floating runners beyond the floating budget (`workers` minus the allocations) when an allocation grows or moves; new runners fill the allocations. Lowering an allocation alone drains nothing: a scan node limit moves runners off a node |
 | `POST /api/scans/{scanId}/cancel` | `cancelScan` (`x-destructive`) | owner | **yes** | – | `Scan` (`cancelled`); 409 `invalidState` |
 | `POST /api/scans/{scanId}/retry-failed` | `retryFailedAnalyses` | owner | **yes** | – | 202 `{scan: Scan, job: JobRef}`: re-runs every `failed` or `lost` analysis that has a stored config in round R+1 (never `cancelled` ones; allowed in `running`, `completed`, `failed`, `cancelled` once `scheduling.state` is `done` or `failed` and no retry job is active, [architecture](architecture.md) §11.3); 403 `privilegedNotAllowed`; 409 `invalidState`, `nothingToRetry`, `revisionUnavailable` |
-| `POST /api/scans/{scanId}/restart` | `restartScan` | owner | **yes** | `{name?, settings?: {workers?, processes?}}` | 201 `Scan` (the new clone, in the original's space; `userId` = the restarter; the original's `scan.restarted` event records `data.by`); 404 `revision not found` when the restarter can no longer access the revision's task (its current space; admins pass) or it is gone, 404 for an upload no longer in the scan's space; 403 `privilegedNotAllowed`; 409 `revisionUnavailable`, `invalidState` (`deleting`/`deleted`) |
+| `POST /api/scans/{scanId}/restart` | `restartScan` | owner | **yes** | `{name?, settings?: {workers?, processes?}}` | 201 `Scan` (the new clone, in the original's space, without the original's node allocations; `userId` = the restarter; the original's `scan.restarted` event records `data.by`); 404 `revision not found` when the restarter can no longer access the revision's task (its current space; admins pass) or it is gone, 404 for an upload no longer in the scan's space; 403 `privilegedNotAllowed`; 409 `revisionUnavailable`, `invalidState` (`deleting`/`deleted`) |
 | `POST /api/scans/{scanId}/move` | `moveScan` (`x-destructive`) | owner | no | `{group: string \| null}` | 200 `Scan` in its new space (§5.4; allowed in every state but `deleting` and `deleted`); 404 `group not found`; 403 `privilegedNotAllowed` when an active (`creating`, `running`, `paused`) privileged scan moves into a space without `canRunPrivileged`; 409 `invalidState` for `deleting`/`deleted` (`details {state, allowed}`), while a script run that is not finished reads the scan (`details {state, scriptRuns}`, a count; counted before the scan's space changes and again after it, so a run inserted meanwhile rolls the move back), or on a concurrent change |
 | `GET /api/scans/{scanId}/revision` | `getScanRevision` | owner | no | – | `Revision` the scan runs (pinned at start), read through the scan: everyone who can see the scan reads it, also when the task lives in another space or moved. For a revision outside the caller's spaces (admins: never) `groupId`, `group` and `ownerId` are null and `ref` is not qualified, so the response names no group or personal space the caller cannot access; 404 for an unknown scan or a deleted revision |
 | `DELETE /api/scans/{scanId}` | `deleteScan` | owner | **yes** | – | 202 `{scan: Scan, job: JobRef}` (the job first cancels the active script runs that read the scan); 409 `invalidState` (not terminal) |
@@ -1373,23 +1414,80 @@ All operations: scope admin, `x-admin-only: true`.
 | Operation | operationId | MCP | Request | Response |
 |---|---|---|---|---|
 | `GET /api/nodes` | `listNodes` | **yes** | `?state, pool, include` (`include=daemonConfig` adds `daemonConfig` to every item) | `{items: Node[]}` |
+| `GET /api/nodes/overview` | `getNodeOverview` | no | – | `NodeOverview` (below); turns the live interval on |
 | `POST /api/nodes` | `createNode` | no | `{name, pool? ("shared"), labels?, maxWorkers?}` (`maxWorkers`: the admin worker limit) | 201 `{node: Node, token: "snt_…", join: NodeJoin}`; 409 `alreadyExists`; 400 `validationFailed` for the name `builtin` (reserved for the built-in node) |
 | `GET /api/nodes/{nodeId}` | `getNode` | no | – | `Node` with `daemonConfig` |
 | `PATCH /api/nodes/{nodeId}` | `updateNode` | no | `{name?, pool?, labels?, maxWorkers?: int\|null, cordoned?}` (`maxWorkers`: the persistent admin worker limit; null removes it) | `Node` (without `daemonConfig`); 409 `alreadyExists` (name taken); 409 `builtInNode` when renaming the built-in node; 400 `validationFailed` for the reserved name `builtin` |
 | `PATCH /api/nodes/{nodeId}/daemon-overrides` | `updateNodeDaemonOverrides` | **yes** | a JSON merge patch of the daemon overrides (below) | `Node` with `daemonConfig`; 409 `daemonOverridesUnavailable`; 409 `invalidState` (other writes changed the overrides 3 times in a row; `details.state`; try again); 400 `validationFailed` |
 | `DELETE /api/nodes/{nodeId}/daemon-overrides` | `deleteNodeDaemonOverrides` | no | – | `Node` with `daemonConfig` (idempotent: removes every override of the current instance; needs no daemon configuration); 409 `invalidState` (changed concurrently 3 times in a row) |
-| `DELETE /api/nodes/{nodeId}` | `deleteNode` | no | – | 204 (workers become `lost`); 409 `builtInNode` |
+| `DELETE /api/nodes/{nodeId}` | `deleteNode` | no | – | 204 (workers become `lost`; the node leaves the node allocations of every scan but `deleting` and `deleted` ones, terminal scans included, with a `scan.nodeAllocationsChanged` event each, [nodes](nodes.md) §12.9; its node metrics history and the usage of its workers are deleted, [data model](data-model.md) §4.25); 409 `builtInNode` |
 | `POST /api/nodes/{nodeId}/token` | `rotateNodeToken` (`x-destructive`) | no | – | `{node, token, join}`; 409 `builtInNode` |
 | `DELETE /api/nodes/{nodeId}/token` | `revokeNodeToken` | no | – | `Node` (`revoked`, without `daemonConfig`); 409 `builtInNode` |
 | `GET /api/nodes/{nodeId}/join` | `getNodeJoin` | no | – | `NodeJoin` with the token replaced by `${SCANTOR_NODE_TOKEN}` |
 | `GET /api/nodes/{nodeId}/workers` | `listNodeWorkers` | no | `?state (list), cursor, limit` | `Page<Worker>` (with `scan {id, name}`) of workers whose `nodeId` is this node; index `{nodeId: 1, state: 1}` |
 | `GET /api/nodes/{nodeId}/events` | `listNodeEvents` | no | `?type, cursor, limit` | `Page<Event>` with this `nodeId`, newest first; index `{nodeId: 1, at: -1}` |
+| `GET /api/nodes/{nodeId}/metrics` | `getNodeMetrics` | no | `?window` (`15m`, `1h`, `6h` or `24h`; default `1h`) | `{nodeId, window, stepMs, items: NodeMetricsPoint[]}` (below); 404 `notFound`; turns the live interval on |
 
 `NodeJoin`: `{dockerRun: string, compose: string, env: {SCANTOR_URL, SCANTOR_NODE_TOKEN}}` where
 `dockerRun` is `docker run -d --name scantor-node --restart unless-stopped -v
 /var/run/docker.sock:/var/run/docker.sock -e SCANTOR_URL=<SCANTOR_PUBLIC_URL> -e SCANTOR_NODE_TOKEN=<token>
 <SCANTOR_IMAGE_PREFIX>scantor:<image tag> node` (one line; image tag rule as for `cliImage`, §4.1; exact
 strings in [nodes](nodes.md) §4).
+
+**Node metrics** ([nodes](nodes.md) §6.13, §7.2). `getNodeMetrics` returns the node metrics history of one node
+([data model](data-model.md) §4.25) over the window, oldest first. The window is cut into time steps of `stepMs`, the
+window divided by 180 and rounded up to whole seconds (`15m` 5 s, `1h` 20 s, `6h` 2 min, `24h` 8 min); steps start at
+multiples of `stepMs` since the epoch, and the window is the last 180 of them, the current one included. Each step
+with samples is one `NodeMetricsPoint`, the average of its samples (one `$group` in MongoDB over the index
+`{nodeId: 1, at: -1}`), so a window has at most 180 points whatever the status interval was; a step without samples
+has none, and a node that never reported, or a master with `SCANTOR_NODE_METRICS_RETENTION` 0, has an empty list.
+The history reaches back `SCANTOR_NODE_METRICS_RETENTION`.
+
+`getNodeOverview` is the one read of the node canvas ([ui](ui.md) §5.15):
+
+```ts
+interface NodeOverview {
+  generatedAt: IsoDate
+  statusIntervalMs: number             // the status interval nodes are asked for now (the live interval after this read)
+  master: {
+    version: string
+    health: Health                     // as GET /api/health returns it (§4.1)
+    services: MasterService[] | null   // the compose services of the master's Docker engine, by name; null when unreadable
+    builtInNodeId: string | null
+  }
+  nodes: NodeOverviewNode[]            // the built-in node first, then by name (as listNodes)
+  pending: { workers: number, scans: { id, name: string | null, workers: number,
+             reasons: Partial<Record<PendingReason, number>> }[] }   // most workers first
+}
+interface MasterService { name: string, state: string, health: string | null, cpuCores: number | null,
+                          memoryBytes: number | null }
+interface NodeOverviewNode {
+  node: Node                           // with daemonConfig and metrics
+  history: NodeMetricsPoint[]          // the last 15 minutes in steps of 10 s (at most 90 points)
+  workers: { id, scanId, role, state, processes: {desired, assigned, running}, startedAt,
+             metrics: WorkerMetrics | null }[]   // active workers, by scan id, role and creation; at most 200
+  workersOmitted: number               // active workers beyond the 200
+  scans: { id, name: string | null, state, workers: number, runners: number, schedulers: number,
+           allocation: { workers: number | null, maxWorkers: number | null } | null }[]
+}
+interface WorkerMetrics { at: IsoDate, cpuCores?, memoryBytes?, memoryLimitBytes?, rxBytesPerSec?, txBytesPerSec?, pids? }
+```
+
+`master.services` lists the containers of the orchestrator's own compose project (the label
+`com.docker.compose.project` of its container, found by its host name, which is its container id) through its Docker
+socket: the compose service name, Docker's state (`completed` for a one-shot service such as `data-init` that
+exited with code 0), the healthcheck's state (null without one), and CPU cores and memory
+without the reclaimable page cache from one-shot stats (CPU null until a second sample of the container). The list is
+cached for 10 s; it is null when the orchestrator runs outside compose or cannot read Docker within 5 s. A node's
+`workers` come from the index `{nodeId: 1, state: 1}` (states `assigned` … `draining`); `metrics` is the usage its
+daemon reported in the last `workerMetrics` of a status (§7.3), null when there is none or it is older than three
+status intervals. A node's `scans` are the scans with an active worker on it and the active scans with a node
+allocation or scan node limit for it (`allocation`; null without); `workers` is the scan's `settings.workers`,
+`runners` and `schedulers` count its workers on the node in `assigned` … `backoff`. `pending` counts the workers of
+active scans that wait for placement (`pending`, no node) per scan and pending reason ([nodes](nodes.md) §12.3).
+Serving `getNodeOverview` or `getNodeMetrics` keeps the live interval on for 60 s ([nodes](nodes.md) §7.2); it
+changes nothing stored. The worker metrics and the live interval are state of the `api` process
+([architecture](architecture.md) §14).
 
 **Daemon overrides** ([nodes](nodes.md) §6.12). `updateNodeDaemonOverrides` takes `{maxWorkers?, pidsLimit?,
 shmSizeBytes?, nofile?, workerLogMaxSizeBytes?, workerLogMaxFiles?, imageRetentionMs?, pullTimeoutMs?, logLevel?,
@@ -1604,10 +1702,12 @@ list, the opt-out requests of the disclaimer page and the blocklist ([architectu
 | `GET /api/opt-outs/blocklist` | `getOptOutBlocklist` | **yes** | `?prefixes (true adds the compiled lists)` | `OptOutBlocklist` |
 | `POST /api/opt-outs/refresh` | `refreshOptOuts` | no | `{full?}` (default true: resolve every domain and AS number; false: only pending and failed ones) | 202 `{job: JobRef}` (`optOutRefresh`; an active job is returned as it is) |
 | `POST /api/opt-outs/check` | `checkOptOut` (`x-read-only`) | **yes** | `{target}` | `OptOutCheck` |
+| `GET /api/opt-outs/export` | `exportOptOuts` | no | `?format (json\|text; default json)` | an attachment `scantor-opt-outs-<YYYYMMDD>.json` (`OptOutExportFile`, indented) or `.txt` (`text/plain`: one canonical value per line, sorted by kind and value) |
+| `POST /api/opt-outs/import` | `importOptOuts` (`x-destructive`) | no | `{optOuts: [{value, kind?, blockAddresses?, note? (null: none), createdAt?, updatedAt?}] (1–10 000), confirm?}` | `OptOutImportResult`; 400 `validationFailed` (at most 100 issues, `details.issueCount`; nothing written); 422 `confirmationRequired`; 413 above the import's body cap (§1.5) |
 
-Static paths (`blocklist`, `refresh`, `check`) win over `{optOutId}`. Handlers check admin power, then the path
-parameters (404), then load the document (404), then validate the body, so a malformed or unknown id is 404 whatever
-the body.
+Static paths (`blocklist`, `refresh`, `check`, `export`, `import`) win over `{optOutId}`. Handlers check admin
+power, then the path parameters (404), then load the document (404), then validate the body, so a malformed or unknown
+id is 404 whatever the body.
 
 **Targets** are parsed by the one parser every channel shares (`shared/utils/opt-out-targets.ts`): an IPv4 or IPv6
 address (an IPv4-mapped one is unmapped; RFC 5952 output), a CIDR (masked; a /32 or /128 becomes an `ip`), a domain
@@ -1620,7 +1720,7 @@ of the Public Suffix List: `co.uk`, `github.io`), reserved and private AS number
 4200000000–4294967295) and bare numbers without `AS`. Documentation ranges, documentation AS numbers and `.test` and
 `.example` names are allowed.
 
-**Coverage checks** (approve and create; update only the caps):
+**Coverage checks** (approve, create and import; update only the caps):
 - a target that covers a host of this master (by name, or by address for an ip, a cidr, a domain with address
   blocking and an AS number through its preview) is 400 `covers a host of this master (<host>)` at the target's path;
 - the aggregate caps of the compiled list plus the added ranges: at most 67 108 864 IPv4 addresses and at most 16 IPv6
@@ -1655,6 +1755,31 @@ do both again, so retrying a change whose increment failed gets it compiled; a n
 nodes enforce. A removal or a domain-only change never gates placement (§7.2). `refreshOptOuts` starts a full refresh
 at once instead of waiting for the daily one.
 
+**`exportOptOuts`** and **`importOptOuts`** move the list between masters, or back after a mistake. The JSON export
+holds what an import needs: kind, value, `blockAddresses`, note and the two timestamps of every opt-out, without ids,
+request links, admins or resolutions (the importing master resolves domains and AS numbers again; the requests hold a
+submitter's personal data and expire). The text export is one canonical value per line for other tools; importing it
+back loses the notes and makes every domain block its addresses. An import takes the `optOuts` of an export file as
+they are, or raw targets (`{value}`), at most 10 000 entries (the list itself may hold more: `scantor opt-outs import`
+sends a longer file in parts of 10 000, one import each, and stops at the first refused part, after the parts before
+it were added), and is checked as a whole before anything is written:
+- every `value` goes through the parser of every channel, and a given `kind` must be the kind it parses to (`kind`
+  issue `does not match the kind of the value (<kind>)`); `createdAt` and `updatedAt` are accepted and ignored;
+- entries with the same target merge (address blocking when any of them asks for it, the first note), so an item of
+  the answer stands for the first of them;
+- the coverage checks of approve and create run over all targets: a master host or a cap is 400 at
+  `optOuts.<i>.value` (`<i>` the first entry of the target), and the targets that are new, or DNS-only domains that
+  start blocking addresses, need `confirm: true` for a broad selection (422);
+- any refusal is 400 `validationFailed` with at most 100 issues (`details.issueCount` counts all of them), and
+  nothing is written.
+
+It only adds, like an approval: a new target is inserted (`createdBy` = the importing admin, `blockAddresses` of a
+domain default true, the entry's note), an existing opt-out at most starts blocking addresses or gets the note it
+lacks (`updatedBy`, `updatedAt` set; `updated`), and nothing is weakened or deleted (`unchanged`), so importing an
+export again changes nothing. A target that another writer inserts meanwhile is merged the same way. After the writes
+it increments `entriesRev` and creates the `optOutRefresh` job once, also when nothing changed, so a retried import
+whose first increment failed is still compiled; one log line records the counts and the admin.
+
 **`getOptOutBlocklist`** reports the compiled list, the enforcement mode and the state of every node (`enforcing`
 whatever the mode, so a `bestEffort` deployment still sees the nodes that do not enforce), plus the number of pending
 requests (`pendingRequests`, the cheap count to poll) and the active refresh job. **`checkOptOut`** tells whether a target is covered: an `ip` lies in a compiled prefix, a
@@ -1670,18 +1795,21 @@ notes and CNAME chains (`resolution.cname`) are untrusted data ([mcp](mcp.md) §
 
 ### 5.1 Scan start validation order
 
-1. Body schema (400) → 2. revision reference resolves to a revision of a task in the caller's personal space or in
+1. Body schema (400), then a non-empty `nodeAllocations` from a caller who is not an admin (403 `adminRequired`) → 2. revision reference resolves to a revision of a task in the caller's personal space or in
 one of the caller's groups, qualified names included (admins: any group, never another user's personal space; 404)
 → 3. revision `ready` (409 `revisionNotReady`) → 4. target space from the three-state `group` (404 for a group the
 caller cannot use) → 5. privileged check against the `canRunPrivileged` of that space (403) → 6. broker alarm (503)
 → 7. configs with ajv `useDefaults` against `description.schemas` (422 `configInvalid`) → 8. settings within bounds
-(400 `validationFailed`; the worker cap of the space is enforced by placement, not here) → 9. upload references
+(400 `validationFailed`; the worker cap of the space is enforced by placement, not here), then the node allocations
+against the merged settings and the revision (400 `validationFailed` at `nodeAllocations.<i>.*` for a node that does
+not exist or cannot run the scan, at `settings.workers` when they sum to more than the workers) → 9. upload references
 exist in the scan's space (404) → 10. estimate (template schedules only) → 11. insert scan `creating` (`userId` =
 the caller; a scan inserted into a group that began to be deleted meanwhile is removed again with 404), event
 `scan.created` → 201.
 
 `restartScan` runs the same checks for the original's space: the restarter must still access the revision's task
 (404 `revision not found`), the privileged check uses the scan's space, and the uploads must still lie in it (404).
+It never copies the original's node allocations: they are an admin's intent for one scan.
 
 Step 10 runs `scantor templates estimate <name> --config - [--upload <id>=<lines>]…` as a subprocess (no
 network; the effective scan config on stdin, one `--upload` per referenced upload with its line count). Exit
@@ -2139,7 +2267,27 @@ desired set; any managed container not listed must be stopped (grace `drainGrace
     },
     "warnings": [],
     "rejected": { "dns": { "upstreams": "private and special-purpose servers can only be configured in the node environment (SCANTOR_NODE_DNS_*)" } }
-  }
+  },
+  "metrics": {
+    "v": 1, "at": "2026-10-21T10:05:10.000Z", "windowMs": 10000,
+    "cpu": { "cores": 16, "usage": 0.42, "user": 0.3, "system": 0.1, "iowait": 0.01, "steal": 0 },
+    "load": { "load1": 6.2, "load5": 5.9, "load15": 5.1 },
+    "memory": { "totalBytes": 68719476736, "availableBytes": 41231686042, "usedBytes": 27487790694, "swapTotalBytes": 0, "swapUsedBytes": 0 },
+    "disk": { "totalBytes": 1000204886016, "freeBytes": 460800000000, "availBytes": 409600000000 },
+    "network": {
+      "rxBytesPerSec": 1250000, "txBytesPerSec": 310000,
+      "interfaces": [
+        { "name": "eth0", "default": true, "rxBytesPerSec": 1250000, "txBytesPerSec": 310000 },
+        { "name": "eth1", "default": false, "rxBytesPerSec": 1200, "txBytesPerSec": 800 }
+      ]
+    },
+    "workers": { "count": 1, "cpuCores": 1.5, "memoryBytes": 812646400, "rxBytesPerSec": 950000, "txBytesPerSec": 240000 },
+    "helper": { "state": "ready" }
+  },
+  "workerMetrics": [
+    { "workerId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "at": "2026-10-21T10:05:08.000Z", "cpuCores": 1.5, "memoryBytes": 812646400,
+      "memoryLimitBytes": 1342177280, "rxBytesPerSec": 950000, "txBytesPerSec": 240000, "pids": 14 }
+  ]
 }
 ```
 
@@ -2172,11 +2320,49 @@ local domains, 64 allowed override keys) at or above the daemon's own caps, whic
 certificates with subjects of at most 256 characters, 256 CIDRs, 32 warnings and `rejected` messages of at most 512
 characters, a truncation warning, [nodes](nodes.md) §6.12.1). Older daemons send neither.
 
+Two more optional top-level keys carry the node metrics ([nodes](nodes.md) §6.13), in status only, never in hello.
+`metrics` is what the daemon measured about its host: `{v, at, windowMs?, cpu?, load?, memory?, disk?, network?,
+workers?, helper?}`, every section absent when it was not measured. `windowMs` is the span of the CPU shares, the time
+since the daemon's previous pass; the first sample has none and therefore no `cpu`. Every number is at least 0, the
+CPU shares lie between 0 and 1, and every rate is per second, so none of them needs `windowMs`: the `network` rates
+are averaged over the interval between the two newest samples of the metrics helper (it samples every 2 s), the worker
+rates (`workers` and `workerMetrics`) over the interval between two stats samples of the same container (worker passes
+run at most every 10 s), and neither is present before its second sample. `network` comes from the metrics helper: the
+sums over the default-route interfaces of the helper's sample (over all of them when the sample has none) and at most
+16 `interfaces`, default-route ones first, named `^[A-Za-z0-9_.:@-]{1,15}$`. `helper.state` is `disabled`, `starting`,
+`ready` or `failed` (the section is absent until the daemon's first look at its helper), and `helper.error` a fixed
+code (`noImage`, `createFailed`, `startFailed`, `exited`, `stale`, `unreadable`), absent without one. `workerMetrics`
+holds at most 10 000 entries and 1 MiB of JSON, `{workerId, at, cpuCores?, memoryBytes?, memoryLimitBytes?,
+rxBytesPerSec?, txBytesPerSec?, pids?}`, one per worker whose running container was sampled, by `workerId`; a value
+the engine reports as zero is absent. The daemon keeps the whole status body below the route's 2 MiB cap (§1.5):
+`workerMetrics` share it with the rest of the body, which comes first, so on a node with thousands of workers the
+entries are cut from the end, or left out when none fits, while `workers` and `metrics` stay complete. Older daemons
+send neither.
+
+The orchestrator parses `metrics` and `workerMetrics` apart in the same way: `metrics` against a lenient schema (at
+most 64 KiB of JSON; every section and key optional, unknown keys dropped; numbers finite and at least 0, ratios
+clamped to [0, 1], byte counts rounded to whole bytes, `cores`, `count`, `pids` and `windowMs` integers; at most 16
+interfaces named `^[A-Za-z0-9_.:@-]{1,15}$`; a `helper` without a known `state` or with an `error` that is no code is
+dropped alone; with `workers.count` 0 a missing sum of `workers` becomes 0, because the daemon leaves out sums that
+are zero), `workerMetrics` as a list of at most 10 000 entries and 1 MiB of JSON (`workerId` and `at` required in
+each). An invalid or oversized `metrics` is stored as null and logged at most every 10 minutes per node, never a 400;
+an absent one keeps the stored sample (an older daemon), and a hello leaves it alone. A valid report becomes
+`nodes.metrics` ([data model](data-model.md) §4.8; `at` the receive time when the daemon sent none, plus `receivedAt`)
+in the same lease-conditional update as the rest of the status; a sample whose `at` is later than the stored one also
+becomes one document of the node metrics history (`nodeMetrics`, §4.25 of the data model) while
+`SCANTOR_NODE_METRICS_RETENTION` is above 0, its time moved to the master's clock with `clockOffsetMs` (never later
+than the status). A failed history insert is logged and never fails the status. A valid `workerMetrics` replaces the
+node's entries in the orchestrator's memory, only for workers assigned to the node; an invalid one removes them, an
+absent one leaves them until they expire three status intervals after their status.
+
 ```json
 { "serverTime": 1761040815002, "rev": 43, "nextStatusMs": 10000 }
 ```
 
-`nextStatusMs` is the daemon's next report interval ([nodes](nodes.md) §7.1).
+`nextStatusMs` is the daemon's next report interval ([nodes](nodes.md) §7.1): `SCANTOR_NODE_STATUS_INTERVAL`, or
+the live interval, the smaller of `SCANTOR_NODE_LIVE_STATUS_INTERVAL` and the status interval, while an admin reads
+node metrics (`getNodeOverview` or `getNodeMetrics` served in the last 60 s; [nodes](nodes.md) §7.2). Hello's
+`config.statusIntervalMs` is always the status interval.
 
 Effects: `lastSeenAt`, `info`, worker states and `processes.applied` updated ([data model](data-model.md)
 §6.6), crash events and conditions raised. `daemonConfig` is stored (with `instanceId` and `reportedAt`) only for
@@ -2687,18 +2873,24 @@ to 50 s.
 Not exposed: `createRevisionBundle` and `getRevisionBundle` (`x-mcp: false`). A bundle is an archive of hundreds
 of MB that an agent can neither use nor hand on; the bundles guide is an MCP resource (`scantor://guide/bundles`),
 so an agent can explain bundles and ask the user to create one in the UI or with `scantor revisions bundle`.
-`getNode` (`list_nodes` with `include` carries the same daemon configuration) and `deleteNodeDaemonOverrides` (a
-patch with `null` members removes overrides too) are not exposed either. Of the group operations only `listGroups` is
+`getNode` (`list_nodes` with `include` carries the same daemon configuration), `deleteNodeDaemonOverrides` (a
+patch with `null` members removes overrides too), `getNodeOverview` and `getNodeMetrics` (the node canvas's poll and
+the metrics card's history: `list_nodes` already carries each node's latest `metrics`, and every read would turn the
+live interval on) are not exposed either. Of the group operations only `listGroups` is
 a tool (its items carry no member identities); group administration, the move operations (they revoke other members'
 access) and `getScanRevision` are not. Of the disclaimer and opt-out operations, `previewDisclaimer` (the
 dashboard's preview; an agent reads the content with `get_disclaimer`), `getOptOut` (`list_opt_outs` carries the
 same fields except an AS number's prefixes), `refreshOptOuts` (the daily refresh and every change already create the
-job), `deleteOptOutRequest` and `deleteOptOutRequests` (they delete a submitter's data) and `getNodeOptOut` (a node
-route) are not tools. Request text and opt-out values come from anonymous visitors of the disclaimer page and are
+job), `deleteOptOutRequest` and `deleteOptOutRequests` (they delete a submitter's data), `exportOptOuts` and
+`importOptOuts` (a file of the whole list for an admin; an import adds up to 10 000 targets at once, too much
+coverage for one tool call that text in a request could prompt) and `getNodeOptOut` (a node route) are not tools. Request text and opt-out values come from anonymous visitors of the disclaimer page and are
 wrapped as untrusted data, and the opt-out write tools obey the same server-side bounds and `confirm` rule as every
 other channel (§4.25). The task and script tools take qualified names (`team-a/echo`, up to 129
 characters), `create_task`, `create_script` and `start_scan` take `group`, the list tools the space selectors, and
-`restart_script_run` takes `secrets`; all of it comes from the route metadata.
+`restart_script_run` takes `secrets`; all of it comes from the route metadata. `start_scan` therefore also carries
+the admin-only `nodeAllocations` of `StartScan`, which only an admin's admin-level session may use (403
+`adminRequired` otherwise), while `updateScanNodeAllocations` is not a tool: like node management it stays in the
+dashboard and the CLI.
 
 ## 11. Decisions made in this document
 

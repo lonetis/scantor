@@ -80,7 +80,7 @@ state filter is one comma-separated string.
 
 | Condition | Action |
 |---|---|
-| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `insufficientCapacity`, `selectorMismatch`, `userMaxWorkers`, `groupMaxWorkers`, `dindUnavailable`, `optOutNotApplied`, …): wait, lower `workers` or `resources`, or fix `nodeSelector`; `optOutNotApplied` means the matching nodes do not apply the instance's opt-out list yet, which an admin fixes |
+| `workersPending` | workers cannot be placed; `reasons` say why (`noNodes`, `insufficientCapacity`, `selectorMismatch`, `userMaxWorkers`, `groupMaxWorkers`, `dindUnavailable`, `optOutNotApplied`, …): wait, lower `workers` or `resources`, or fix `nodeSelector`; `optOutNotApplied` means the matching nodes do not apply the instance's opt-out list yet, and `nodeAllocation` or `scanNodeLimit` that an admin's node allocations or scan node limits hold runners back; an admin fixes both |
 | `crashLoop` | a worker container keeps exiting: read the log tail; raise memory if `oomKilled` |
 | `breakerTripped` | almost every recent attempt failed: find the cause (section 5), then `resume_scan` |
 | `schedulerRestarting`, `schedulingFailed` | the schedule failed: read the error; fix the scan config or the task and start a new scan |

@@ -22,6 +22,7 @@ this document never redefines them.
 | Auth client | `better-auth/vue` `createAuthClient` with `passkeyClient()` and `oauthProviderClient()` |
 | Helpers | `@vueuse/core` (explicit dependency): `useIntervalFn`, `useDocumentVisibility`, `useInfiniteScroll`, `useDebounceFn` |
 | JSON Schema | `@cfworker/json-schema` (draft 2020-12): an interpreter that generates no code, so the production CSP needs no `'unsafe-eval'` (§13). The server validates with ajv ([tasks](tasks.md) §6.3) and stays authoritative. |
+| Canvas | `@vue-flow/core` with `@vue-flow/background` and `@vue-flow/minimap` for the node canvas (§5.15): only `@vue-flow/core/dist/style.css`, imported by `NodeCanvas.vue` (no default theme; colors come from the Nuxt UI tokens through inline styles of the edges and the rules of `main.css`), and controls of our own instead of `@vue-flow/controls`, whose buttons have no names |
 | Icons | `@iconify-json/lucide` only, bundled (§12) |
 | Type checking | `nuxt typecheck` with `vue-tsc` and TypeScript `~6.0.3` (not 7, [development](development.md) §11) |
 
@@ -100,7 +101,15 @@ orchestrator/app/
                                   values and their list query, space queries, qualified labels, editor links,
                                   the new-scan group default, the move texts, §5.25), opt-outs.ts (kind
                                   labels, coverage and preview texts, the confirmation warnings, error labels,
-                                  §5.27)
+                                  §5.27), node-allocations.ts (the rows of the node allocation editor, their
+                                  problems and request entries, the settings card text, the scan choices of
+                                  "Allocate scan", §5.13, §5.15), nodes.ts (a node's capacity and warnings, the
+                                  menu "Node actions for <name>", the labels of the pending reasons),
+                                  node-canvas.ts (the node canvas: auto layout, free slots for new cards, edge
+                                  styles, stored positions, worker chips by scan, metric tiles, sparkline
+                                  shapes, master texts, §5.15),
+                                  node-metrics.ts (the usage columns of the nodes table, the windows, time grid
+                                  and charts of the node page's node metrics, §5.15)
 ```
 
 Types and validation schemas are shared with the server, never duplicated in `app/`:
@@ -125,9 +134,9 @@ Pages call their composables directly; there is no event relaying through layout
 | Common | `StatusBadge` (kind + state → color/icon/label from `utils/status.ts`), `IdChip` (short id + copy), `GroupBadge` (the space of a resource: the group's name linking to that kind's list filtered to the group, or an outlined "personal"; for admins "personal · <owner>" on another user's resource), `GroupSelect` (the space a created or moved resource lands in, §5.25), `GroupFilter` (the space filter of a list, §5.25), `MoveModal` (§5.25), `CopyButton`, `RelativeTime`, `DurationText`, `BytesText`, `JsonView` (text-only, collapsible, long-string truncation), `InlineCodeText` (template and schema descriptions with Markdown code spans as `<code>`, everything else plain text), `CodeBlock`, `LogView` (ANSI-stripped, follow toggle), `EmptyState`, `ConfirmModal`, `SecretRevealModal` (token/key shown once), `KeyValueEditor`, `FileDropZone`, `LoadMoreButton`, `NumberInput` (`UInputNumber` whose increment and decrement buttons have tooltips; used instead of it everywhere), `CloseButton` (the `#close` slot of every `UModal` and `USlideover`, with its tooltip) |
 | Schema forms | `SchemaForm`, `SchemaField` (dispatcher), `StringField`, `NumberField`, `BooleanField`, `EnumField`, `ArrayField`, `ObjectField`, `MapField`, `UnionField` (discriminated unions), `UploadField`, `JsonField`, `SchemaTable` (read-only schema viewer) |
 | Tasks | `TaskTable`, `TaskHeader`, `TaskWorkspaceCard`, `TaskFilesBrowser`, `RevisionTable`, `RevisionFacts`, `BuildLog`, `BuildErrors`, `DescribeView`, `PublishModal`, `BundleModal`, `TestRunPanel`, `TestRunAnalysisSlideover`, `WizardSourceStep`, `WizardLanguageStep`, `WizardTemplateStep`, `WizardNameStep`, `WizardGitStep`, `WizardUploadStep`, `GitCredentialModal` (§5.7) |
-| Scans | `ScanTable`, `ScanHeader`, `ScanControls`, `ScanProgress`, `ScanStats`, `ScanHealth`, `ConditionItem`, `ScanSettingsCard`, `ScanResultsTable`, `ResultsFilterBar`, `AnalysisSlideover`, `AttemptsTable`, `FileChip`, `QueryConsole`, `ExportsPanel`, `ExportModal`, `ScaleModal`, `RestartModal`, `WorkersTable`, `InflightTable`, `WorkerLogsModal`, `EventTimeline`, `NewScanForm`, `RevisionPicker`, `SettingsFields`, `EstimateBadge` |
+| Scans | `ScanTable`, `ScanHeader`, `ScanControls`, `ScanProgress`, `ScanStats`, `ScanHealth`, `ConditionItem`, `ScanSettingsCard`, `ScanResultsTable`, `ResultsFilterBar`, `AnalysisSlideover`, `AttemptsTable`, `FileChip`, `QueryConsole`, `ExportsPanel`, `ExportModal`, `ScaleModal`, `ScanNodeAllocationsModal` and `NodeAllocationsFields` (admins, §5.13), `RestartModal`, `WorkersTable`, `InflightTable`, `WorkerLogsModal`, `EventTimeline`, `NewScanForm`, `RevisionPicker`, `SettingsFields`, `EstimateBadge` |
 | Scripts | `ScriptTable`, `ScriptRunsTable`, `ScriptRunForm`, `ScriptScanPicker`, `ScriptSecretsField`, `ScriptRunRestartModal`, `RunScriptModal`, `FilesBrowser` (shared with `TaskFilesBrowser`) |
-| Admin | `NodeTable`, `NodeFormModal`, `NodeJoinModal`, `NodeResolverCard`, `NodeDaemonConfigTable`, `NodeDaemonOverridesModal`, `UserTable`, `UserFormModal`, `BanUserModal`, `GroupTable`, `GroupFormModal`, `GroupMembersTable`, `UserPicker`, `ToolCard`, `JobsTable`, `DisclaimerPreview` (§5.26), `OptOutRequestTable`, `OptOutRequestModal`, `OptOutApproveModal`, `OptOutRejectModal`, `OptOutTable`, `OptOutFormModal`, `OptOutEnforcement` (§5.27) |
+| Admin | `NodeCanvas` (vue-flow), `NodeCanvasMasterCard`, `NodeCanvasNodeCard`, `NodeScanAllocationEditor`, `NodeAllocateScanModal`, `MetricSparkline` (hand-written SVG), `NodeMetricsCard` (§5.15), `NodeTable`, `NodeFormModal`, `NodeJoinModal`, `NodeResolverCard`, `NodeDaemonConfigTable`, `NodeDaemonOverridesModal`, `UserTable`, `UserFormModal`, `BanUserModal`, `GroupTable`, `GroupFormModal`, `GroupMembersTable`, `UserPicker`, `ToolCard`, `JobsTable`, `DisclaimerPreview` (§5.26), `OptOutRequestTable`, `OptOutRequestModal`, `OptOutApproveModal`, `OptOutRejectModal`, `OptOutTable`, `OptOutFormModal`, `OptOutImportModal`, `OptOutEnforcement` (§5.27) |
 | Account | `ProfileSection`, `PasswordSection`, `PasskeysSection`, `SessionsSection`, `EditorSection`, `ApiKeysSection`, `McpAccessSection`, `OAuthAppsSection`, `CredentialsTable`, `CredentialFormModal` |
 | Catalog | `TemplateCard` |
 
@@ -226,19 +235,19 @@ again); **tunnel** `false` = not offered through the tunnel (the server refuses 
 | `/scripts/:scriptId/runs/:runId` | `pages/scripts/[scriptId]/runs/[runId].vue` | | `getScriptRun`, `getScriptRunLogs`, `cancelScriptRun`, `restartScriptRun`, `getScriptRunOutputDownload` and `getScriptRunSourceDownload` (links with `redirect=true`), `getScript` |
 | `/editor` | `pages/editor.vue` | tunnel false | `getEditor`, `createEditorSession`, `stopEditor` |
 | `/scans` | `pages/scans/index.vue` | | `listScans`, `listTasks`, `getTask`, `listGroups`, lifecycle operations, `moveScan` |
-| `/scans/new` | `pages/scans/new.vue` | | `listTasks`, `listRevisions`, `getRevision`, `listGroups`, `getGroup` and `getAccount` (the privileged permission of the scan's space), `listUploads`, `createUpload`, `estimateTemplate`, `startScan` |
-| `/scans/:scanId` | `pages/scans/[scanId].vue` | | `getScan`, lifecycle operations, `moveScan`, `listScripts` ("Run script"), `listAnalyses`, `getAnalysis`, `queryAnalyses`, `aggregateAnalyses`, `listScanWorkers`, `listInflightAnalyses`, `getWorkerLogs`, `listScanEvents`, `exportScan`, `listExports`, `getExport`, `deleteExport`, `getFileDownload`, `getJob`, `getScanRevision` |
+| `/scans/new` | `pages/scans/new.vue` | | `listTasks`, `listRevisions`, `getRevision`, `listGroups`, `getGroup` and `getAccount` (the privileged permission of the scan's space), `listUploads`, `createUpload`, `estimateTemplate`, `startScan`, `listNodes` (admins: the node allocations) |
+| `/scans/:scanId` | `pages/scans/[scanId].vue` | | `getScan`, lifecycle operations, `moveScan`, `listNodes` and `updateScanNodeAllocations` (admins), `listScripts` ("Run script"), `listAnalyses`, `getAnalysis`, `queryAnalyses`, `aggregateAnalyses`, `listScanWorkers`, `listInflightAnalyses`, `getWorkerLogs`, `listScanEvents`, `exportScan`, `listExports`, `getExport`, `deleteExport`, `getFileDownload`, `getJob`, `getScanRevision` |
 | `/templates` | `pages/templates.vue` | | `listTemplates`, `estimateTemplate` |
 | `/account` | `pages/account/index.vue` | | `getAccount`, `updateAccount`, `setAccountPassword`, `removeAccountPassword`, better-auth password/email/passkey/session endpoints, `listGroups`, `getEditor`, `stopEditor` |
 | `/account/access` | `pages/account/access.vue` | | `listApiKeys`, `createApiKey`, `deleteApiKey`, `listOAuthApps`, `revokeOAuthApp`, `getInstanceInfo` |
 | `/account/credentials` | `pages/account/credentials.vue` | | `listGroups`, `listCredentials`, `createCredential`, `updateCredential`, `moveCredential`, `deleteCredential` |
-| `/admin/nodes` | `pages/admin/nodes/index.vue` | admin | `listNodes`, `createNode`, `updateNode`, `deleteNode`, `rotateNodeToken`, `revokeNodeToken`, `getNodeJoin` |
-| `/admin/nodes/:nodeId` | `pages/admin/nodes/[nodeId].vue` | admin | `getNode`, `listNodeWorkers`, `listNodeEvents`, `updateNodeDaemonOverrides`, `deleteNodeDaemonOverrides` |
+| `/admin/nodes` | `pages/admin/nodes/index.vue` | admin | `getNodeOverview` (node canvas), `listNodes` (table), `createNode`, `updateNode`, `deleteNode`, `rotateNodeToken`, `revokeNodeToken`, `getNodeJoin`, and on the canvas's cards `updateNodeDaemonOverrides`, `updateScanNodeAllocations`, `listScans` and `getScan` ("Allocate scan") |
+| `/admin/nodes/:nodeId` | `pages/admin/nodes/[nodeId].vue` | admin | `getNode`, `getNodeMetrics`, `listNodeWorkers`, `listNodeEvents`, `updateNodeDaemonOverrides`, `deleteNodeDaemonOverrides` |
 | `/admin/users` | `pages/admin/users.vue` | admin | `listUsers`, `createUser`, `updateUser`, `setUserPassword`, `banUser`, `unbanUser`, `deleteUser`, `getJob` |
 | `/admin/groups` | `pages/admin/groups/index.vue` | admin | `listGroups`, `createGroup`, `deleteGroup` |
 | `/admin/groups/:groupId` | `pages/admin/groups/[groupId].vue` | admin | `getGroup`, `updateGroup`, `listUsers` (member search), `addGroupMember`, `removeGroupMember`, `deleteGroup` |
 | `/admin/disclaimer` | `pages/admin/disclaimer.vue` | admin | `getDisclaimer`, `updateDisclaimer`, `previewDisclaimer` |
-| `/admin/opt-outs` | `pages/admin/opt-outs.vue` | admin | `listOptOutRequests`, `getOptOutRequest`, `approveOptOutRequest`, `rejectOptOutRequest`, `deleteOptOutRequest`, `deleteOptOutRequests`, `listOptOuts`, `createOptOut`, `updateOptOut`, `deleteOptOut`, `getOptOutBlocklist`, `refreshOptOuts`, `checkOptOut`, `getJob` |
+| `/admin/opt-outs` | `pages/admin/opt-outs.vue` | admin | `listOptOutRequests`, `getOptOutRequest`, `approveOptOutRequest`, `rejectOptOutRequest`, `deleteOptOutRequest`, `deleteOptOutRequests`, `listOptOuts`, `createOptOut`, `updateOptOut`, `deleteOptOut`, `exportOptOuts` (links), `importOptOuts`, `getOptOutBlocklist`, `refreshOptOuts`, `checkOptOut`, `getJob` |
 | `/admin/tools` | `pages/admin/tools.vue` | admin | `getInstanceInfo` (`adminTools`), `createToolsSession` (navigation), `listJobs`, `getHealth` |
 
 Route parameters always use ids (`taskId`, `scanId`, `scriptId`, `runId`, `groupId` uuids, `revision` number),
@@ -251,7 +260,8 @@ the analysis drawer, `?revision=<ref>` preselects the revision on `/scans/new` (
 a personal name or `<group>/<name>`), `?task=<name>` or `?script=<name>` on `/editor`, plus `&group=<group name>`
 for a group's folder, `?created=1` and `?scan=<id>[,…]` on script detail, `?redirect=<path>` on `/login`,
 `?tab=edit|preview` on `/admin/disclaimer`, `?tab=requests|list|enforcement` on `/admin/opt-outs` with
-`&request=<optOutRequestId>` opening one request. `?group=` is the group filter of `/tasks`, `/scripts` and
+`&request=<optOutRequestId>` opening one request, `?view=canvas|table` on `/admin/nodes` (the node canvas without
+it). `?group=` is the group filter of `/tasks`, `/scripts` and
 `/scans` (`all`, `personal`, `mine`, a group id or a group name, §5.25), the space shown on `/account/credentials`
 (`personal` or a group id) and the preselected space of `/tasks/new`, `/scripts/new` and `/scans/new` (a group
 id).
@@ -580,7 +590,13 @@ parts by the JSON-Schema validator, §6):
 6. **Limits** (collapsible "Advanced settings"): timeout (seconds → `timeoutMs`), `maxAttempts` (1–20),
    backoff (`initialMs`, `factor`, `maxMs`, `jitter`), resources per process (`cpus`, `memoryMiB`),
    `maxAnalysesPerProcess`, node selector (`pool` default `shared`, labels via `KeyValueEditor`). Only fields
-   that differ from `settingsDefaults` are sent.
+   that differ from `settingsDefaults` are sent. For admins only, the section ends with "Node allocations"
+   (`NodeAllocationsFields`, [nodes](nodes.md) §12.9): rows of node (a `USelectMenu` over `listNodes`; nodes outside
+   the node selector and nodes of other rows are disabled), "Allocated workers" and "Scan node limit" (both optional,
+   placeholders "none" and "no limit"), "Add node allocation", "Remove node allocation of <node>", and the line
+   "A of W workers allocated; F floating". A row problem the server would refuse (a node twice, no value, an
+   allocation above its limit) or allocations above the workers disable "Start scan"; the rows go out as
+   `nodeAllocations`, and the issues of a 400 at `nodeAllocations.<i>` show at their row.
 7. **Estimate and confirmation** (template schedules only, `description.schedule.kind === 'template'`):
    after the scan config validates, `estimateTemplate(template, {scanConfig})` runs debounced 500 ms and
    shows `EstimateBadge`: "≈ 100,000 analyses" (or "exactly"), "unknown" when `expectedTotal` is null.
@@ -614,7 +630,8 @@ buttons show the reason as tooltip):
 |---|---|---|---|
 | Pause | "Pause scan" | `running` | `pauseScan` |
 | Resume | "Resume scan" | `paused` | `resumeScan` (`409 revisionUnavailable` → alert) |
-| Scale | "Scale scan" | `creating`, `running`, `paused` | `ScaleModal`: workers, processes (bounds from `/api/info` limits), derived resource totals → `scaleScan` |
+| Scale | "Scale scan" | `creating`, `running`, `paused` | `ScaleModal`: workers, processes (bounds from `/api/info` limits; at least the sum of the node allocations, with a help text when that is above 1), derived resource totals → `scaleScan` |
+| Node allocations | "Node allocations" | `creating`, `running`, `paused`; admins only (nobody else sees the control) | `ScanNodeAllocationsModal` ("Node allocations of <scan>", [nodes](nodes.md) §12.9): `NodeAllocationsFields` (§5.12 step 6) prefilled with the scan's node allocations, and "Runner workers" prefilled with the larger of the workers and the allocations' sum; "Save node allocations" sends the whole list (`replace: true`) and `workers` when changed → `updateScanNodeAllocations` (`toast: false`), toast "Node allocations saved"; issues at `nodes.<i>` show at their row, others above the buttons |
 | Cancel | "Cancel scan" | `creating`, `running`, `paused` | `ConfirmModal` ("In-flight analyses are aborted; queued ones are dropped") → `cancelScan` |
 | Retry failed | "Retry failed analyses" | `running`, `completed`, `failed`, `cancelled` with `scheduling.state ∈ {done, failed}` (not `retrying`: no retry job active) and `stats.failed + stats.lost > 0` | `ConfirmModal` ("Retry up to N failed or lost analyses in round R+1. Lost analyses without a stored config and cancelled analyses are not retried; restart the scan for those.") → `retryFailedAnalyses` → job progress inline (`getJob` every 2 s); `409 nothingToRetry` → toast |
 | Restart | "Restart scan" | all except `deleting`, `deleted` | `RestartModal` (the new scan stays in the same group or personal space): name (default "<name> (restart)"), workers, processes → `restartScan` → navigate to the new scan |
@@ -638,7 +655,7 @@ Tabs (`?tab=`): `overview` (default), `results`, `query`, `workers`, `events`, `
 
 | Condition | Details rendering |
 |---|---|
-| `workersPending` | `count` and a reasons table (`noNodes` "No online node matches", `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` "The worker limit of the personal space is reached", `groupMaxWorkers` "The worker limit of the group is reached", `dindUnavailable`, `diskLow`, `pullLimit`) |
+| `workersPending` | `count` and a reasons table (`noNodes` "No online node matches", `archMismatch`, `selectorMismatch`, `insufficientCapacity`, `userMaxWorkers` "The worker limit of the personal space is reached", `groupMaxWorkers` "The worker limit of the group is reached", `dindUnavailable`, `diskLow`, `pullLimit`, `optOutNotApplied`, `nodeAllocation` "The nodes the runners are allocated to cannot take them now", `scanNodeLimit` "Every matching node holds the scan's node limit") |
 | `crashLoop` | worker id and node (a link to the node page for admins only), exit code, OOM badge, restarts, `logTail` in a `LogView` (ANSI stripped) |
 | `imagePullFailed` | node, message |
 | `workerErrors` | worker, `ScantorError` (type, phase, message) |
@@ -649,7 +666,9 @@ Tabs (`?tab=`): `overview` (default), `results`, `query`, `workers`, `events`, `
 | `stalled` | number of analyses recorded as lost |
 | `clockSkew` | node, offset in ms |
 
-- `ScanSettingsCard`: effective settings (`dl`), task config and scan config (JsonView; `"***"` values
+- `ScanSettingsCard`: effective settings (`dl`; a scan with node allocations adds "Node allocations",
+  `<node>: N workers, limit M` per node joined by "; " with a deleted node as "<short id> (deleted node)", and
+  "Floating workers"), task config and scan config (JsonView; `"***"` values
   render as a lock icon + "secret"), template resolutions from `scheduling.resolved` (template, resolved
   scan config, provenance such as list id, month, source URL, SHA-256, fetched at, expected total), and
   `scheduling.error` when set.
@@ -746,10 +765,90 @@ A note links to the authoring guides ([templates](templates.md) is the internal 
 
 ### 5.15 Nodes (`/admin/nodes`, `/admin/nodes/:nodeId`)
 
-- `NodeTable` from `listNodes` (filters state, pool; a filter change reads the list at once, and only the
+- Two views, the tabs "Canvas" and "Table" in the toolbar (aria "Node views", `?view=table` for the table, the node
+  canvas without it or with `?view=canvas`). Only the open view polls: the node canvas reads `getNodeOverview` every
+  5 s, the table `listNodes` every 10 s (§9). "Refresh" re-reads the open view and "Add node" works in both (the canvas
+  re-reads after a create); the state and pool filters belong to the table.
+- Node canvas (`NodeCanvas`, drawn with vue-flow, test id `node-canvas`): a dotted area that fills the panel, at least
+  32 rem high so the page still scrolls on small screens. The wheel zooms the canvas, except over the scrolling lists of
+  the cards (`nowheel`); links in cards carry `nodrag`, their controls `nodrag` and `nopan`, so a press on them neither
+  drags the card nor pans the canvas (the built-in node's card, which does not drag, pans it elsewhere).
+  - The master card (`NodeCanvasMasterCard`, the parent node (vue-flow's `parentNode`) of the built-in node's card):
+    "Master" with the version, the health badge (status kind `health`) and "Nodes report every <n>s"
+    (`statusIntervalMs`: the live interval while node metrics are watched, [nodes](nodes.md) §7.2). "Health": the four
+    components with their state, and RabbitMQ's alarms. "Services": the compose services of the master's Docker engine
+    with their state (Docker's health while one runs with a healthcheck, else its container state: status kind
+    `masterService`), CPU and memory, or "The master's Docker engine cannot be read." "Waiting for placement": the
+    workers of active scans that wait for a node, then per scan (a link, most waiting workers first) its waiting
+    workers and the reasons with their counts (the labels of §5.13.1).
+  - A node card (`NodeCanvasNodeCard`) for the built-in node inside the master card and for every remote node on the
+    right: the name (a link to the node page), "built-in" pill, state badge, "cordoned" badge, the menu "Node actions for
+    <name>" (the table's menu without Edit: "Show join command", "Rotate token", "Revoke token", Delete, with the same
+    confirmations and the built-in node's restrictions and label), pool, `os/arch`, version, the first six labels ("+n"
+    for the rest), the warnings of the table as lines, "Workers <active> / <capacity>" with a bar and the admin worker
+    limit when set, "Workers use <cores> · <memory>", and four tiles: CPU (usage, cores, load), Memory (usage, used of
+    total), Disk (usage of Docker's storage filesystem, free of total) and Network (received, sent), each with a
+    sparkline of the last 15 minutes (`MetricSparkline`, an SVG image whose name carries the current value) and, for the
+    ratios, a gauge (from 75 % warning, from 90 % error: status kind `usage`). Without node metrics the tiles give way to
+    "No node metrics reported yet."; a metrics helper that is not ready adds a line (status kind `metricsHelper`):
+    "Metrics helper starting: network metrics follow shortly", "Metrics helper disabled (SCANTOR_NODE_METRICS_HELPER):
+    no network metrics" or "Metrics helper failed: <reason>" (the readable text of its error code, [nodes](nodes.md)
+    §6.13).
+  - "Scans on this node" in a node card: per scan on the node (a link, by name; also a scan that only has a node
+    allocation there) its runners and scheduler and its node allocation and scan node limit ("allocated 3 · limit 4"),
+    then a chip per worker: the color of its state (status kind `worker`), a square for a runner, a circle for the
+    scheduler, and a tooltip and an accessible name with its short id, scan, role, state, processes, CPU and memory. A
+    card draws at most 60 chips, "+n more" closes a scan's cut list, and "+n more workers not listed" counts the active
+    workers beyond the 200 of the overview. "No workers on this node." without any.
+  - Node allocations in a node card ([nodes](nodes.md) §12.9), each sent as that node's entry only
+    (`updateScanNodeAllocations` with `nodes: [{nodeId, workers, maxWorkers}]`, merged into the scan's other entries,
+    `toast: false`): "Edit node allocation of <scan> on <name>" (a pencil next to a scan that is creating, running or
+    paused) opens `NodeScanAllocationEditor` in the card, "Allocated workers" and "Scan node limit" (empty: none) with
+    "Save node allocation of <scan>" and "Cancel editing the node allocation of <scan>"; an allocation above the limit
+    shows "The allocated workers must be at most the limit" and one above the scan's workers "The scan has only <n>
+    runner workers: scale the scan first (“Scale scan” on its page)." before any request, the server's issues show
+    below the fields as sentences (a sum of the node allocations above the scan's workers adds "Scale the scan first
+    (“Scale scan” on its page) or lower its node allocations on other nodes (“Node allocations”)." instead of the
+    server's advice to raise workers in the same request, in "Allocate scan" too), and emptying both removes the entry
+    ("Saving without both values removes the node allocation."). "Allocate scan" (named "Allocate scan to <name>")
+    opens `NodeAllocateScanModal` "Allocate a scan to <name>": "Scan to allocate" searches the scans that are
+    creating, running or paused in every space (`listScans?state=…&q=`, debounced), the chosen scan is read
+    (`getScan`) for "<n> runner workers; <m> allocated on <k> nodes, <f> floating." and its entry for the node, and
+    "Save node allocation" stays disabled until a value changes; a node the scan's node selector excludes, an
+    allocation above the limit and allocations above the scan's workers are explained first. Both toast "Node
+    allocation saved" (or "Node allocation removed") with "<scan> on <name>", and the canvas reads the overview again.
+  - The footer of a node card: the switch "Cordon" (named "Cordon <name>", `updateNode` `{cordoned}`, disabled with a
+    spinner while it saves; toasts "Node <name> cordoned" or "Node <name> no longer cordoned", an error toast
+    otherwise), "Edit node <name>" (`NodeFormModal`: pool, labels, admin worker limit, cordon), "Edit overrides of
+    <name>" (`NodeDaemonOverridesModal` from the overview's `daemonConfig`, "Daemon overrides of <name> saved"; while
+    `editOverridesBlocker` names a reason it stays focusable with `aria-disabled`, and its name and tooltip read "Edit
+    overrides of <name>: <reason>") and "Open details of <name>" (a link to the node page). After every change made on
+    the canvas the page reads the overview again (`reload`), and the answer of a poll that was already in flight is
+    dropped.
+  - An edge from the master to every remote node, styled by the node's state: online solid, with moving dashes while a
+    worker of the node runs (still for users who prefer reduced motion), offline dashed in the error color, pending and
+    revoked thin and faded. Up to six remote nodes the edges are labelled with the node's host network rate ("↓
+    1.5 MiB/s · ↑ 200 KiB/s"); every edge is an image named "Master to node <name>: <state>, receives …, sends …".
+  - Every card is a focusable group named by its aria-label ("Master: health <status>, version <version>", "Node
+    <name> (built-in): <state>, cordoned, <n> of <capacity> workers"). Nothing is selectable, connectable or deletable,
+    and the keyboard does not move cards.
+  - The master and the remote node cards can be dragged; the built-in node's card moves with the master (a drag on it
+    pans the canvas). The positions and a viewport the user zoomed or panned to are kept per browser (§14). Cards
+    without a position take the auto layout's: the master at the left, the remote nodes in a grid to its right with
+    ⌈√n⌉ columns (at most four), each row as high as its tallest card and the grid centered on the master when it is
+    lower; on first draw the measured card sizes replace the estimated ones. A card whose slot another card already
+    covers (a node added while the canvas is open, or since the positions were stored) takes the first free slot of
+    that grid instead, row by row and on below the last row, so it never lands on another card. The first visit fits
+    the cards into view. The controls at the top right are "Zoom in", "Zoom out", "Fit view" (also forgets the stored
+    viewport, so the next visit fits again) and "Arrange nodes" (back to the auto layout, forgetting the stored
+    positions and viewport); a legend of the worker chips sits at the bottom left, and from six cards on a minimap
+    ("Overview of the node canvas") at the bottom right.
+- Table view: `NodeTable` from `listNodes` (filters state, pool; a filter change reads the list at once, and only the
   latest read is applied; a pool that is no slug shows "A pool is 1–64 lowercase letters, digits or
   hyphens." under the filter instead of a request): name (mono) + "built-in" pill, state badge, cordoned
-  badge, pool, labels (chips), arch, CPUs, memory, free disk, workers `activeWorkers / capacity`, DinD
+  badge, pool, labels (chips), arch, CPUs, memory, free disk, "CPU usage" and "Memory usage" of the latest node
+  metrics (`Node.metrics`; the cores and load, or used of total memory, as their title; warning from 75 %, error from
+  90 %, status kind `usage`; – without node metrics), workers `activeWorkers / capacity`, DinD
   mode, version, last seen (relative), warnings: egress deny not applied (`info.egressDenyApplied ===
   false`), "Network not isolated" (`info.networkIsolated === false`, [nodes](nodes.md) §6.8), clock offset > 2 s,
   node resolver `failed`, `degraded` or `unreachable` ("Node resolver <state>: <the readable text of its error
@@ -764,7 +863,8 @@ A note links to the authoring guides ([templates](templates.md) is the internal 
   warning "This token is shown only now. A node sees everything about the scans placed on it; add only machines you
   trust like the master." The snippets always name the public URL; through the tunnel the checklist of `NodeJoinModal`
   adds "Nodes connect to <publicUrl>, never through the tunnel URL."
-- Row actions (aria "Node actions"): Edit (`NodeFormModal` + cordon switch → `updateNode`), Show join
+- Row actions (aria "Node actions", the items of `nodeActionItems` in `utils/nodes.ts`, which the canvas's cards share
+  without Edit; the page handles both): Edit (`NodeFormModal` + cordon switch → `updateNode`), Show join
   command (`getNodeJoin`, token placeholder `${SCANTOR_NODE_TOKEN}`), Rotate token (`ConfirmModal` →
   `rotateNodeToken` → `SecretRevealModal`), Revoke token (`ConfirmModal`, "Its workers are rescheduled" →
   `revokeNodeToken`), Delete (`ConfirmModal` → `deleteNode`). Rotate, revoke and delete are disabled for
@@ -779,6 +879,19 @@ A note links to the authoring guides ([templates](templates.md) is the internal 
   workers on the node (`listNodeWorkers`: scan link, role, state, processes, restarts), node events
   (`listNodeEvents`). The "Opt-out list" row adds "Node resolver refuses <n> opted-out domains" (with "· <m> queries
   refused") while `info.resolver.stats.optOutDomains > 0`.
+- Node detail, "Node metrics" card (`NodeMetricsCard`, from `Node.metrics` and `getNodeMetrics`, [nodes](nodes.md)
+  §6.13): a region (`section` named by its `h2` "Node metrics", test id `node-metrics`) with "Metrics helper" and its
+  state badge (status kind `metricsHelper`), "Sampled <relative time>" and the select "Metrics window" ("Last 15
+  minutes", "Last hour" (the default), "Last 6 hours", "Last 24 hours"). Eight charts: CPU (usage; cores, user,
+  system, iowait, steal), Load (1 min; 5 and 15 min, on <cores>), Memory (usage; used of total, swap), Disk (usage of
+  Docker's storage filesystem; free of total), Network (received, sent; two lines with a legend), Active workers (of
+  the capacity), Workers CPU and Workers memory (what the node's worker containers use, of the node's cores and
+  memory). Each shows its current value (ratios colored from 75 % and 90 %, status kind `usage`), its facts, its peak
+  in the window and a `MetricSparkline` on the window's time grid (one slot per `stepMs` up to now, so a step without a
+  sample is a gap), "−<window>" and "now" under it, whose accessible name carries the window and the current value
+  ("CPU usage over the last hour, now 25.0 %"). Below: the host's network interfaces with their rates (the
+  default-route ones marked), "<n> points, one per <step>", and a failed read in red. A metrics helper that is not
+  ready adds the line of the node canvas. "Not reported by the node's daemon." without node metrics.
 - Node detail, "Node resolver" card (`NodeResolverCard`, from `info.resolver`, [nodes](nodes.md) §6.11.5): a region
   (`section` named by its `h2` "Node resolver", test id `node-resolver`) with the state badge (status kind
   `resolver`, §10), mode ("· kept for existing workers" while a disabled resolver still serves workers), address
@@ -1164,6 +1277,25 @@ never linkified (§13). Mutations of `useOptOutActions` use `toast: false` and t
   `?tab=requests&request=<optOutRequestId>` from `optOutRequestLink`, "request deleted" when `optOutRequestState` is
   null although `optOutRequestId` is set, or "added by <IdChip>"; no read per row), created; the row menu "Edit opt-out" (`OptOutFormModal` in edit mode: address blocking of a
   domain, note) and a two-step "Remove opt-out <value>" button (the `GroupMembersTable` pattern). Polled every 60 s.
+- **Export and import** (navbar, every tab): "Export opt-outs" is a `UDropdownMenu` with two link items, "JSON export
+  file" and "Text, one value per line": anchors with `download` to `exportOptOuts?format=json|text` (`exportUrl`), a
+  navigation, never a fetch (§8), so the server's `Content-Disposition` names the file. "Import opt-outs" opens
+  `OptOutImportModal`: `FileDropZone` (`.json`, `.txt`, at most `OPT_OUT_IMPORT_MAX_BYTES`, 16 MiB) or the textarea
+  "Targets to import" (disabled while a file is chosen). `readOptOutImport` reads the input like the CLI (JSON when it
+  starts with `{` or `[`: an export file, checked for its `format` and `version`, or an array of targets and entries;
+  else one target per line, `#` lines and blank lines skipped, repeated targets once) through the shared parser, so
+  the status line "Import preview" ("<n> targets: <n> domains, …", `optOutImportSummary`) and the alert "Invalid
+  entries" ("Line <n>: <message>", "Entry <n>: <message>", at most 100 shown) appear before anything is sent; a JSON
+  entry with another `kind` than its value's, an unknown field or a field of the wrong type is refused like the
+  server refuses it. "Block resolved addresses" and "Note" show only with plain targets (lines, strings of a JSON
+  array) and apply only to them; the entries of an export file keep theirs (`optOutImportBody`). The warnings of
+  `coverageWarnings` over every target ("The import may need a confirmation": the server counts only new targets) come
+  first; "Import opt-outs" sends one `importOptOuts` without `confirm`, and a 422 shows the coverage the server counted
+  with the checkbox "Confirm the broad selection", which the next send needs (`confirm: true`); a changed input or
+  switch starts over. A 400 lists the server's issues under "Nothing was imported", named by their line or entry
+  (`optOutImportIssueText`), with "The first <n> of <issueCount> issues" when the server returned only 100. Success
+  closes the modal, toasts "Opt-outs imported" with the created, updated and unchanged counts and shows the list tab
+  (reloaded).
 - **Enforcement tab** (`OptOutEnforcement`, `data-testid="opt-out-enforcement"`, from `getOptOutBlocklist`): revision
   and required revision, the mode ("strict" or "best effort" with a one-line explanation; `gating` reads "placement
   waits for enforcing nodes"), the counts (opt-outs, IPv4 and IPv6 prefixes, IPv4 addresses, domains, excluded),
@@ -1270,7 +1402,8 @@ field, on the nearest rendered ancestor, or as a form-level alert when no field 
 | `useAdminGroups(search)`, `useGroup(groupId)` | the admin groups list (cursor paging, name-prefix search, create, delete) and one group with its members and the admin mutations (`updateGroup`, `addGroupMember`, `removeGroupMember`, `deleteGroup`); mutations throw `ApiError` for inline errors |
 | `useGroupFilter({initial, spacesOnly, syncQuery})` | the group filter of a list page: `?group=` over the remembered value, sanitising against the loaded groups, the address bar following the filter (`syncQuery`), and the list query (`group`, `userId` or `mine`) through `groupFilterQuery` (§5.25) |
 | `useUserLabels()` | creator labels: "you", member names from `getGroup`, emails from `getUser` for admins, else the short id |
-| `useScan(scanId)` / `useScanActions(scan)` | scan polling by state; action availability (`scanActions`) and calls with confirmations and toasts |
+| `useNodes(filters, {enabled})`, `useNode(nodeId)`, `useNodeOverview({enabled})`, `useNodeMetrics(nodeId, window, {enabled})` | the nodes table (`listNodes`, polled while `enabled`, a filter change reads at once) with the node mutations (`toast: false`, throwing `ApiError`), one node with its workers and events, the node canvas's overview (`getNodeOverview`, every 5 s while `enabled`, background reads, the last failure in `error`; `reload()` reads at once after a change, and only the latest read's answer is applied) and the node page's node metrics history (`getNodeMetrics` of the chosen window, polled by window while the node is loaded; `history` holds only an answer for the current node and window) (§5.15) |
+| `useScan(scanId)` / `useScanActions(scan)` / `useScanNodeAllocations()` / `useAllocatableScans()` | scan polling by state; action availability (`scanActions`) and calls with confirmations and toasts; for admins the node choices (`listNodes`), one scan (`getScan`) and `updateScanNodeAllocations`, all `toast: false`, throwing `ApiError` (§5.13, §5.15); the scan choices of "Allocate scan" (`listScans` of the creating, running and paused scans of every space, `q` debounced 300 ms, the chosen scan kept as an item) |
 | `useTestRunStream(testRunId)` | `EventSource` lifecycle, event reducer, polling fallback |
 | `useScripts()`, `useScript(id)`, `useScriptChoices(space)`, `useScriptActions()` | script lists, one script polled (§9), the searchable script select of "Run script" (scripts of the scan's space), create and delete with toasts |
 | `useScriptRuns(scriptId)`, `useScriptRun(runId)`, `useScriptRunLog(run)`, `useScanChoices(space)`, `useScriptRunActions()` | run history, one run polled while active, the incremental log reader (`afterLine`, last 5000 lines), the scan picker's choices (scans of the script's space, `spaceQuery`), start, cancel and restart |
@@ -1280,7 +1413,7 @@ field, on the nearest rendered ancestor, or as a form-level alert when no field 
 | `useUiPrefs()` | versioned localStorage store (§14) |
 | `useFollowScroll(container, lineCount)` | "Follow log" of `LogView` and `BuildLog`: scrolls to the end on mount and on new lines while following, pauses when scrolled up |
 | `useDisclaimer()` | the disclaimer page: `load()` (`getDisclaimer`, on mount and "Refresh" only, never polled), `save(changes)` (`updateDisclaimer` with the loaded `revision`, `toast: false`, throws `ApiError`), `preview(body)` (`previewDisclaimer`) (§5.26) |
-| `useOptOutRequests(filters, {enabled})`, `useOptOutList(filters, {enabled})`, `useOptOutRequest(id)`, `useOptOutBlocklist({enabled})`, `useOptOutRefreshJob(blocklist, onSettled)`, `useOptOutActions()` | the opt-out pages (§5.27): the request and opt-out lists over `useCursorList` with `usePoll` (each loads and polls only while `enabled`, i.e. while its tab is open); one request (`getOptOutRequest`) with `request`, `error` (only of the last finished read of the current id) and `notFound` (`request` null after a 404); the blocklist (`useApiFetch` with a poll); `useOptOutRefreshJob` returns `{jobId, state, active, follow}`: it follows the refresh job the tab started until it settles, then the blocklist's `refresh`; `useOptOutActions` holds the mutations `approve`, `reject`, `deleteRequest`, `deleteRequestsOfBlock`, `countPendingOfBlock`, `create`, `update`, `remove`, `refresh` and `check`, all `toast: false`, throwing `ApiError`. The links between requests and opt-outs come from the representations (`OptOut.optOutRequestState`, `OptOutRequest.optOuts`), never from a read per id |
+| `useOptOutRequests(filters, {enabled})`, `useOptOutList(filters, {enabled})`, `useOptOutRequest(id)`, `useOptOutBlocklist({enabled})`, `useOptOutRefreshJob(blocklist, onSettled)`, `useOptOutActions()` | the opt-out pages (§5.27): the request and opt-out lists over `useCursorList` with `usePoll` (each loads and polls only while `enabled`, i.e. while its tab is open); one request (`getOptOutRequest`) with `request`, `error` (only of the last finished read of the current id) and `notFound` (`request` null after a 404); the blocklist (`useApiFetch` with a poll); `useOptOutRefreshJob` returns `{jobId, state, active, follow}`: it follows the refresh job the tab started until it settles, then the blocklist's `refresh`; `useOptOutActions` holds the mutations `approve`, `reject`, `deleteRequest`, `deleteRequestsOfBlock`, `countPendingOfBlock`, `create`, `update`, `remove`, `refresh`, `check` and `importList`, all `toast: false`, throwing `ApiError`, and `exportUrl(format)`, the href of the export's download links. The links between requests and opt-outs come from the representations (`OptOut.optOutRequestState`, `OptOutRequest.optOuts`), never from a read per id |
 | `useCopy()` | `writeClipboard` (`utils/clipboard.ts`: the Clipboard API, then an `execCommand('copy')` fallback whose result is checked) + toast "Copied", or "Copy failed" when both refuse (VueUse's `useClipboard` never reports a refusal) |
 
 ## 8. Central fetch wrapper and errors
@@ -1347,7 +1480,9 @@ per consumer; stops on unmount.
 | Script run (`getScriptRun`) | 2 s | while `queued`/`building`/`running`, then stop |
 | Script run log (`getScriptRunLogs`) | 2 s | until the page is `complete` |
 | Editor (`getEditor`) | 2 s while `starting`/`stopping`, otherwise 30 s | editor page |
-| Nodes list (`listNodes` without `include`), node detail (`getNode` with the daemon configuration and the node resolver report) | 10 s | page visible |
+| Nodes list (`listNodes` without `include`), node detail (`getNode` with the daemon configuration and the node resolver report) | 10 s | page visible; the list only in the table view of `/admin/nodes` |
+| Node canvas (`getNodeOverview`) | 5 s | canvas view of `/admin/nodes` open, page visible; every read keeps the nodes at the live interval ([nodes](nodes.md) §7.2); read again after every change made on the canvas |
+| Node metrics history (`getNodeMetrics`) | 10 s for the windows 15m and 1h, 60 s for 6h and 24h | node page with a loaded node, page visible; a change of the window reads at once; every read keeps the nodes at the live interval |
 | Sidebar counts | 15 s | always (signed in); admins also read the offline nodes and the pending opt-out requests |
 | Groups (`useGroups`, `listGroups`) | 60 s | from the first page that uses it; a page that mounts re-reads it when the last read is older than 15 s, and a move dialog re-reads it when it opens |
 | Admin groups list | 60 s; 10 s while a group is being deleted | page visible |
@@ -1389,14 +1524,19 @@ per consumer; stops on unmount.
 | optOutRequest | `pending` warning (`i-lucide-clock`) · `approved` success (`i-lucide-check`) · `rejected` neutral (`i-lucide-x`) |
 | optOutResolution | `pending` neutral (`i-lucide-clock`) · `resolved` success (`i-lucide-check`) · `failed` error (`i-lucide-circle-alert`) |
 | nodeOptOut | `applied` success · `failed` error · `disabled` neutral |
+| metricsHelper | `starting` info · `ready` success · `failed` error · `disabled` neutral |
+| health | `ok` success · `degraded` warning · `down` error (the master and its components) |
+| masterService | `created` neutral · `starting` info · `running`/`healthy` success · `unhealthy` error · `restarting`/`paused` warning · `removing` neutral · `completed` (a one-shot service that exited with code 0) neutral · `exited`/`dead` error |
+| usage | `normal` primary · `high` warning (from 75 %) · `critical` error (from 90 %), the gauges of the node canvas |
 | export / job | `queued` neutral · `running` info · `ready`/`succeeded` success · `failed` error · `cancelled` neutral |
 | bundle | `queued` neutral · `running` info · `ready` success · `failed` error (as exports) |
 | editor | `starting` info · `running` success · `stopping` warning · `stopped` neutral |
 | condition severity | `info` info · `warning` warning · `error` error |
 
 - Formatting (`app/utils/format.ts`): relative times ("3 min ago") with the absolute ISO time in a
-  tooltip; durations `1h 02m`, `1m 23s`, `850 ms`; bytes in binary units (`1.5 GiB`); counts with
-  `Intl.NumberFormat`; percentages with one decimal.
+  tooltip; durations `1h 02m`, `1m 23s`, `850 ms`; bytes in binary units (`1.5 GiB`) and byte rates (`1.5 MiB/s`);
+  CPU cores (`0.52 cores`, `1 core`, `12 cores`); counts with `Intl.NumberFormat`; percentages with one decimal, also of
+  usage ratios (`42.0 %`).
 
 ## 11. Accessibility and test hooks
 
@@ -1408,7 +1548,10 @@ of the contract:
    name, for example "Remove passkey MacBook"; file chips "Download <file> of analysis <seq>"). Nuxt UI's
    own icon-only buttons get their tooltip from `SidebarCollapseButton`, `NumberInput` and `CloseButton`;
    a menu trigger nests the tooltip inside the menu (`UDropdownMenu` > `UTooltip` > `UButton`), because
-   `UDropdownMenu` renders no element that could carry the tooltip trigger.
+   `UDropdownMenu` renders no element that could carry the tooltip trigger. An icon-only button that is unavailable
+   for a reason stays focusable with `aria-disabled="true"` instead of `disabled` (a disabled button gets no pointer
+   or focus events, so no tooltip), and the reason joins its name and so its tooltip ("Edit overrides of <name>:
+   <reason>"), which tests match by the canonical prefix.
 2. Canonical names (tests depend on them): "Refresh", "Open navigation", "Collapse sidebar", "Use system theme",
    "Use light theme", "Use dark theme", "Sign in", "Sign in with passkey", "Sign out", "New task", "New scan",
    "Open in editor", "Publish revision", "Start scan", "Pull from git", "Download workspace", "Delete task",
@@ -1422,19 +1565,23 @@ of the contract:
    script", "Move scan", "Move credential", "Restart editor", "New group", "Create group", "Save group", "Delete
    group", "Add member", "Back to groups", "Search groups", "Save disclaimer page", "Open disclaimer page",
    "Insert example", "View opt-out request", "Approve opt-out request", "Reject opt-out request", "Delete
-   opt-out request", "Delete pending requests", "Add opt-out", "Edit opt-out", "Remove opt-out", "Refresh
-   domains and AS numbers", "Check target"; radio labels on the consent page: "Read only", "Read and write",
+   opt-out request", "Delete pending requests", "Add opt-out", "Edit opt-out", "Remove opt-out", "Export opt-outs",
+   "Import opt-outs", "Refresh domains and AS numbers", "Check target", "Zoom in", "Zoom out", "Fit view", "Arrange
+   nodes", "Edit node", "Cordon", "Open details", "Allocate scan", "Edit node allocation", "Save node allocation",
+   "Cancel editing the node allocation", "Node allocations", "Add node allocation", "Save node allocations"; radio labels on the consent page: "Read only", "Read and write",
    "Admin". Where the same control repeats within a region, the canonical name is followed by its context ("Add
    item to <field>", "Remove item <n> from <field>", "Show value of <field>", "User actions for <email>", "Group
    actions for <name>", "Move credential <name>", "Remove <email> from <group>", "Opt-out request actions for
-   <target>", "Delete pending requests from <clientBlock>", "Remove opt-out <value>"), so tests match these
-   names by their canonical prefix.
+   <target>", "Delete pending requests from <clientBlock>", "Remove opt-out <value>", "Remove node allocation of <node>", the controls of a node card: "Node
+   actions for <name>", "Edit node <name>", "Edit overrides of <name>", "Cordon <name>", "Open details of <name>",
+   "Allocate scan to <name>", "Edit node allocation of <scan> on <name>", "Save node allocation of <scan>"), so tests
+   match these names by their canonical prefix.
 3. Non-interactive regions that tests assert on carry `data-testid`: `scan-progress`, `scan-stats`,
    `scan-health`, `condition-<type>`, `build-log`, `build-errors`, `test-run-log`, `analysis-slideover`,
    `secret-reveal`, `unpublished-badge`, `script-run-form`, `script-run-progress`, `script-run-error`,
    `script-run-result`, `script-run-outputs`, `script-run-log`, `script-run-dropped-lines`, `group-badge`,
    `personal-badge`, `editor-groups`, `editor-restart-notice`, `disclaimer-state`, `disclaimer-preview`,
-   `opt-out-enforcement`, `opt-out-request`. Table rows carry `data-row-id="<id>"` (analyses:
+   `opt-out-enforcement`, `opt-out-request`, `node-canvas`, `node-metrics`. Table rows carry `data-row-id="<id>"` (analyses:
    `data-row-id="<seq>"`, schema tables: the property path, query results: `seq`, `id` or `_id`, pending
    reasons: the reason); `UTable` cannot set row attributes, so `useTableRowIds` writes the attribute onto
    each rendered row. Tables of resources also bind that id as `get-row-id` (`tableRowId`, which they pass to
@@ -1570,6 +1717,7 @@ presigned URLs with forced `Content-Disposition`/`Content-Type` ([architecture](
 | `queries.<scanId>` | recent query console inputs | 20 per scan, 50 scans, LRU |
 | `testRunDrafts.<taskId>` | last test-run inputs **without** `writeOnly` fields; configs only while their schemas are known, reduced to the declared properties (§5.8) | 50 tasks, LRU |
 | `filters.scans` | last scans-list filters `{state, task, group}` (§5.11; `group` is a group filter value of §5.25, and a stored `onlyMine: true` of earlier versions reads as `mine`); other lists start unfiltered | – |
+| `nodeCanvas` | the node canvas (§5.15): `positions` of the cards by node id (`master` for the master card) in whole canvas pixels, written when a drag ends (the positions of every card then on the canvas) and emptied by "Arrange nodes"; `viewport` `{x, y, zoom}` after the user panned or zoomed, null after "Fit view" or "Arrange nodes" (the canvas then fits its cards on open) | 500 positions; coordinates within ±1,000,000, zoom 0.05–4; invalid entries are dropped |
 
 - Never stored: tokens, API keys, node tokens, passwords, `writeOnly` values, results, script-run inputs (the
   secrets of a run form are never kept). The only exception

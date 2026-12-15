@@ -2308,7 +2308,9 @@ scantor opt-outs [flags]
 * [scantor opt-outs check](#scantor-opt-outs-check)	 - Check whether the opt-out list covers a target (admins)
 * [scantor opt-outs create](#scantor-opt-outs-create)	 - Add targets to the opt-out list (admins)
 * [scantor opt-outs delete](#scantor-opt-outs-delete)	 - Remove opt-outs from the opt-out list (admins)
+* [scantor opt-outs export](#scantor-opt-outs-export)	 - Export the opt-out list (admins)
 * [scantor opt-outs get](#scantor-opt-outs-get)	 - Show an opt-out (admins)
+* [scantor opt-outs import](#scantor-opt-outs-import)	 - Add the targets of a file to the opt-out list (admins)
 * [scantor opt-outs list](#scantor-opt-outs-list)	 - List the opt-out list (admins)
 * [scantor opt-outs refresh](#scantor-opt-outs-refresh)	 - Run the opt-out refresh now (admins)
 * [scantor opt-outs requests](#scantor-opt-outs-requests)	 - Review the opt-out requests of the disclaimer page (admins)
@@ -2463,6 +2465,45 @@ scantor opt-outs delete <optOutId>... [flags]
 * [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
 
 
+## scantor opt-outs export
+
+Export the opt-out list (admins)
+
+### Synopsis
+
+Admins only. Write the whole opt-out list to stdout or, with --file, to a file. --format json (the default) writes the export file 'scantor opt-outs import' reads back, on this master or another one: the kind, value, address blocking, note and timestamps of every opt-out, sorted by kind and value, without ids, request links or resolutions. --format text writes one canonical value per line for other tools; it loses the notes and which domains are DNS only.
+
+```
+scantor opt-outs export [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs export -f opt-outs.json
+  scantor opt-outs export --format text > opt-outs.txt
+```
+
+### Options
+
+```
+  -f, --file string     write the export to this file (- = stdout)
+      --force           overwrite an existing file
+      --format string   json (the export file) or text (one value per line) (default "json")
+  -h, --help            help for export
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
 ## scantor opt-outs get
 
 Show an opt-out (admins)
@@ -2485,6 +2526,47 @@ scantor opt-outs get <optOutId> [flags]
 
 ```
   -h, --help   help for get
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor opt-outs](#scantor-opt-outs)	 - Manage the opt-out list and its enforcement (admins)
+
+
+## scantor opt-outs import
+
+Add the targets of a file to the opt-out list (admins)
+
+### Synopsis
+
+Admins only. Add the targets of a file (- reads stdin) to the opt-out list: an export file of 'scantor opt-outs export' (of this master or another one), a JSON array of its entries or of targets, or text with one target per line (blank lines and lines starting with # are skipped). --format auto (the default) reads JSON when the content starts with { or [, else text. The targets are sent as written: the orchestrator parses them like 'scantor opt-outs create' and checks the import as a whole, so one refused target fails it (each issue names its entry, or its line for text) and nothing is added. A file of more than 10000 entries is sent in parts of 10000, one after another and each checked as a whole: a line on stderr names every part added, a refused part ends the import with the parts before it added, and importing the file again after the fix adds the rest. An import only adds: a new target becomes an opt-out, an existing opt-out at most starts blocking addresses or gets the note it lacked; nothing is weakened or removed, so importing a file again changes nothing. --block-addresses=false makes the domains of text lines and JSON strings DNS only and --note sets their note; JSON entries carry their own. Prints how many opt-outs were created, updated and left unchanged (-o json: every target with its opt-out id and outcome). Targets that add broad coverage (more than 65536 IPv4 addresses, an IPv6 prefix shorter than /32 or any AS number) need --yes; without it the command fails with confirmationRequired and names what they would add. A target is an IP address (192.0.2.10), a CIDR range (198.51.100.0/24, at most /8 for IPv4 and /16 for IPv6), a domain (example.org, which covers its subdomains) or an AS number (AS64500); a URL is reduced to its host. Private, local and other special-purpose addresses, public suffixes, reserved AS numbers and the hosts of this master are refused, and the whole list covers at most 2^26 IPv4 addresses and 16 IPv6 prefixes shorter than /32.
+
+```
+scantor opt-outs import <file|-> [flags]
+```
+
+### Examples
+
+```
+  scantor opt-outs import opt-outs.json
+  scantor opt-outs import ranges.txt --note "mail from the operator, 2026-10-21" --yes
+  printf 'example.org\nexample.net\n' | scantor opt-outs import - --block-addresses=false
+```
+
+### Options
+
+```
+      --block-addresses   text lines and JSON strings: block the addresses of domains too (false = DNS only) (default true)
+      --format string     auto, json or text (default "auto")
+  -h, --help              help for import
+      --note string       text lines and JSON strings: note for the admins (why the targets were opted out)
+      --yes               confirm targets that add broad coverage
 ```
 
 ### Options inherited from parent commands
@@ -3134,6 +3216,7 @@ scantor scans [flags]
 ### SEE ALSO
 
 * [scantor](#scantor)	 - Run scanning tasks at scale
+* [scantor scans allocate](#scantor-scans-allocate)	 - Set the node allocations and scan node limits of a scan
 * [scantor scans cancel](#scantor-scans-cancel)	 - Cancel a scan
 * [scantor scans conditions](#scantor-scans-conditions)	 - List why a scan is not progressing
 * [scantor scans delete](#scantor-scans-delete)	 - Delete a finished scan with its results
@@ -3151,6 +3234,51 @@ scantor scans [flags]
 * [scantor scans watch](#scantor-scans-watch)	 - Follow a scan's progress until it finishes
 * [scantor scans worker](#scantor-scans-worker)	 - Inspect one worker of a scan
 * [scantor scans workers](#scantor-scans-workers)	 - List the workers of a scan
+
+
+## scantor scans allocate
+
+Set the node allocations and scan node limits of a scan
+
+### Synopsis
+
+Change the node allocations and scan node limits of a creating, running or paused scan. A node allocation keeps at least that many of the scan's runners on the node: they are placed only there and wait while the node cannot take them. A scan node limit is the most runners of the scan on the node (0: none). The other runners (workers minus the allocations) float over the nodes that match the scan's node selector as usual, within the limits, and may join an allocation's runners on its node. Allocations and limits apply to runners only, never to the scheduler. A node must exist, match the scan's node selector and, once it reported them, the revision's platform and Docker-in-Docker for a privileged revision; the allocations sum to at most the scan's workers. Admins only. A node is addressed by its id or its name.
+
+--node NODE=N sets the node allocation and --limit NODE=M the scan node limit of a node (none removes the value); --remove NODE removes both. Nodes you do not name keep their values, unless --replace makes the named nodes the whole list (--replace alone removes every node allocation and limit). --workers sets the scan's workers in the same change, for example to make room for a larger allocation. Runners above a lowered limit drain gracefully, like a scale-in, and so do the floating runners that no longer fit when an allocation grows or moves; new runners fill the allocations. Lowering an allocation alone drains nothing: set a scan node limit to move runners off a node. The command prints the scan's node allocations afterwards.
+
+```
+scantor scans allocate <scan> [flags]
+```
+
+### Examples
+
+```
+  scantor scans allocate 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --node scan-eu-1=10 --node scan-eu-2=20 --workers 30
+  scantor scans allocate 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --limit builtin=0
+  scantor scans allocate 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --remove scan-eu-2
+  scantor scans allocate 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --replace
+```
+
+### Options
+
+```
+  -h, --help                 help for allocate
+      --limit stringArray    scan node limit NODE=M: at most M runners on the node, 0 for none (none removes it; repeatable)
+      --node stringArray     node allocation NODE=N: keep N runners on the node (none removes it; repeatable)
+      --remove stringArray   remove the node allocation and the scan node limit of NODE (repeatable)
+      --replace              replace every node allocation and limit with the named nodes
+      --workers int          set the scan's runner workers in the same change
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor scans](#scantor-scans)	 - Start, follow and control scans
 
 
 ## scantor scans cancel
@@ -3292,7 +3420,7 @@ Show a scan
 
 ### Synopsis
 
-Show a scan: state, progress, analysis counts, scheduling, workers, settings and conditions. With --wait the command waits until the scan has settled (finished or paused).
+Show a scan: state, progress, analysis counts, scheduling, workers, settings, node allocations and conditions. With --wait the command waits until the scan has settled (finished or paused).
 
 Exit codes when waiting: 0 completed without failed or lost analyses, 1 completed with failed or lost analyses, failed, cancelled or paused by the circuit breaker, 2 invalid input, 3 platform error.
 
@@ -3617,6 +3745,8 @@ The scan lands in the space of the revision's task (a group's task: that group, 
 
 The task and scan configs are JSON objects given inline, as @file or as - (stdin); they are validated against the revision's schemas and completed with their defaults. A list file for the list template is uploaded with 'scantor uploads create' and referenced by its id. Settings not given come from the task's manifest defaults; --settings takes a partial settings object (timeoutMs, maxAttempts, backoff, resources, maxAnalysesPerProcess, nodeSelector), and --workers and --processes override it.
 
+Admins can give node allocations and scan node limits of the new scan with --node-allocation NODE=N (keep N runners on the node) and --node-limit NODE=M (at most M runners on the node, 0 for none), by node name or id; 'scantor scans allocate' changes them later.
+
 Scans whose estimated size exceeds the instance's confirmation threshold need --confirm. With --wait the command waits until the scan has settled (finished or paused) and prints it.
 
 Exit codes when waiting: 0 completed without failed or lost analyses, 1 completed with failed or lost analyses, failed, cancelled or paused by the circuit breaker, 2 invalid input, 3 platform error.
@@ -3637,19 +3767,21 @@ scantor scans start [revision] [flags]
 ### Options
 
 ```
-      --confirm              confirm a scan above the instance's confirmation threshold
-      --group string         start the scan in this group's space (id or name; default: the space of the revision's task)
-  -h, --help                 help for start
-      --name string          scan name (≤ 100 characters)
-      --personal             start the scan in your personal space (default: the space of the revision's task)
-      --processes int        connector processes per worker
-      --revision string      revision to scan (alternative to the argument)
-      --scan-config string   scan config: JSON object, @file or - (stdin)
-      --settings string      partial scan settings: JSON object, @file or - (stdin)
-      --task-config string   task config: JSON object, @file or - (stdin)
-      --timeout duration     give up waiting after this duration (0 = no limit)
-      --wait                 wait until the scan has settled (finished or paused)
-      --workers int          number of runner workers
+      --confirm                       confirm a scan above the instance's confirmation threshold
+      --group string                  start the scan in this group's space (id or name; default: the space of the revision's task)
+  -h, --help                          help for start
+      --name string                   scan name (≤ 100 characters)
+      --node-allocation stringArray   node allocation NODE=N: keep N runners on the node (admins only; repeatable)
+      --node-limit stringArray        scan node limit NODE=M: at most M runners on the node, 0 for none (admins only; repeatable)
+      --personal                      start the scan in your personal space (default: the space of the revision's task)
+      --processes int                 connector processes per worker
+      --revision string               revision to scan (alternative to the argument)
+      --scan-config string            scan config: JSON object, @file or - (stdin)
+      --settings string               partial scan settings: JSON object, @file or - (stdin)
+      --task-config string            task config: JSON object, @file or - (stdin)
+      --timeout duration              give up waiting after this duration (0 = no limit)
+      --wait                          wait until the scan has settled (finished or paused)
+      --workers int                   number of runner workers
 ```
 
 ### Options inherited from parent commands

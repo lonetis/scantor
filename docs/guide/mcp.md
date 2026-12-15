@@ -128,7 +128,7 @@ scripts, downloads of script-run outputs and sources (`read_script_run_output` r
 bundles, credentials, API keys, moving tasks, scripts, scans, uploads and credentials between your personal
 space and your groups, managing groups and their members, node management other than daemon overrides
 (creating, editing and deleting nodes, tokens, join commands), the preview of the disclaimer page, deleting opt-out
-requests and refreshing the opt-out list. Use the web UI or the CLI for those (for example
+requests, and refreshing, exporting and importing the opt-out list. Use the web UI or the CLI for those (for example
 `scantor uploads create` for a list file, then pass its id to `start_scan`; `scantor tasks move` to move a
 task into a group). `update_node_daemon_overrides` changes settings of a running node daemon until it restarts
 ([remote nodes](remote-nodes.md#daemon-overrides)); `null` removes an override. The disclaimer page and opt-out
