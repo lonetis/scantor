@@ -99,6 +99,7 @@ function node(changes: Partial<ScantorNode> = {}): ScantorNode {
     createdBy: null,
     activeWorkers: 0,
     daemonConfig: daemonConfig(),
+    metrics: null,
     createdAt: '2026-11-24T07:00:00.000Z',
     updatedAt: '2026-11-24T08:00:00.000Z',
     ...changes,

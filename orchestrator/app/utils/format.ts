@@ -71,6 +71,26 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${rounded} ${BYTE_UNITS[unit]}`
 }
 
+/** A byte rate in binary units: "0 B/s", "512 B/s", "1.5 MiB/s". */
+export function formatByteRate(bytesPerSec: number | null | undefined): string {
+  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec)) return '–'
+  return `${formatBytes(bytesPerSec)}/s`
+}
+
+/** CPU cores, two significant decimals below 1 and one below 10: "0.05 cores", "1 core", "2.5 cores", "12 cores". */
+export function formatCores(cores: number | null | undefined): string {
+  if (cores === null || cores === undefined || !Number.isFinite(cores)) return '–'
+  const value = Math.max(0, cores)
+  const rounded = value < 1 ? Math.round(value * 100) / 100 : value < 10 ? Math.round(value * 10) / 10 : Math.round(value)
+  return `${rounded} ${rounded === 1 ? 'core' : 'cores'}`
+}
+
+/** A usage ratio (0…1) as a percentage: "42.0 %"; values outside the range are clamped. */
+export function formatUsage(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return '–'
+  return formatPercent(Math.min(1, Math.max(0, ratio)) * 100)
+}
+
 /** "100,000". */
 export function formatCount(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '–'

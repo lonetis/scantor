@@ -1,68 +1,25 @@
 <script setup lang="ts">
-import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
+import type { TableColumn } from '@nuxt/ui'
 import type { ScantorNode } from '#shared/types/nodes'
 
-// Nodes list of /admin/nodes (docs/ui.md §5.15): state, cordon, pool, labels, capacity and warnings (including a node
-// resolver that cannot serve and an opt-out list that is not applied or stale) per node, with row actions. Rotate,
-// revoke and delete are disabled for the built-in node, whose token is derived from SCANTOR_SECRET; its menu says so
-// above them.
+// Nodes list of /admin/nodes (docs/ui.md §5.15): state, cordon, pool, labels, capacity, the CPU and memory usage of the
+// latest node metrics and warnings (including a node resolver that cannot serve and an opt-out list that is not applied
+// or stale) per node, with the row menu of utils/nodes.ts (shared with the node canvas's cards), whose actions the page
+// handles. Rotate, revoke and delete are disabled for the built-in node, whose token is derived from SCANTOR_SECRET; its
+// menu says so above them.
 const props = withDefaults(defineProps<{
   nodes: ScantorNode[]
   loading?: boolean
 }>(), { loading: false })
 
-const emit = defineEmits<{
-  edit: [node: ScantorNode]
-  join: [node: ScantorNode]
-  rotate: [node: ScantorNode]
-  revoke: [node: ScantorNode]
-  delete: [node: ScantorNode]
-}>()
-
-const CLOCK_SKEW_MS = 2000
-const BUILTIN_HINT = 'The built-in node\'s token is derived from SCANTOR_SECRET'
+const emit = defineEmits<{ action: [action: NodeAction, node: ScantorNode] }>()
 
 const table = useTemplateRef('table')
 const getRowId = tableRowId((node: ScantorNode) => node.id)
 useTableRowIds(table, getRowId)
 
-/** Effective worker capacity: min(reported maxWorkers, admin worker limit). */
-function capacity(node: ScantorNode): number | null {
-  const reported = node.info?.maxWorkers ?? null
-  if (reported === null) return node.maxWorkers
-  return node.maxWorkers === null ? reported : Math.min(reported, node.maxWorkers)
-}
-
-function warnings(node: ScantorNode): string[] {
-  const result: string[] = []
-  if (node.info?.egressDenyApplied === false) result.push('Egress deny list not applied')
-  if (node.info?.networkIsolated === false) result.push('Network not isolated')
-  const offset = node.info?.clockOffsetMs
-  if (offset !== undefined && Math.abs(offset) > CLOCK_SKEW_MS) result.push(`Clock off by ${formatDuration(Math.abs(offset))}`)
-  const resolver = resolverWarning(node.info?.resolver)
-  if (resolver) result.push(resolver)
-  // A missing report needs the blocklist to judge (nothing may be required), so the node page and the opt-outs'
-  // enforcement tab show it, not this table.
-  const optOut = nodeOptOutWarning(node.info?.optOut)
-  if (optOut) result.push(optOut)
-  return result
-}
-
-function actionsFor(node: ScantorNode): DropdownMenuItem[][] {
-  const builtIn = node.builtIn
-  return [
-    [
-      { label: 'Edit', icon: 'i-lucide-pencil', onSelect: () => emit('edit', node) },
-      { label: 'Show join command', icon: 'i-lucide-terminal', onSelect: () => emit('join', node) },
-    ],
-    [
-      // The explanation sits in the menu, next to the disabled actions: the actions button's tooltip is its name.
-      ...(builtIn ? [{ type: 'label' as const, label: BUILTIN_HINT, class: 'max-w-64 whitespace-normal font-normal text-muted' }] : []),
-      { label: 'Rotate token', icon: 'i-lucide-key-round', disabled: builtIn, onSelect: () => emit('rotate', node) },
-      { label: 'Revoke token', icon: 'i-lucide-shield-off', color: 'warning', disabled: builtIn || node.state === 'revoked', onSelect: () => emit('revoke', node) },
-      { label: 'Delete', icon: 'i-lucide-trash-2', color: 'error', disabled: builtIn, onSelect: () => emit('delete', node) },
-    ],
-  ]
+function actionsFor(node: ScantorNode) {
+  return nodeActionItems(node, (action) => emit('action', action, node))
 }
 
 const columns: TableColumn<ScantorNode>[] = [
@@ -74,6 +31,8 @@ const columns: TableColumn<ScantorNode>[] = [
   { id: 'cpus', header: 'CPUs' },
   { id: 'memory', header: 'Memory' },
   { id: 'disk', header: 'Free disk' },
+  { id: 'cpuUsage', header: 'CPU usage' },
+  { id: 'memoryUsage', header: 'Memory usage' },
   { id: 'workers', header: 'Workers' },
   { id: 'dind', header: 'DinD' },
   { id: 'version', header: 'Version' },
@@ -82,7 +41,14 @@ const columns: TableColumn<ScantorNode>[] = [
   { id: 'actions', header: '', meta: { class: { td: 'text-end w-px' } } },
 ]
 
-const hasWarnings = computed(() => props.nodes.some((node) => warnings(node).length > 0))
+const hasWarnings = computed(() => props.nodes.some((node) => nodeWarnings(node).length > 0))
+
+/** The CPU and memory usage of each node's latest node metrics, by node id. */
+const usages = computed(() => new Map(props.nodes.map((node) => [node.id, nodeUsage(node.metrics)])))
+
+function usageOf(node: ScantorNode): ReturnType<typeof nodeUsage> {
+  return usages.value.get(node.id) ?? nodeUsage(node.metrics)
+}
 </script>
 
 <template>
@@ -139,9 +105,19 @@ const hasWarnings = computed(() => props.nodes.some((node) => warnings(node).len
     <template #disk-cell="{ row }">
       <BytesText :bytes="row.original.info?.diskFreeBytes ?? null" />
     </template>
+    <template #cpuUsage-cell="{ row }">
+      <span class="tabular-nums" :class="usageTextClass(usageOf(row.original).cpu.level)" :title="usageOf(row.original).cpu.title ?? undefined">
+        {{ usageOf(row.original).cpu.text }}
+      </span>
+    </template>
+    <template #memoryUsage-cell="{ row }">
+      <span class="tabular-nums" :class="usageTextClass(usageOf(row.original).memory.level)" :title="usageOf(row.original).memory.title ?? undefined">
+        {{ usageOf(row.original).memory.text }}
+      </span>
+    </template>
     <template #workers-cell="{ row }">
       <span class="tabular-nums" :title="row.original.maxWorkers !== null ? `admin worker limit ${row.original.maxWorkers}` : undefined">
-        {{ row.original.activeWorkers }} / {{ capacity(row.original) ?? '–' }}
+        {{ row.original.activeWorkers }} / {{ nodeCapacity(row.original) ?? '–' }}
       </span>
     </template>
     <template #dind-cell="{ row }">
@@ -157,7 +133,7 @@ const hasWarnings = computed(() => props.nodes.some((node) => warnings(node).len
     </template>
     <template #warnings-cell="{ row }">
       <div class="flex gap-1">
-        <UTooltip v-for="warning in warnings(row.original)" :key="warning" :text="warning">
+        <UTooltip v-for="warning in nodeWarnings(row.original)" :key="warning" :text="warning">
           <UIcon name="i-lucide-triangle-alert" class="size-4 text-warning" :aria-label="`${row.original.name}: ${warning}`" role="img" />
         </UTooltip>
       </div>

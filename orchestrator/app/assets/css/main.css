@@ -87,3 +87,24 @@
     overflow-wrap: anywhere;
   }
 }
+
+/*
+ * Node canvas (vue-flow, docs/ui.md §5.15). vue-flow sets these colors as SVG attributes, which custom properties do
+ * not reach, so CSS overrides them with the Nuxt UI tokens of both color modes. Moving edges stand still for users
+ * who prefer reduced motion.
+ */
+.node-canvas .vue-flow__minimap-node {
+  fill: var(--ui-bg-accented);
+}
+
+.node-canvas .vue-flow__minimap-mask {
+  fill: color-mix(in oklab, var(--ui-bg-inverted) 8%, transparent);
+  stroke: var(--ui-border-accented);
+  stroke-width: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-canvas .vue-flow__edge.animated path {
+    animation: none;
+  }
+}

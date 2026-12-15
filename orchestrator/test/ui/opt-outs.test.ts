@@ -27,10 +27,15 @@ import {
   nodeOptOutSummary,
   nodeOptOutWarning,
   optOutFormStatus,
+  optOutImportBody,
+  optOutImportCoverage,
+  optOutImportIssueText,
+  optOutImportSummary,
   optOutKindLabel,
   optOutListLocation,
   optOutRequestLink,
   previewText,
+  readOptOutImport,
   rebaseApproveChoices,
   requestContact,
   resolutionErrorText,
@@ -40,8 +45,8 @@ import {
 } from '../../app/utils/opt-outs'
 
 // Opt-outs and the disclaimer page in the UI (docs/ui.md §5.26, §5.27): labels, the COVERS texts, previews, the
-// confirmation thresholds of a broad selection (docs/api.md §4.25), approval choices and bodies, the links between
-// requests and opt-outs, and the texts of resolutions and node reports.
+// confirmation thresholds of a broad selection (docs/api.md §4.25), approval choices and bodies, the input, preview and
+// body of an import, the links between requests and opt-outs, and the texts of resolutions and node reports.
 
 const AT = '2026-10-21T09:00:05.000Z'
 const REQUEST_ID = '0f8a4f7e-5b6c-4d3e-9a2b-1c0d9e8f7a6b'
@@ -311,6 +316,128 @@ describe('rebaseApproveChoices (the fresh copy the approve dialog reads)', () =>
     expect(rebaseApproveChoices([target('domain', 'other.example')], fresh.slice(0, 1), [{ selected: false, blockAddresses: true }])).toEqual([
       { selected: true, blockAddresses: false },
     ])
+  })
+})
+
+describe('imports of the opt-out list (the import dialog)', () => {
+  const SPECIAL = 'private, local and other special-purpose addresses cannot be opted out'
+  const exportFile = (optOuts: unknown[], fields: Record<string, unknown> = {}) =>
+    JSON.stringify({ format: 'scantor-opt-outs', version: 1, exportedAt: AT, count: optOuts.length, optOuts, ...fields }, null, 2)
+
+  it('reads one target per line with the shared parser: canonical values, comments and blank lines skipped, repeats once', () => {
+    const draft = readOptOutImport('\uFEFF# from the operator\r\nExample.ORG.\r\n\r\n198.51.100.7/24\nexample.org\n  as64500  \n')
+    expect(draft.format).toBe('text')
+    expect(draft.issues).toEqual([])
+    expect(draft.entries.map(({ place, plain, entry }) => [place, plain, entry])).toEqual([
+      ['Line 2', true, { value: 'example.org' }],
+      ['Line 4', true, { value: '198.51.100.0/24' }],
+      ['Line 6', true, { value: 'AS64500' }],
+    ])
+    expect(optOutImportSummary(draft)).toBe('3 targets: 1 CIDR range, 1 domain, 1 AS number')
+  })
+
+  it('names the refused lines and the limit of an import', () => {
+    expect(readOptOutImport('example.org\n10.0.0.1\n').issues).toEqual([`Line 2: ${SPECIAL}`])
+    const many = Array.from({ length: 10_001 }, (_, index) => `host-${index}.example`).join('\n')
+    expect(readOptOutImport(many).issues).toEqual([
+      'An import takes at most 10,000 targets: split the list, or import it with scantor opt-outs import, which sends it in parts.',
+    ])
+  })
+
+  it('reads an export file with the settings of its entries and drops the timestamps the import ignores', () => {
+    const draft = readOptOutImport(
+      exportFile([
+        { kind: 'domain', value: 'example.org', blockAddresses: false, note: 'from a mail', createdAt: AT, updatedAt: AT },
+        { kind: 'ip', value: '192.0.2.10', blockAddresses: true, note: null, createdAt: AT, updatedAt: AT },
+      ]),
+    )
+    expect(draft).toMatchObject({ format: 'json', issues: [] })
+    expect(draft.entries.map(({ place, plain, entry }) => [place, plain, entry])).toEqual([
+      ['Entry 1', false, { value: 'example.org', kind: 'domain', blockAddresses: false, note: 'from a mail' }],
+      ['Entry 2', false, { value: '192.0.2.10', kind: 'ip', blockAddresses: true, note: null }],
+    ])
+    expect(optOutImportSummary(draft)).toBe('2 targets: 1 IP address, 1 domain')
+  })
+
+  it('reads a JSON array of targets and entries; entries of one target count once', () => {
+    const draft = readOptOutImport('[ "example.org", {"value": "EXAMPLE.org", "note": "again"}, "AS64500" ]')
+    expect(draft.entries.map(({ plain, entry }) => [plain, entry])).toEqual([
+      [true, { value: 'example.org' }],
+      [false, { value: 'example.org', note: 'again' }],
+      [true, { value: 'AS64500' }],
+    ])
+    expect(optOutImportSummary(draft)).toBe('2 targets: 1 domain, 1 AS number')
+  })
+
+  it('refuses what the server refuses, entry by entry, and input that is no export', () => {
+    const draft = readOptOutImport(
+      JSON.stringify([
+        { value: '10.0.0.1' },
+        { value: 'example.org', kind: 'ip' },
+        { value: 'example.org', resolution: null },
+        { value: 'example.org', blockAddresses: 'yes' },
+        { value: 'example.org', note: '  ' },
+        { value: 7 },
+        42,
+      ]),
+    )
+    expect(draft.entries).toEqual([])
+    expect(draft.issues).toEqual([
+      `Entry 1: ${SPECIAL}`,
+      'Entry 2: kind does not match the kind of the value (domain)',
+      'Entry 3: unknown field resolution',
+      'Entry 4: blockAddresses must be true or false',
+      'Entry 5: note must have 1 to 1,000 characters',
+      'Entry 6: value must be a string',
+      'Entry 7: must be a target or an object with its value',
+    ])
+    expect(readOptOutImport('{"optOuts": [').issues).toEqual(['The input is not valid JSON.'])
+    expect(readOptOutImport(exportFile([], { format: 'other' })).issues).toEqual(['The JSON is not an export file of the opt-out list.'])
+    expect(readOptOutImport(exportFile([], { version: 2 })).issues).toEqual(['The export file has another version; this master reads version 1.'])
+    expect(readOptOutImport('{"format": "scantor-opt-outs"}').issues).toEqual(['The export file has no optOuts list.'])
+    expect(readOptOutImport(JSON.stringify(Array.from({ length: 10_001 }, () => 'example.org'))).issues).toEqual([
+      'The input has 10,001 entries; an import takes at most 10,000: split the list, or import it with scantor opt-outs import, which sends it in parts.',
+    ])
+    expect(readOptOutImport('  \n').entries).toEqual([])
+  })
+
+  it("gives plain targets the dialog's address blocking (domains) and note; export entries keep theirs", () => {
+    const draft = readOptOutImport('[ "example.org", "192.0.2.10", {"value": "example.net", "blockAddresses": true, "note": "kept"} ]')
+    expect(optOutImportBody(draft, { blockAddresses: false, note: '  from the operator  ' })).toEqual({
+      optOuts: [
+        { value: 'example.org', blockAddresses: false, note: 'from the operator' },
+        { value: '192.0.2.10', note: 'from the operator' },
+        { value: 'example.net', blockAddresses: true, note: 'kept' },
+      ],
+    })
+    expect(optOutImportBody(draft, { blockAddresses: true, note: ' ', confirm: true })).toEqual({
+      optOuts: [{ value: 'example.org', blockAddresses: true }, { value: '192.0.2.10' }, { value: 'example.net', blockAddresses: true, note: 'kept' }],
+      confirm: true,
+    })
+  })
+
+  it('warns about the coverage of every target, as if all were new', () => {
+    const draft = readOptOutImport('203.0.112.0/15\nexample.org\nAS64500\nAS64500\n')
+    const items = optOutImportCoverage(draft, false)
+    expect(items).toEqual([
+      { kind: 'cidr', value: '203.0.0.0/15', blockAddresses: true },
+      { kind: 'domain', value: 'example.org', blockAddresses: false },
+      { kind: 'asn', value: 'AS64500', blockAddresses: true },
+    ])
+    expect(coverageWarnings(items)).toEqual(['This covers 131,072 IPv4 addresses', 'AS numbers cover every prefix their operator announces'])
+    expect(coverageWarnings(optOutImportCoverage(readOptOutImport('example.org\n198.51.100.0/24'), true))).toEqual([])
+  })
+
+  it("names the server's issues by the line or entry they are about", () => {
+    const places = ['Line 2', 'Line 5']
+    expect(optOutImportIssueText({ path: 'optOuts.1.value', message: 'covers a host of this master (scantor.example)' }, places)).toBe(
+      'Line 5: covers a host of this master (scantor.example)',
+    )
+    expect(optOutImportIssueText({ path: 'optOuts.0.note', message: 'Too big' }, places)).toBe('Line 2: note: Too big')
+    expect(optOutImportIssueText({ path: 'optOuts.0', message: 'Invalid input' }, places)).toBe('Line 2: Invalid input')
+    expect(optOutImportIssueText({ path: 'optOuts.9.value', message: 'x' }, places)).toBe('optOuts.9.value: x')
+    expect(optOutImportIssueText({ path: 'optOuts', message: 'Too big' }, places)).toBe('optOuts: Too big')
+    expect(optOutImportIssueText({ path: '', message: 'request validation failed' }, places)).toBe('request validation failed')
   })
 })
 

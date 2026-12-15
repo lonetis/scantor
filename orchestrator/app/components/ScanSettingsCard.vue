@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Effective settings, configs and template resolutions of a scan (docs/ui.md §5.13.1). Secret config values arrive
-// masked ("***") and render as a lock.
+// masked ("***") and render as a lock. A scan with node allocations (set by admins, docs/nodes.md §12.9) lists them
+// with the floating rest.
 const props = defineProps<{ scan: Scan }>()
 
 const settings = computed(() => {
@@ -17,8 +18,18 @@ const settings = computed(() => {
     ['Node pool', value.nodeSelector.pool],
     ['Node labels', labels.length > 0 ? labels.join(', ') : '–'],
     ['Privileged', value.privileged ? 'yes (Docker-in-Docker)' : 'no'],
+    ...allocationRowsOf(props.scan),
   ] as const
 })
+
+/** The node allocations rows: one line per node, then the floating runners; none without node allocations. */
+function allocationRowsOf(scan: Scan): (readonly [string, string])[] {
+  if (scan.nodeAllocations.length === 0) return []
+  return [
+    ['Node allocations', scan.nodeAllocations.map(allocationText).join('; ')],
+    ['Floating workers', formatCount(floatingWorkers(scan.settings.workers, scan.nodeAllocations))],
+  ]
+}
 
 const resolutions = computed(() => Object.entries(props.scan.scheduling.resolved))
 

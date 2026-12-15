@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   formatAbsoluteTime,
+  formatByteRate,
   formatBytes,
+  formatCores,
   formatCount,
   formatDuration,
   formatEta,
   formatPercent,
   formatRate,
   formatRelativeTime,
+  formatUsage,
   plural,
   shortId,
   splitCodeSpans,
@@ -78,6 +81,43 @@ describe('formatBytes', () => {
     [5 * 1024 ** 4, '5 TiB'],
   ])('%d → %s', (bytes, expected) => {
     expect(formatBytes(bytes)).toBe(expected)
+  })
+})
+
+describe('node metrics (byte rates, CPU cores, usage)', () => {
+  it.each([
+    [0, '0 B/s'],
+    [512, '512 B/s'],
+    [1.5 * 1024 ** 2, '1.5 MiB/s'],
+    [123_456_789, '118 MiB/s'],
+  ])('byte rate %d → %s', (rate, expected) => {
+    expect(formatByteRate(rate)).toBe(expected)
+  })
+
+  it.each([
+    [0, '0 cores'],
+    [0.054, '0.05 cores'],
+    [0.5, '0.5 cores'],
+    [1, '1 core'],
+    [2.46, '2.5 cores'],
+    [12.4, '12 cores'],
+    [-1, '0 cores'],
+  ])('cores %d → %s', (cores, expected) => {
+    expect(formatCores(cores)).toBe(expected)
+  })
+
+  it('formats usage ratios as percentages and clamps them', () => {
+    expect(formatUsage(0.4213)).toBe('42.1 %')
+    expect(formatUsage(1.2)).toBe('100.0 %')
+    expect(formatUsage(-0.1)).toBe('0.0 %')
+  })
+
+  it('renders unknown values as a dash', () => {
+    for (const value of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(formatByteRate(value)).toBe('–')
+      expect(formatCores(value)).toBe('–')
+      expect(formatUsage(value)).toBe('–')
+    }
   })
 })
 

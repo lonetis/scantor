@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { refDebounced } from '@vueuse/core'
-import type { OptOut, OptOutRequest } from '#shared/types/opt-outs'
+import type { OptOut, OptOutImportResult, OptOutRequest } from '#shared/types/opt-outs'
 import type { OptOutRequestState, OptOutTargetKind } from '#shared/utils/enums'
 
 // Opt-outs (docs/ui.md §5.27): the opt-out requests visitors submitted through the disclaimer page (review, approve,
-// reject, delete, delete a client block's pending requests), the opt-out list (add, edit, remove) and its enforcement
-// on the nodes (the compiled blocklist, a refresh of domains and AS numbers, a check of one target). The tab lives in
-// `?tab=`; `?request=<optOutRequestId>` opens one request. Each tab polls only while it is open: requests every 30 s, the
-// list every 60 s, the enforcement every 15 s.
+// reject, delete, delete a client block's pending requests), the opt-out list (add, edit, remove, export as a download,
+// import) and its enforcement on the nodes (the compiled blocklist, a refresh of domains and AS numbers, a check of one
+// target). The tab lives in `?tab=`; `?request=<optOutRequestId>` opens one request. Each tab polls only while it is
+// open: requests every 30 s, the list every 60 s, the enforcement every 15 s.
 definePageMeta({ admin: true })
 useHead({ title: 'Opt-outs · scantor' })
 
@@ -208,6 +208,25 @@ function onSaved(optOut: OptOut): void {
   toast.add({ title: `Opt-out ${stripEscapes(optOut.value)} saved`, color: 'success', icon: 'i-lucide-check' })
 }
 
+// The export is a download (anchors with `download`, docs/ui.md §8); an import shows the opt-out list afterwards.
+const exportItems = [
+  { label: 'JSON export file', icon: 'i-lucide-file-json', href: actions.exportUrl('json'), download: '', external: true },
+  { label: 'Text, one value per line', icon: 'i-lucide-file-text', href: actions.exportUrl('text'), download: '', external: true },
+]
+const importOpen = ref(false)
+
+function onImported(result: OptOutImportResult): void {
+  const counts = `${formatCount(result.created)} created, ${formatCount(result.updated)} updated, ${formatCount(result.unchanged)} unchanged`
+  toast.add({
+    title: 'Opt-outs imported',
+    description: result.created + result.updated > 0 ? `${counts}; the nodes apply them with the next compile.` : `${counts}.`,
+    color: 'success',
+    icon: 'i-lucide-check',
+  })
+  if (tab.value !== 'list') tab.value = 'list'
+  else optOuts.refresh().catch((cause: unknown) => console.error('[opt-outs] reloading the list failed', cause))
+}
+
 async function removeOptOut(optOut: OptOut): Promise<void> {
   removing.value = optOut.id
   try {
@@ -254,6 +273,10 @@ async function refresh(): Promise<void> {
         </template>
         <template #right>
           <RefreshButton :loading="refreshing" @click="refresh" />
+          <UDropdownMenu :items="exportItems" :content="{ align: 'end' }">
+            <UButton label="Export opt-outs" icon="i-lucide-download" trailing-icon="i-lucide-chevron-down" size="sm" color="neutral" variant="outline" />
+          </UDropdownMenu>
+          <UButton label="Import opt-outs" icon="i-lucide-upload" size="sm" color="neutral" variant="outline" @click="importOpen = true" />
           <UButton label="Add opt-out" icon="i-lucide-plus" size="sm" @click="openForm('create')" />
         </template>
       </UDashboardNavbar>
@@ -350,6 +373,7 @@ async function refresh(): Promise<void> {
         @created="onCreated"
         @saved="onSaved"
       />
+      <OptOutImportModal v-model:open="importOpen" :import-opt-outs="actions.importList" @imported="onImported" />
     </template>
   </UDashboardPanel>
 </template>

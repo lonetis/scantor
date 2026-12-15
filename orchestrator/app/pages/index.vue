@@ -78,18 +78,13 @@ function attentionText(scan: ScanSummary): string {
 // Platform health (admins).
 const HEALTH_COMPONENTS = ['mongo', 'rabbitmq', 's3', 'registry'] as const
 
-function nodeCapacity(node: ScantorNode): number {
-  const reported = node.info?.maxWorkers ?? 0
-  return node.maxWorkers === null ? reported : Math.min(reported, node.maxWorkers)
-}
-
 const nodeStats = computed(() => {
   const online = nodes.value.filter((node) => node.state === 'online')
   return {
     online: online.length,
     offline: nodes.value.filter((node) => node.state === 'offline').length,
     total: nodes.value.length,
-    freeCapacity: online.filter((node) => !node.cordoned).reduce((sum, node) => sum + Math.max(0, nodeCapacity(node) - node.activeWorkers), 0),
+    freeCapacity: online.filter((node) => !node.cordoned).reduce((sum, node) => sum + Math.max(0, (nodeCapacity(node) ?? 0) - node.activeWorkers), 0),
   }
 })
 </script>

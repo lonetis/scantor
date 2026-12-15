@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { UI_PREFS_LIMITS, emptyUiPrefs, sanitizeUiPrefs, stripPaths, touchLru } from '../../app/utils/ui-prefs'
+import {
+  NODE_CANVAS_LIMITS,
+  UI_PREFS_LIMITS,
+  emptyUiPrefs,
+  sanitizeCanvasPositions,
+  sanitizeCanvasViewport,
+  sanitizeUiPrefs,
+  stripPaths,
+  touchLru,
+} from '../../app/utils/ui-prefs'
 
 describe('sanitizeUiPrefs (docs/ui.md §14)', () => {
   it('discards unknown versions and garbage', () => {
@@ -30,6 +39,43 @@ describe('sanitizeUiPrefs (docs/ui.md §14)', () => {
     const prefs = sanitizeUiPrefs({ v: 1, resultColumns })
     expect(Object.keys(prefs.resultColumns)).toHaveLength(UI_PREFS_LIMITS.resultColumnTasks)
     expect(prefs.resultColumns.t0).toBeUndefined()
+  })
+})
+
+describe('nodeCanvas (docs/ui.md §14)', () => {
+  const ID = '00000000-0000-4000-8000-0000000000a1'
+
+  it('keeps valid positions rounded to pixels and a valid viewport', () => {
+    const prefs = sanitizeUiPrefs({
+      v: 1,
+      nodeCanvas: { positions: { master: { x: 0, y: 0 }, [ID]: { x: 10.4, y: -20.6 } }, viewport: { x: 1.26, y: 2, zoom: 0.75 } },
+    })
+    expect(prefs.nodeCanvas).toEqual({ positions: { master: { x: 0, y: 0 }, [ID]: { x: 10, y: -21 } }, viewport: { x: 1.3, y: 2, zoom: 0.75 } })
+  })
+
+  it('drops malformed and out-of-bound entries and unsafe keys', () => {
+    const big = NODE_CANVAS_LIMITS.coordinate + 1
+    const positions = sanitizeCanvasPositions({
+      a: { x: 1, y: 'two' },
+      b: { x: big, y: 0 },
+      c: { x: Number.NaN, y: 0 },
+      d: [1, 2],
+      'bad key!': { x: 1, y: 1 },
+      ['__proto__']: { x: 1, y: 1 },
+      e: { x: 5, y: 6 },
+    })
+    expect(positions).toEqual({ e: { x: 5, y: 6 } })
+    expect(sanitizeCanvasViewport({ x: 0, y: 0, zoom: NODE_CANVAS_LIMITS.maxZoom + 1 })).toBeNull()
+    expect(sanitizeCanvasViewport({ x: 0, y: 0, zoom: 0 })).toBeNull()
+    expect(sanitizeCanvasViewport({ x: 0, y: big, zoom: 1 })).toBeNull()
+    expect(sanitizeCanvasViewport('far away')).toBeNull()
+    expect(sanitizeUiPrefs({ v: 1, nodeCanvas: 'x' }).nodeCanvas).toEqual({ positions: {}, viewport: null })
+    expect(sanitizeUiPrefs({ v: 1 }).nodeCanvas).toEqual(emptyUiPrefs().nodeCanvas)
+  })
+
+  it('bounds the number of stored positions', () => {
+    const positions = Object.fromEntries(Array.from({ length: UI_PREFS_LIMITS.nodeCanvasPositions + 10 }, (_, index) => [`n${index}`, { x: index, y: 0 }]))
+    expect(Object.keys(sanitizeCanvasPositions(positions))).toHaveLength(UI_PREFS_LIMITS.nodeCanvasPositions)
   })
 })
 

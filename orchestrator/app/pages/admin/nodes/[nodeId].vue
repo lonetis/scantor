@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
+import type { NodeMetricsWindow } from '#shared/schemas/nodes'
 import type { ScantorEvent } from '#shared/types/events'
 import type { ScantorNode } from '#shared/types/nodes'
 import type { ScanWorker } from '#shared/types/workers'
 
 // Node detail (docs/ui.md §5.15): every reported info field (the opt-out table with its state, or the note that the
-// daemon does not report one), the lease holder, the node resolver, the daemon configuration with its daemon overrides
-// (edit, reset), the workers on the node and the node's events. Polls every 10 s while visible.
+// daemon does not report one), the lease holder, the node resolver, the node metrics with their history over a chosen
+// window, the daemon configuration with its daemon overrides (edit, reset), the workers on the node and the node's
+// events. Polls every 10 s while visible, the node metrics history by window (docs/ui.md §9).
 definePageMeta({ admin: true })
 
 const toast = useToast()
@@ -24,6 +26,13 @@ const editBlocker = computed(() => (node.value ? editOverridesBlocker(node.value
 const resetBlocker = computed(() => (node.value ? resetOverridesBlocker(node.value) : null))
 const overridesOpen = ref(false)
 const resetting = ref(false)
+const metricsWindow = ref<NodeMetricsWindow>(NODE_METRICS_DEFAULT_WINDOW)
+const nodeMetrics = useNodeMetrics(nodeId, metricsWindow, { enabled: () => node.value !== null })
+
+function refresh(): void {
+  void detail.refresh()
+  if (node.value) void nodeMetrics.refresh()
+}
 
 useHead({ title: () => `${node.value?.name ?? 'Node'} · scantor` })
 
@@ -158,7 +167,7 @@ const eventColumns: TableColumn<ScantorEvent>[] = [
           </div>
         </template>
         <template #right>
-          <RefreshButton :loading="detail.refreshing.value" @click="detail.refresh()" />
+          <RefreshButton :loading="detail.refreshing.value || nodeMetrics.refreshing.value" @click="refresh" />
         </template>
       </UDashboardNavbar>
     </template>
@@ -214,6 +223,8 @@ const eventColumns: TableColumn<ScantorEvent>[] = [
         </div>
       </div>
       <USkeleton v-else-if="!detail.error.value" class="h-48 w-full" />
+
+      <NodeMetricsCard v-if="node" v-model:window="metricsWindow" :node="node" :history="nodeMetrics.history.value" :error="nodeMetrics.error.value" />
 
       <section v-if="node" class="mt-6 space-y-2" aria-labelledby="node-daemon-config-heading" data-testid="daemon-config">
         <div class="flex flex-wrap items-center justify-between gap-2">

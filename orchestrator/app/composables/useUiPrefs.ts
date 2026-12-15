@@ -62,6 +62,14 @@ export function useUiPrefs() {
         return { ...current, queries: touchLru(current.queries, scanId, next, UI_PREFS_LIMITS.queryScans) }
       }),
 
+    getNodeCanvas: (): NodeCanvasPrefs => prefs.value.nodeCanvas,
+    /** Replaces the stored card positions of the node canvas (sanitised and bounded like a read). */
+    setNodeCanvasPositions: (positions: Record<string, CanvasPosition>) =>
+      update((current) => ({ ...current, nodeCanvas: { ...current.nodeCanvas, positions: sanitizeCanvasPositions(positions) } })),
+    /** Keeps the viewport the user zoomed or panned to; null forgets it (the canvas then fits its cards on open). */
+    setNodeCanvasViewport: (viewport: CanvasViewport | null) =>
+      update((current) => ({ ...current, nodeCanvas: { ...current.nodeCanvas, viewport: sanitizeCanvasViewport(viewport) } })),
+
     getTestRunDraft: (taskId: string): Record<string, unknown> | null => prefs.value.testRunDrafts[taskId]?.value ?? null,
     /** Stores test-run inputs; the values at `secretPointers` (writeOnly fields) are removed first. */
     setTestRunDraft: (taskId: string, draft: Record<string, unknown>, secretPointers: readonly string[]) =>

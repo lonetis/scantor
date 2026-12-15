@@ -1,15 +1,17 @@
 import { computed, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
-import type { CreateNodeBody, NodeForm, UpdateNodeBody, UpdateNodeDaemonOverridesBody } from '#shared/schemas/nodes'
+import type { CreateNodeBody, NodeForm, NodeMetricsWindow, UpdateNodeBody, UpdateNodeDaemonOverridesBody } from '#shared/schemas/nodes'
 import { isSlug } from '#shared/utils/slug'
-import type { NodeJoin, NodeWithToken, ScantorNode } from '#shared/types/nodes'
+import type { NodeJoin, NodeMetricsHistory, NodeOverview, NodeWithToken, ScantorNode } from '#shared/types/nodes'
 import type { ScanWorker } from '#shared/types/workers'
 import type { ScantorEvent } from '#shared/types/events'
 
 // Node administration (docs/api.md §4.17, docs/ui.md §5.15). The list and the detail poll every 10 s while the
-// page is visible. Mutations throw ApiError so modals can show errors inline; they never toast on their own, except
-// the ones the pages call after a confirmation (delete, token, reset of the daemon overrides).
+// page is visible, the node canvas's overview every 5 s, the node page's node metrics by window (docs/ui.md §9).
+// Mutations throw ApiError so modals can show errors inline; they never toast on their own, except the ones the pages
+// call after a confirmation (delete, token, reset of the daemon overrides).
 
 export const NODES_POLL_MS = 10_000
+export const NODE_OVERVIEW_POLL_MS = 5_000
 
 /** The fields of a node form that differ from the node (updateNode takes only changes). */
 export function nodeChanges(node: ScantorNode, form: NodeForm): UpdateNodeBody {
@@ -38,8 +40,9 @@ export function poolFilterProblem(pool: string | null | undefined): string | nul
   return value === '' || isSlug(value) ? null : 'A pool is 1–64 lowercase letters, digits or hyphens.'
 }
 
-export function useNodes(filters: MaybeRefOrGetter<NodeFilters>) {
+export function useNodes(filters: MaybeRefOrGetter<NodeFilters>, options: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
   const api = useApi()
+  const enabled = computed(() => toValue(options.enabled ?? true))
   const nodes = shallowRef<ScantorNode[]>([])
   const loaded = ref(false)
   const error = shallowRef<ApiError | null>(null)
@@ -69,9 +72,10 @@ export function useNodes(filters: MaybeRefOrGetter<NodeFilters>) {
     }
   }
 
-  const poll = usePoll(() => load({ background: true }), { intervalMs: NODES_POLL_MS })
+  const poll = usePoll(() => load({ background: true }), { intervalMs: NODES_POLL_MS, enabled })
   // A filter change reads at once, also while a poll is in flight (the poll skips a tick then; its answer is stale).
   watch(() => JSON.stringify(toValue(filters)), () => {
+    if (!enabled.value) return
     load().catch((cause: unknown) => console.error('[nodes] loading the nodes failed', cause))
   })
 
@@ -142,6 +146,72 @@ export function useNodes(filters: MaybeRefOrGetter<NodeFilters>) {
     updateNodeDaemonOverrides,
     deleteNodeDaemonOverrides,
   }
+}
+
+/**
+ * The node canvas's one read (`getNodeOverview`): the master, every node with its metrics, workers and scans, and the
+ * workers waiting for placement, polled every 5 s while `enabled` and the page is visible. Every read is a background
+ * request; a failure is kept in `error` for the page to show. `reload` reads at once also while a poll is in flight (after
+ * a change on the canvas), and only the answer of the latest read is applied.
+ */
+export function useNodeOverview(options: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  const api = useApi()
+  const overview = shallowRef<NodeOverview | null>(null)
+  const error = shallowRef<ApiError | null>(null)
+  /** Counts reads: an answer that a later read overtook is stale and not applied. */
+  let generation = 0
+
+  async function load(): Promise<void> {
+    const read = ++generation
+    try {
+      const result = await api<NodeOverview>('/api/nodes/overview', { background: true, toast: false })
+      if (read !== generation) return
+      overview.value = result
+      error.value = null
+    } catch (cause) {
+      if (read !== generation) return
+      error.value = toApiError(cause)
+      throw error.value
+    }
+  }
+
+  const poll = usePoll(load, { intervalMs: NODE_OVERVIEW_POLL_MS, enabled: () => toValue(options.enabled ?? true) })
+
+  /** Reads the overview now (its failure stays in `error`). */
+  async function reload(): Promise<void> {
+    await load().catch(() => undefined)
+  }
+
+  return { overview, error, refreshing: poll.running, refresh: poll.refresh, reload }
+}
+
+/**
+ * The node metrics history of one node over a window (`getNodeMetrics`, the "Node metrics" card of the node page),
+ * polled while `enabled` (the node is loaded) and the page is visible: every 10 s for the windows up to an hour, every
+ * 60 s for the longer ones. A change of the node or the window reads at once; `history` holds only an answer for the
+ * current node and window.
+ */
+export function useNodeMetrics(
+  nodeId: MaybeRefOrGetter<string>,
+  window: MaybeRefOrGetter<NodeMetricsWindow>,
+  options: { enabled?: MaybeRefOrGetter<boolean> } = {},
+) {
+  const enabled = computed(() => toValue(options.enabled ?? true))
+  const fetch = useApiFetch<NodeMetricsHistory>(() => `/api/nodes/${toValue(nodeId)}/metrics`, {
+    query: () => ({ window: toValue(window) }),
+    toast: false,
+    immediate: false,
+  })
+  const poll = usePoll(() => fetch.execute({ background: true }), { intervalMs: () => NODE_METRICS_POLL_MS[toValue(window)], enabled })
+  watch([() => toValue(nodeId), () => toValue(window)], () => {
+    if (!enabled.value) return
+    fetch.refresh({ background: true }).catch((cause: unknown) => console.error('[nodes] loading the node metrics failed', cause))
+  })
+  const history = computed(() => {
+    const current = fetch.data.value
+    return current && current.nodeId === toValue(nodeId) && current.window === toValue(window) ? current : null
+  })
+  return { history, error: fetch.error, refreshing: poll.running, refresh: poll.refresh }
 }
 
 type Api = ReturnType<typeof useApi>

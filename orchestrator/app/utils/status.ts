@@ -1,6 +1,7 @@
 // Status colors, icons and labels for every state machine of the data model (docs/data-model.md §6, docs/ui.md §10),
-// the node resolver states, the sources of a daemon configuration value, opt-out requests and resolutions and the
-// opt-out table of a node. Components never pick status colors themselves.
+// the node resolver states, the sources of a daemon configuration value, opt-out requests and resolutions, the
+// opt-out table and the metrics helper of a node, the master's health and compose services, and the usage levels of
+// the node canvas gauges. Components never pick status colors themselves.
 
 export type StatusColor = 'primary' | 'secondary' | 'success' | 'info' | 'warning' | 'error' | 'neutral'
 
@@ -24,6 +25,10 @@ export type StatusKind =
   | 'optOutRequest'
   | 'optOutResolution'
   | 'nodeOptOut'
+  | 'metricsHelper'
+  | 'health'
+  | 'masterService'
+  | 'usage'
 
 export interface StatusMeta {
   color: StatusColor
@@ -168,6 +173,40 @@ const STATUS_STYLES = {
     applied: { color: 'success', icon: 'i-lucide-shield-check' },
     failed: { color: 'error', icon: 'i-lucide-shield-alert' },
     disabled: { color: 'neutral', icon: 'i-lucide-circle-off' },
+  },
+  // The metrics helper of a node (`metrics.helper.state`, docs/nodes.md §6.13).
+  metricsHelper: {
+    starting: { color: 'info', icon: 'i-lucide-loader-circle' },
+    ready: { color: 'success', icon: 'i-lucide-circle-check' },
+    failed: { color: 'error', icon: 'i-lucide-circle-x' },
+    disabled: { color: 'neutral', icon: 'i-lucide-circle-off' },
+  },
+  // The master's health and its components (GET /api/health).
+  health: {
+    ok: { color: 'success', icon: 'i-lucide-circle-check' },
+    degraded: { color: 'warning', icon: 'i-lucide-triangle-alert' },
+    down: { color: 'error', icon: 'i-lucide-circle-x' },
+  },
+  // A compose service of the master: Docker's health while it runs with a healthcheck, else its container state.
+  masterService: {
+    created: { color: 'neutral', icon: 'i-lucide-circle-dot' },
+    starting: { color: 'info', icon: 'i-lucide-loader-circle' },
+    running: { color: 'success', icon: 'i-lucide-circle-play' },
+    healthy: { color: 'success', icon: 'i-lucide-circle-check' },
+    unhealthy: { color: 'error', icon: 'i-lucide-heart-crack' },
+    restarting: { color: 'warning', icon: 'i-lucide-rotate-cw' },
+    paused: { color: 'warning', icon: 'i-lucide-circle-pause' },
+    removing: { color: 'neutral', icon: 'i-lucide-trash-2' },
+    exited: { color: 'error', icon: 'i-lucide-circle-stop' },
+    // A one-shot service (data-init) that exited with code 0.
+    completed: { color: 'neutral', icon: 'i-lucide-circle-check-big' },
+    dead: { color: 'error', icon: 'i-lucide-circle-x' },
+  },
+  // How full a node's CPU, memory or disk is (the gauges of the node canvas, docs/ui.md §5.15).
+  usage: {
+    normal: { color: 'primary', icon: 'i-lucide-gauge' },
+    high: { color: 'warning', icon: 'i-lucide-triangle-alert' },
+    critical: { color: 'error', icon: 'i-lucide-circle-alert' },
   },
 } satisfies Record<StatusKind, Record<string, StatusStyle>>
 

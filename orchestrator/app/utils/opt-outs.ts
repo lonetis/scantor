@@ -1,19 +1,30 @@
+import { OPT_OUT_EXPORT_FILE_FORMAT, OPT_OUT_EXPORT_FILE_VERSION, OPT_OUT_NOTE_MAX_LENGTH } from '#shared/schemas/opt-outs'
 import type { Disclaimer } from '#shared/types/disclaimer'
 import type { NodeOptOutReport, NodeResolverStats } from '#shared/types/nodes'
 import type { OptOut, OptOutRequest, OptOutRequestTarget, OptOutSummary, OptOutTargetPreview } from '#shared/types/opt-outs'
-import type { OptOutExclusionCode, OptOutRequestState, OptOutTargetKind } from '#shared/utils/enums'
+import { OPT_OUT_TARGET_KINDS, type OptOutExclusionCode, type OptOutRequestState, type OptOutTargetKind } from '#shared/utils/enums'
 import { ipv4AddressCount } from '#shared/utils/ip'
-import { OPT_OUT_CONFIRM_IPV4_ADDRESSES, type OptOutCoverage, type OptOutCoverageItem, optOutCoverageOf, targetRange } from '#shared/utils/opt-out-targets'
+import {
+  OPT_OUT_CONFIRM_IPV4_ADDRESSES,
+  OPT_OUT_IMPORT_MAX_ENTRIES,
+  type OptOutCoverage,
+  type OptOutCoverageItem,
+  type OptOutTarget,
+  optOutCoverageOf,
+  parseOptOutTarget,
+  parseOptOutTargetLines,
+  targetRange,
+} from '#shared/utils/opt-out-targets'
 import { stripEscapes } from './ansi'
 import { formatCount, plural } from './format'
 
 // Opt-outs and the disclaimer page in the UI (docs/ui.md §5.26, §5.27): kind labels, what an opt-out covers (the CLI's
 // COVERS column), the preview line of a requested target, the warnings of a broad selection (the 422
 // confirmationRequired thresholds of docs/api.md §4.25, counted by shared/utils/opt-out-targets.ts like the server),
-// the choices and the body of an approval, the links between requests and opt-outs, the readable texts of the error
-// and exclusion codes of resolutions and node reports, the opt-out part of a node page, and why the disclaimer page or
-// its opt-out form is not live. Pure functions; the data lives in composables/useOptOuts.ts and
-// composables/useDisclaimer.ts.
+// the choices and the body of an approval, the input, the preview and the body of an import of the list, the links
+// between requests and opt-outs, the readable texts of the error and exclusion codes of resolutions and node reports,
+// the opt-out part of a node page, and why the disclaimer page or its opt-out form is not live. Pure functions; the
+// data lives in composables/useOptOuts.ts and composables/useDisclaimer.ts.
 
 export const OPT_OUT_KIND_LABELS: Readonly<Record<OptOutTargetKind, string>> = {
   ip: 'IP address',
@@ -294,6 +305,208 @@ export function issueTargetIndex(path: string, indexes: readonly number[]): numb
   const match = /^targets\.(\d+)(?:\.|$)/.exec(path)
   if (!match) return null
   return indexes[Number(match[1])] ?? null
+}
+
+// ── export and import of the list ────────────────────────────────────────────
+
+/** One entry of importOptOuts as the dashboard sends it: the canonical value (the server parses it again). */
+export interface ImportOptOutEntryInput {
+  value: string
+  kind?: OptOutTargetKind
+  blockAddresses?: boolean
+  note?: string | null
+}
+
+/** The body of importOptOuts as the dashboard sends it. */
+export interface ImportOptOutsInput {
+  optOuts: ImportOptOutEntryInput[]
+  confirm?: true
+}
+
+/** One entry of an import the dialog read: what it sends, the target the value parses to and where the input has it. */
+export interface OptOutImportDraftEntry {
+  /** "Line <n>" of text, "Entry <n>" of JSON (1-based) */
+  place: string
+  /** a plain target (a line of text, a string of a JSON array): the dialog's address blocking and note apply to it */
+  plain: boolean
+  entry: ImportOptOutEntryInput
+  target: OptOutTarget
+}
+
+/** What the import dialog read from a file or the field. */
+export interface OptOutImportDraft {
+  format: 'json' | 'text'
+  entries: OptOutImportDraftEntry[]
+  /** what keeps the input from being sent: "Line <n>: …", "Entry <n>: …" or a problem of the whole input */
+  issues: string[]
+}
+
+/** What to do with a list beyond OPT_OUT_IMPORT_MAX_ENTRIES (the list itself may hold more; the CLI sends it in parts). */
+const IMPORT_LIMIT_REMEDY = ': split the list, or import it with scantor opt-outs import, which sends it in parts.'
+
+/** The fields of an entry of an export file; `createdAt` and `updatedAt` are read and not sent (the import ignores them). */
+const IMPORT_ENTRY_FIELDS = new Set(['value', 'kind', 'blockAddresses', 'note', 'createdAt', 'updatedAt'])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The entries of an export file (an object with `optOuts`) or of a JSON array, or the problem of the input. */
+function importItems(json: unknown): { items: unknown[] } | { problem: string } {
+  if (Array.isArray(json)) return { items: json }
+  if (!isPlainObject(json)) return { problem: 'The JSON must be an export file of the opt-out list or an array of entries.' }
+  if (json.format !== undefined && json.format !== OPT_OUT_EXPORT_FILE_FORMAT) return { problem: 'The JSON is not an export file of the opt-out list.' }
+  if (json.version !== undefined && json.version !== OPT_OUT_EXPORT_FILE_VERSION) {
+    return { problem: `The export file has another version; this master reads version ${OPT_OUT_EXPORT_FILE_VERSION}.` }
+  }
+  if (!Array.isArray(json.optOuts)) return { problem: 'The export file has no optOuts list.' }
+  return { items: json.optOuts }
+}
+
+/** One entry of JSON input: a target, or an entry of an export file (its fields checked like the server's schema). */
+function readImportItem(item: unknown, place: string): { entry: OptOutImportDraftEntry } | { issue: string } {
+  if (typeof item === 'string') {
+    const parsed = parseOptOutTarget(item)
+    if (!parsed.ok) return { issue: `${place}: ${parsed.message}` }
+    return { entry: { place, plain: true, entry: { value: parsed.target.value }, target: parsed.target } }
+  }
+  if (!isPlainObject(item)) return { issue: `${place}: must be a target or an object with its value` }
+  const unknown = Object.keys(item).find((key) => !IMPORT_ENTRY_FIELDS.has(key))
+  if (unknown !== undefined) return { issue: `${place}: unknown field ${unknown.slice(0, 40)}` }
+  if (typeof item.value !== 'string') return { issue: `${place}: value must be a string` }
+  const parsed = parseOptOutTarget(item.value)
+  if (!parsed.ok) return { issue: `${place}: ${parsed.message}` }
+  const entry: ImportOptOutEntryInput = { value: parsed.target.value }
+  if (item.kind !== undefined) {
+    if (item.kind !== parsed.target.kind) return { issue: `${place}: kind does not match the kind of the value (${parsed.target.kind})` }
+    entry.kind = parsed.target.kind
+  }
+  if (item.blockAddresses !== undefined) {
+    if (typeof item.blockAddresses !== 'boolean') return { issue: `${place}: blockAddresses must be true or false` }
+    entry.blockAddresses = item.blockAddresses
+  }
+  if (item.note === null) entry.note = null
+  else if (item.note !== undefined) {
+    const length = typeof item.note === 'string' ? item.note.trim().length : 0
+    if (length < 1 || length > OPT_OUT_NOTE_MAX_LENGTH) return { issue: `${place}: note must have 1 to ${formatCount(OPT_OUT_NOTE_MAX_LENGTH)} characters` }
+    entry.note = item.note as string
+  }
+  return { entry: { place, plain: false, entry, target: parsed.target } }
+}
+
+/** One target per line with the shared parser; `#` lines are comments (as for the CLI), blank lines are skipped. */
+function readImportLines(text: string): OptOutImportDraft {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => (line.trim().startsWith('#') ? '' : line))
+    .join('\n')
+  const parsed = parseOptOutTargetLines(lines, OPT_OUT_IMPORT_MAX_ENTRIES)
+  return {
+    format: 'text',
+    entries: parsed.targets.map(({ line, target }) => ({ place: `Line ${line}`, plain: true, entry: { value: target.value }, target })),
+    issues: parsed.issues.map((issue) =>
+      issue.line === 0
+        ? `An import takes at most ${formatCount(OPT_OUT_IMPORT_MAX_ENTRIES)} targets${IMPORT_LIMIT_REMEDY}`
+        : `Line ${issue.line}: ${issue.message}`,
+    ),
+  }
+}
+
+/**
+ * Reads the input of an import as the CLI does: JSON when it starts with `{` (an export file of the opt-out list) or
+ * `[` (an array of its entries or of targets), else one target per line (repeated targets once). Every value goes
+ * through the shared parser, so refused entries show before anything is sent; the server checks everything again.
+ */
+export function readOptOutImport(content: string): OptOutImportDraft {
+  const text = content.replace(/^\uFEFF/, '')
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return readImportLines(text)
+  let json: unknown
+  try {
+    json = JSON.parse(trimmed)
+  } catch {
+    return { format: 'json', entries: [], issues: ['The input is not valid JSON.'] }
+  }
+  const read = importItems(json)
+  if ('problem' in read) return { format: 'json', entries: [], issues: [read.problem] }
+  if (read.items.length > OPT_OUT_IMPORT_MAX_ENTRIES) {
+    return {
+      format: 'json',
+      entries: [],
+      issues: [
+        `The input has ${formatCount(read.items.length)} entries; an import takes at most ${formatCount(OPT_OUT_IMPORT_MAX_ENTRIES)}${IMPORT_LIMIT_REMEDY}`,
+      ],
+    }
+  }
+  const draft: OptOutImportDraft = { format: 'json', entries: [], issues: [] }
+  for (const [index, item] of read.items.entries()) {
+    const result = readImportItem(item, `Entry ${index + 1}`)
+    if ('issue' in result) draft.issues.push(result.issue)
+    else draft.entries.push(result.entry)
+  }
+  return draft
+}
+
+const KIND_COUNT_WORDS: Readonly<Record<OptOutTargetKind, readonly [string, string]>> = {
+  ip: ['IP address', 'IP addresses'],
+  cidr: ['CIDR range', 'CIDR ranges'],
+  domain: ['domain', 'domains'],
+  asn: ['AS number', 'AS numbers'],
+}
+
+/** The distinct targets of an import by kind, as "3 targets: 2 domains, 1 IP address" (entries of one target merge). */
+export function optOutImportSummary(draft: Pick<OptOutImportDraft, 'entries'>): string {
+  const kinds = new Map<string, OptOutTargetKind>()
+  for (const { target } of draft.entries) kinds.set(`${target.kind} ${target.value}`, target.kind)
+  const counts = new Map<OptOutTargetKind, number>()
+  for (const kind of kinds.values()) counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  const parts = OPT_OUT_TARGET_KINDS.filter((kind) => counts.has(kind)).map((kind) => plural(counts.get(kind)!, ...KIND_COUNT_WORDS[kind]))
+  return parts.length === 0 ? 'No targets' : `${plural(kinds.size, 'target')}: ${parts.join(', ')}`
+}
+
+/**
+ * The targets of an import as a selection for the coverage warnings, as if every one were new (the server counts only
+ * the new ones, so it may need no confirmation); `blockAddresses` is the dialog's switch for plain targets.
+ */
+export function optOutImportCoverage(draft: Pick<OptOutImportDraft, 'entries'>, blockAddresses: boolean): OptOutCoverageItem[] {
+  const items = new Map<string, OptOutCoverageItem>()
+  for (const { target, plain, entry } of draft.entries) {
+    const block = target.kind !== 'domain' || (plain ? blockAddresses : (entry.blockAddresses ?? true))
+    const key = `${target.kind} ${target.value}`
+    const seen = items.get(key)
+    if (seen) seen.blockAddresses ||= block
+    else items.set(key, { kind: target.kind, value: target.value, blockAddresses: block })
+  }
+  return [...items.values()]
+}
+
+/**
+ * The body of importOptOuts: every entry in input order (the server merges repeated targets); plain targets get the
+ * dialog's address blocking (domains) and its trimmed note, entries of an export file keep theirs; `confirm` once the
+ * admin confirmed a broad selection.
+ */
+export function optOutImportBody(
+  draft: Pick<OptOutImportDraft, 'entries'>,
+  options: { blockAddresses: boolean; note?: string; confirm?: boolean },
+): ImportOptOutsInput {
+  const note = options.note?.trim()
+  const optOuts = draft.entries.map(({ plain, entry, target }) => {
+    if (!plain) return entry
+    return { ...entry, ...(target.kind === 'domain' ? { blockAddresses: options.blockAddresses } : {}), ...(note ? { note } : {}) }
+  })
+  return options.confirm ? { optOuts, confirm: true } : { optOuts }
+}
+
+/**
+ * An issue of a refused import named by its entry: the server's path `optOuts.<i>` (and a field other than the value)
+ * as "Line 4: …", "Entry 2: note: …" from the `places` of the entries sent; any other path stays as it is.
+ */
+export function optOutImportIssueText(issue: { path: string; message: string }, places: readonly string[]): string {
+  const match = /^optOuts\.(\d+)(?:\.(.+))?$/.exec(issue.path)
+  const place = match ? places[Number(match[1])] : undefined
+  if (!match || !place) return issue.path ? `${issue.path}: ${issue.message}` : issue.message
+  const field = match[2]
+  return field && field !== 'value' ? `${place}: ${field}: ${issue.message}` : `${place}: ${issue.message}`
 }
 
 // ── links between requests and opt-outs ──────────────────────────────────────

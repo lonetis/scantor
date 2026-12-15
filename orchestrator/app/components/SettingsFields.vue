@@ -3,7 +3,8 @@ import { NODE_LABEL_KEY_PATTERN } from '#shared/utils/slug'
 
 // Scan settings of the new-scan form (docs/ui.md §5.12 steps 5–6): workers and processes with the resulting
 // resources, and the advanced limits. Field names follow the request body (`settings.<field>`), so the form's zod
-// errors land on them; the form sends only the fields that differ from the revision defaults.
+// errors land on them; the form sends only the fields that differ from the revision defaults. The slot `advanced` adds
+// fields at the end of the advanced settings (the node allocations of admins).
 defineProps<{ limits: InstanceLimits | null }>()
 const settings = defineModel<Omit<ScanSettings, 'privileged'>>({ required: true })
 
@@ -90,6 +91,7 @@ const advancedOpen = ref(false)
             <KeyValueEditor v-model="labels" :key-pattern="NODE_LABEL_KEY_PATTERN" :max-entries="16" entry-name="label" />
           </UFormField>
         </div>
+        <slot name="advanced" />
       </template>
     </UCollapsible>
   </div>

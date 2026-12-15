@@ -1,5 +1,7 @@
-import { useNow } from '@vueuse/core'
+import { refDebounced, useNow } from '@vueuse/core'
 import type { MaybeRefOrGetter } from 'vue'
+import { SCAN_NAME_QUERY_MAX_LENGTH, type UpdateScanNodeAllocationsBody } from '#shared/schemas/scans'
+import type { ScantorNode } from '#shared/types/nodes'
 
 // One scan (docs/ui.md §5.13, §9): getScan polled by state (3 s creating/running, 10 s paused, 15 s for 3 minutes
 // after completedAt to pick up the final recount, then stop), and the lifecycle actions with their confirmations
@@ -210,4 +212,84 @@ export function useScanActions(scan: MaybeRefOrGetter<Scan | ScanSummary | null>
   }
 
   return { busy: readonly(busy), available, pause, resume, scale, cancel, retryFailed, restart, remove }
+}
+
+/**
+ * Node allocations and scan node limits of a scan (admins, docs/ui.md §5.13, §5.15, docs/nodes.md §12.9): the nodes to
+ * choose from (listNodes), one scan (getScan: its settings and node allocations) and updateScanNodeAllocations. Errors
+ * are thrown as ApiError without a toast, so the dialogs, the node canvas and the new-scan form show them inline.
+ */
+export function useScanNodeAllocations() {
+  const api = useApi()
+
+  async function loadNodes(): Promise<ScantorNode[]> {
+    return (await api<ItemList<ScantorNode>>('/api/nodes', { toast: false })).items
+  }
+
+  async function loadScan(scanId: string): Promise<Scan> {
+    return api<Scan>(`/api/scans/${encodeURIComponent(scanId)}`, { toast: false })
+  }
+
+  async function update(scanId: string, body: UpdateScanNodeAllocationsBody): Promise<Scan> {
+    return api<Scan>(`/api/scans/${encodeURIComponent(scanId)}/node-allocations`, { method: 'PATCH', body, toast: false })
+  }
+
+  return { loadNodes, loadScan, update }
+}
+
+/** Scans offered at a time by the scan select of "Allocate scan". */
+const ALLOCATABLE_SCANS_LIMIT = 50
+const ALLOCATABLE_SCANS_DEBOUNCE_MS = 300
+
+/**
+ * The scans "Allocate scan" of the node canvas offers (admins, docs/ui.md §5.15): the scans whose node allocations can
+ * change (creating, running, paused) in every space, `listScans?state=…&q=<typed text>` debounced, newest first. The
+ * chosen scan stays an item while the search shows others.
+ */
+export function useAllocatableScans() {
+  const api = useApi()
+  const search = ref('')
+  const query = refDebounced(
+    computed(() => search.value.trim().slice(0, SCAN_NAME_QUERY_MAX_LENGTH)),
+    ALLOCATABLE_SCANS_DEBOUNCE_MS,
+  )
+  const found = shallowRef<AllocatableScanChoice[]>([])
+  const chosen = shallowRef<AllocatableScanChoice | null>(null)
+  const loading = ref(false)
+  const error = shallowRef<ApiError | null>(null)
+  let generation = 0
+
+  async function load(): Promise<void> {
+    const current = ++generation
+    loading.value = true
+    try {
+      const page = await api<Page<ScanSummary>>('/api/scans', {
+        query: apiQuery({ state: [...SCAN_ACTION_STATES.scale], q: query.value || null, limit: ALLOCATABLE_SCANS_LIMIT }),
+        toast: false,
+      })
+      if (current !== generation) return
+      found.value = page.items.map(allocatableScanChoice)
+      error.value = null
+    } catch (cause) {
+      if (current === generation) error.value = toApiError(cause)
+    } finally {
+      if (current === generation) loading.value = false
+    }
+  }
+
+  watch(query, () => void load())
+
+  const items = computed(() => (chosen.value && !found.value.some((item) => item.value === chosen.value!.value) ? [chosen.value, ...found.value] : found.value))
+
+  /** Keeps the item of this scan while the search changes. */
+  function keep(scanId: string | null): void {
+    chosen.value = scanId ? (items.value.find((item) => item.value === scanId) ?? null) : null
+  }
+
+  function reset(): void {
+    search.value = ''
+    chosen.value = null
+  }
+
+  return { search, items, loading, error, load, keep, reset }
 }

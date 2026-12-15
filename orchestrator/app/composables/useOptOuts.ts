@@ -2,10 +2,10 @@ import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import type { z } from 'zod'
 import { OPT_OUT_QUERY_MAX_LENGTH } from '#shared/schemas/opt-outs'
 import type { createOptOutBody, rejectOptOutRequestBody, UpdateOptOutBody } from '#shared/schemas/opt-outs'
-import type { OptOut, OptOutBlocklist, OptOutCheck, OptOutRequest } from '#shared/types/opt-outs'
-import type { OptOutRequestState, OptOutTargetKind } from '#shared/utils/enums'
+import type { OptOut, OptOutBlocklist, OptOutCheck, OptOutImportResult, OptOutRequest } from '#shared/types/opt-outs'
+import type { OptOutExportFormat, OptOutRequestState, OptOutTargetKind } from '#shared/utils/enums'
 import { toApiError } from '../utils/errors'
-import type { ApproveRequestInput } from '../utils/opt-outs'
+import type { ApproveRequestInput, ImportOptOutsInput } from '../utils/opt-outs'
 import type { ApiRequestOptions } from './useApi'
 import { useApiFetch } from './useApiFetch'
 
@@ -13,7 +13,8 @@ import { useApiFetch } from './useApiFetch'
 // and the opt-out list every 60 s while their tab is open, the blocklist every 15 s while the enforcement tab is open;
 // a list loads when its tab first opens and again when its filters change. The lists carry what their rows link to
 // (OptOut.optOutRequestState, OptOutRequest.optOuts), so no row reads another resource. Mutations (useOptOutActions)
-// throw ApiError for inline errors and never toast on their own; the pages patch the lists with the answers.
+// throw ApiError for inline errors and never toast on their own; the pages patch the lists with the answers. The export
+// of the list is a download link (an anchor, never fetched: docs/ui.md §8).
 
 export const OPT_OUT_REQUESTS_POLL_MS = 30_000
 export const OPT_OUTS_POLL_MS = 60_000
@@ -265,6 +266,13 @@ export function useOptOutActions() {
     /** refreshOptOuts: the (new or already active) refresh job. */
     refresh: async (full = true) => (await call<JobAccepted>('/api/opt-outs/refresh', { method: 'POST', body: { full } })).job,
     check: (target: string) => call<OptOutCheck>('/api/opt-outs/check', { method: 'POST', body: { target } }),
+    /**
+     * importOptOuts: 400 with the issues of refused entries (at most 100, `details.issueCount`), 422
+     * confirmationRequired for broad new coverage without `confirm`; nothing is written then.
+     */
+    importList: (body: ImportOptOutsInput) => call<OptOutImportResult>('/api/opt-outs/import', { method: 'POST', body }),
+    /** The download of exportOptOuts, for an anchor with `download`. */
+    exportUrl: (format: OptOutExportFormat) => `/api/opt-outs/export?format=${format}`,
   }
 }
 

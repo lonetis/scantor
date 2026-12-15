@@ -17,19 +17,6 @@ const TITLES: Record<string, string> = {
   clockSkew: 'Clock skew',
 }
 
-const PENDING_REASONS: Record<string, string> = {
-  noNodes: 'No online node matches',
-  archMismatch: 'No node with the revision\'s platform',
-  selectorMismatch: 'No node matches the node selector',
-  insufficientCapacity: 'Not enough free capacity',
-  userMaxWorkers: 'The worker limit of the personal space is reached',
-  groupMaxWorkers: 'The worker limit of the group is reached',
-  dindUnavailable: 'No node allows Docker-in-Docker',
-  diskLow: 'Nodes are low on disk space',
-  pullLimit: 'Waiting for other image pulls',
-  optOutNotApplied: 'Nodes do not enforce the opt-out list yet',
-}
-
 // Literal class names, so Tailwind generates them (status colors come from utils/status.ts).
 const TEXT_COLOR: Record<StatusColor, string> = {
   primary: 'text-primary',
@@ -59,7 +46,9 @@ function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
-const pendingReasons = computed(() => Object.entries(record(details.value.reasons) ?? {}).map(([reason, count]) => ({ reason, label: PENDING_REASONS[reason] ?? reason, count: num(count) ?? 0 })))
+const pendingReasons = computed(() =>
+  Object.entries(record(details.value.reasons) ?? {}).map(([reason, count]) => ({ reason, label: pendingReasonLabel(reason), count: num(count) ?? 0 })),
+)
 const error = computed(() => record(details.value.error))
 const alarms = computed(() => (Array.isArray(details.value.alarms) ? details.value.alarms.map(text) : []))
 </script>

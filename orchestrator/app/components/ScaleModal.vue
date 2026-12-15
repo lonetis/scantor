@@ -2,7 +2,8 @@
 import { scaleScanBody } from '#shared/schemas/scans'
 
 // Scale a scan (docs/ui.md §5.13 "Scale"): runner workers and processes per worker within the instance limits, with
-// the resulting resource totals.
+// the resulting resource totals. The runner workers never go below the sum of the scan's node allocations (the server
+// refuses it, docs/nodes.md §12.9).
 const props = defineProps<{ scan: Scan, saving?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ submit: [values: { workers?: number, processes?: number }] }>()
@@ -16,6 +17,12 @@ watch(open, (isOpen) => {
   state.processes = props.scan.settings.processes
   loadInfo().catch(() => {})
 })
+
+/** The fewest runner workers: the workers the node allocations keep on their nodes, at least 1. */
+const minWorkers = computed(() => Math.max(1, allocatedWorkers(props.scan.nodeAllocations)))
+const workersHelp = computed(() =>
+  minWorkers.value > 1 ? `At least ${formatCount(minWorkers.value)}: the node allocations keep that many runners on their nodes.` : undefined,
+)
 
 const resources = computed(() => props.scan.settings.resources)
 const perWorker = computed(() => `${formatCount(state.processes * resources.value.cpus)} CPUs, ${formatCount(state.processes * resources.value.memoryMiB + 256)} MiB memory`)
@@ -39,8 +46,8 @@ function submit(): void {
     </template>
     <template #body>
       <UForm id="scale-form" :schema="scaleScanBody" :state="state" class="space-y-3" @submit="submit">
-        <UFormField label="Runner workers" name="workers" :hint="limits ? `1–${limits.maxWorkersPerScan}` : undefined">
-          <NumberInput v-model="state.workers" :min="1" :max="limits?.maxWorkersPerScan" class="w-full" />
+        <UFormField label="Runner workers" name="workers" :hint="limits ? `${minWorkers}–${limits.maxWorkersPerScan}` : undefined" :help="workersHelp">
+          <NumberInput v-model="state.workers" :min="minWorkers" :max="limits?.maxWorkersPerScan" class="w-full" />
         </UFormField>
         <UFormField label="Processes per worker" name="processes" :hint="limits ? `1–${limits.maxProcessesPerWorker}` : undefined">
           <NumberInput v-model="state.processes" :min="1" :max="limits?.maxProcessesPerWorker" class="w-full" />

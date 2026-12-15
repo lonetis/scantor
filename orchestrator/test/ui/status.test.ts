@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { STATUS_STATES, severityRank, statusMeta } from '../../app/utils/status'
 import type { StatusKind } from '../../app/utils/status'
-import type { DaemonConfigSource } from '../../shared/types/nodes'
+import type { DaemonConfigSource, NodeMetricsHelperState } from '../../shared/types/nodes'
+import type { ComponentHealth, Health } from '../../shared/types/instance'
 import {
   ANALYSIS_STATUSES,
   EDITOR_STATES,
@@ -42,6 +43,22 @@ const EXPECTED: Record<StatusKind, Record<string, string>> = {
   optOutRequest: { pending: 'warning', approved: 'success', rejected: 'neutral' },
   optOutResolution: { pending: 'neutral', resolved: 'success', failed: 'error' },
   nodeOptOut: { applied: 'success', failed: 'error', disabled: 'neutral' },
+  metricsHelper: { starting: 'info', ready: 'success', failed: 'error', disabled: 'neutral' },
+  health: { ok: 'success', degraded: 'warning', down: 'error' },
+  masterService: {
+    created: 'neutral',
+    starting: 'info',
+    running: 'success',
+    healthy: 'success',
+    unhealthy: 'error',
+    restarting: 'warning',
+    paused: 'warning',
+    removing: 'neutral',
+    exited: 'error',
+    completed: 'neutral',
+    dead: 'error',
+  },
+  usage: { normal: 'primary', high: 'warning', critical: 'error' },
 }
 
 describe('statusMeta', () => {
@@ -108,6 +125,8 @@ describe('statusMeta', () => {
       ['optOutRequest', OPT_OUT_REQUEST_STATES],
       ['optOutResolution', OPT_OUT_RESOLUTION_STATES],
       ['nodeOptOut', NODE_OPT_OUT_STATES],
+      ['metricsHelper', ['disabled', 'starting', 'ready', 'failed'] satisfies NodeMetricsHelperState[]],
+      ['health', ['ok', 'degraded', 'down'] satisfies (Health['status'] | ComponentHealth)[]],
     ]
     for (const [kind, states] of coverage) {
       for (const state of states) expect(STATUS_STATES[kind], `${kind}/${state}`).toContain(state)

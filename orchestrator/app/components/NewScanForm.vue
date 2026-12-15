@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { useDebounceFn } from '@vueuse/core'
 import { startScanBody } from '#shared/schemas/scans'
+import type { ScantorNode } from '#shared/types/nodes'
 import type { PointerIssue } from '~/utils/json-pointer'
+import type { NodeAllocationRow } from '~/utils/node-allocations'
 
 // The new-scan form (docs/ui.md §5.12): revision, name and group, task and scan config (JSON-Schema forms), scaling and
 // limits, the estimate with its confirmation for template schedules, then startScan. Static parts validate with
@@ -9,6 +11,8 @@ import type { PointerIssue } from '~/utils/json-pointer'
 // 422 configInvalid issues land on the config fields. The group (the space the scan lands in: the caller's personal
 // space or a group) defaults to the revision's task's group, else Personal; `?group=` overrides it once. Upload fields
 // offer the uploads of that space. Tasks of another user's personal space cannot be scanned (RevisionPicker says so).
+// Admins also find the scan's node allocations and scan node limits at the end of the advanced settings
+// (NodeAllocationsFields, sent as `nodeAllocations`; docs/nodes.md §12.9).
 const props = withDefaults(defineProps<{ initialRevision?: string | null; initialGroup?: string | null }>(), { initialRevision: null, initialGroup: null })
 
 const ESTIMATE_DEBOUNCE_MS = 500
@@ -27,7 +31,7 @@ const FALLBACK_SETTINGS: SettingsInput = {
 
 const api = useApi()
 const { limits, loadInfo } = useInstance()
-const { user } = useAuth()
+const { user, isAdmin } = useAuth()
 const { account, load: loadAccount } = useCurrentUser()
 const { groups, loaded: groupsLoaded } = useGroups()
 const picker = useTemplateRef<{ blocked: boolean }>('picker')
@@ -64,6 +68,31 @@ const state = reactive<{
   settings: SettingsInput
   confirm: boolean
 }>({ revision: '', name: undefined, taskConfig: {}, scanConfig: {}, settings: structuredClone(FALLBACK_SETTINGS), confirm: false })
+
+/** The node allocations of admins (docs/ui.md §5.12 step 6) and the nodes they choose from. */
+const allocationRowsModel = ref<NodeAllocationRow[]>([])
+const allocationNodes = shallowRef<ScantorNode[]>([])
+const loadingAllocationNodes = ref(false)
+const allocationRowIssues = shallowRef<ReadonlyMap<number, string>>(new Map())
+const nodeAllocations = useScanNodeAllocations()
+/** Whether the node allocations can be sent: no row problem, and they fit into the runner workers. */
+const allocationsValid = computed(
+  () =>
+    !isAdmin.value ||
+    (allocationRowProblems(allocationRowsModel.value).size === 0 &&
+      allocatedWorkers(filledAllocationRows(allocationRowsModel.value)) <= state.settings.workers),
+)
+
+async function loadAllocationNodes(): Promise<void> {
+  loadingAllocationNodes.value = true
+  try {
+    allocationNodes.value = await nodeAllocations.loadNodes()
+  } catch (cause) {
+    console.error('[scans] loading the nodes for node allocations failed', cause)
+  } finally {
+    loadingAllocationNodes.value = false
+  }
+}
 
 const issues = ref<PointerIssue[]>([])
 const formError = ref<{ title: string, description: string } | null>(null)
@@ -115,6 +144,8 @@ function onRevision(next: Revision | null): void {
   state.scanConfig = {}
   state.settings = structuredClone(defaults.value)
   state.confirm = false
+  allocationRowsModel.value = []
+  allocationRowIssues.value = new Map()
   issues.value = []
   formError.value = null
   estimate.value = null
@@ -170,7 +201,13 @@ const confirmLabel = computed(() => `I want to start about ${confirmCount.value 
 
 const blocked = computed(() => picker.value?.blocked === true)
 const canStart = computed(
-  () => revision.value !== null && !blocked.value && estimate.value?.tooLarge !== true && (!needsConfirmation.value || state.confirm) && !submitting.value,
+  () =>
+    revision.value !== null &&
+    !blocked.value &&
+    estimate.value?.tooLarge !== true &&
+    (!needsConfirmation.value || state.confirm) &&
+    allocationsValid.value &&
+    !submitting.value,
 )
 
 // ── submit ───────────────────────────────────────────────────────────────────
@@ -212,6 +249,8 @@ async function submit(): Promise<void> {
   submitting.value = true
   issues.value = []
   formError.value = null
+  allocationRowIssues.value = new Map()
+  const sentAllocations = isAdmin.value ? filledAllocationRows(allocationRowsModel.value) : []
   try {
     const settings = changedSettings()
     const scan = await api<Scan>('/api/scans', {
@@ -223,6 +262,7 @@ async function submit(): Promise<void> {
         taskConfig: state.taskConfig,
         scanConfig: state.scanConfig,
         ...(settings ? { settings } : {}),
+        ...(sentAllocations.length > 0 ? { nodeAllocations: allocationEntries(sentAllocations) } : {}),
         ...(needsConfirmation.value ? { confirm: state.confirm } : {}),
         group: group.value,
       },
@@ -234,6 +274,10 @@ async function submit(): Promise<void> {
       issues.value = errorIssues(error)
       await nextTick()
       document.querySelector('[data-config-issues] [aria-invalid="true"], [data-config-issues] [role="alert"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    } else if (error.code === 'validationFailed' && sentAllocations.length > 0) {
+      const mapped = allocationIssues(errorIssues(error), sentAllocations, 'nodeAllocations')
+      allocationRowIssues.value = mapped.rows
+      formError.value = { title: errorTitle(error.code), description: mapped.other.length > 0 ? mapped.other.join(' ') : 'Check the node allocations.' }
     } else if (error.code === 'confirmationRequired') {
       confirmTotal.value = typeof error.details.expectedTotal === 'number' ? error.details.expectedTotal : null
       state.confirm = false
@@ -249,6 +293,14 @@ onMounted(() => {
   loadInfo().catch(() => {})
   loadAccount().catch(() => {})
 })
+// Admins only (listNodes is an admin route); the session may arrive after the form.
+watch(
+  isAdmin,
+  (admin) => {
+    if (admin && allocationNodes.value.length === 0) void loadAllocationNodes()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -296,7 +348,25 @@ onMounted(() => {
 
       <section aria-labelledby="new-scan-scaling" class="space-y-2">
         <h2 id="new-scan-scaling" class="section-label">5 · Scaling and limits</h2>
-        <SettingsFields v-model="state.settings" :limits="limits" />
+        <SettingsFields v-model="state.settings" :limits="limits">
+          <template v-if="isAdmin" #advanced>
+            <fieldset class="space-y-2 pt-4">
+              <legend class="text-sm font-medium text-highlighted">Node allocations</legend>
+              <p class="text-xs text-muted">
+                Admins only. A node allocation keeps at least that many runners on the node (they wait for it), a scan node limit is the most runners on the
+                node (0: none); the other runners float over the nodes of the node selector.
+              </p>
+              <NodeAllocationsFields
+                v-model="allocationRowsModel"
+                :nodes="allocationNodes"
+                :workers="state.settings.workers"
+                :selector="state.settings.nodeSelector"
+                :issues="allocationRowIssues"
+                :loading="loadingAllocationNodes"
+              />
+            </fieldset>
+          </template>
+        </SettingsFields>
       </section>
 
       <section aria-labelledby="new-scan-estimate" class="space-y-2">
