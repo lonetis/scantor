@@ -12,7 +12,7 @@ import type {
 } from '#shared/schemas/opt-outs'
 import type { JobRef, Page, ValidationIssue } from '#shared/types/common'
 import type { OptOut, OptOutRequest, OptOutSummary } from '#shared/types/opt-outs'
-import type { OptOutRequestState } from '#shared/utils/enums'
+import type { OptOutImportOutcome, OptOutRequestState } from '#shared/utils/enums'
 import {
   needsOptOutConfirmation,
   OPT_OUT_CONFIRM_IPV4_ADDRESSES,
@@ -22,7 +22,7 @@ import {
 } from '#shared/utils/opt-out-targets'
 import type { JobDoc, OptOutDoc, OptOutRequestDoc, OptOutTargetPreviewDoc } from '../../types/documents'
 import { useConfig } from '../../utils/config'
-import { apiError, invalidState, notFound, validationError } from '../../utils/errors'
+import { apiError, cappedValidationError, invalidState, notFound, validationError } from '../../utils/errors'
 import { createJob } from '../../utils/jobs'
 import { useLogger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
@@ -40,7 +40,7 @@ import { capIssues, masterHostConflict, masterHostInRanges, type SelectionItem }
 // or update bumps again, so a change whose bump failed is still compiled. Approving a request writes its opt-outs
 // before the request's state, so an interruption errs toward enforcing more and leaves the request pending; a decision
 // that lost a race keeps the opt-outs its call wrote (another approval may use them; an admin deletes what is not
-// wanted).
+// wanted). The export and the import of the list (transfer.ts) share the checks and the upsert of an addition.
 
 const log = useLogger('opt-outs')
 
@@ -102,7 +102,7 @@ export async function refreshOptOuts(body: RefreshOptOutsBody): Promise<{ job: J
 }
 
 /** The entry changed: compile it soon. */
-async function entriesChanged(now: Date): Promise<void> {
+export async function entriesChanged(now: Date): Promise<void> {
   await bumpEntries(now)
   await createRefreshJob({ full: false })
 }
@@ -193,10 +193,10 @@ export async function getOptOutRequest(doc: OptOutRequestDoc): Promise<OptOutReq
   return (await toApiOptOutRequests([doc]))[0]!
 }
 
-// ── checks shared by create and approve ─────────────────────────────────────
+// ── checks shared by create, approve and import ─────────────────────────────
 
-/** One target of a create or an approval with the index its issues name. */
-interface Selected {
+/** One target of a create, an approval or an import with the index its issues name. */
+export interface Selected {
   index: number
   target: OptOutTarget
   blockAddresses: boolean
@@ -226,14 +226,15 @@ function selectionItem(selected: Selected, isFresh: boolean): SelectionItem {
 /**
  * The checks of an addition (docs/api.md tag opt-outs): no target covers a master host (by name or address, a domain
  * with address blocking also by its preview addresses, an AS number by its preview's masterHost), the list stays within
- * the caps (400 for both), and a broad selection of targets that are new (or a DNS-only domain that starts blocking
- * addresses) needs `confirm` (422).
+ * the caps (400 for both; `maxIssues` caps the issues of a large selection), and a broad selection of targets that are
+ * new (or a DNS-only domain that starts blocking addresses) needs `confirm` (422).
  */
-async function checkAddition(
+export async function checkAddition(
   selection: Selected[],
   fresh: (selected: Selected) => boolean,
   confirm: boolean | undefined,
   pathOf: (index: number) => string,
+  options: { maxIssues?: number } = {},
 ): Promise<void> {
   const issues: ValidationIssue[] = []
   for (const selected of selection) {
@@ -246,7 +247,7 @@ async function checkAddition(
   }
   const items = selection.map((selected) => selectionItem(selected, fresh(selected)))
   for (const cap of await capIssues(items)) issues.push({ path: pathOf(selection[cap.index]!.index), message: cap.message })
-  if (issues.length > 0) throw validationError(issues)
+  if (issues.length > 0) throw options.maxIssues === undefined ? validationError(issues) : cappedValidationError(issues, options.maxIssues)
   const coverage = optOutCoverageOf(
     selection.filter(fresh).map((selected) => ({
       ...selected.target,
@@ -384,14 +385,46 @@ function selectTargets(doc: OptOutRequestDoc, body: ApproveOptOutRequestBody): S
   return selection
 }
 
+/** How an approval or an import writes one selected target. */
+export interface AdditionContext {
+  adminId: string
+  now: Date
+  /** the note of a new opt-out; with `fillNote` also of an existing one without a note */
+  note: string | null
+  fillNote: boolean
+  /** the request of an approval; null for an import */
+  optOutRequestId: string | null
+}
+
 /**
- * Inserts the opt-out of an approved target, or reuses the existing one (a DNS-only domain starts blocking addresses
- * when the approval asks for it; nothing is ever weakened). Returns its id and whether this call inserted it.
+ * Brings an existing opt-out up to a selected target: a DNS-only domain starts blocking addresses when the selection
+ * asks for it, and with `fillNote` a note fills a missing one; nothing is ever weakened or overwritten. Each write is
+ * conditional on the state it changes, so concurrent writers never undo each other. Returns whether anything changed.
  */
-async function upsertApprovedOptOut(
+export async function mergeIntoOptOut(
+  existing: Pick<OptOutDoc, '_id' | 'blockAddresses' | 'note'>,
   selected: Selected,
-  context: { requestId: string; note: string | null; adminId: string; now: Date },
-): Promise<{ id: string; inserted: boolean }> {
+  context: AdditionContext,
+): Promise<boolean> {
+  const { optOuts } = useCollections()
+  const touched = { updatedBy: context.adminId, updatedAt: context.now }
+  let changed = false
+  if (selected.target.kind === 'domain' && selected.blockAddresses && !existing.blockAddresses) {
+    const result = await optOuts.updateOne({ _id: existing._id, blockAddresses: false }, { $set: { blockAddresses: true, ...touched } })
+    changed ||= result.modifiedCount > 0
+  }
+  if (context.fillNote && context.note !== null && existing.note === null) {
+    const result = await optOuts.updateOne({ _id: existing._id, note: null }, { $set: { note: context.note, ...touched } })
+    changed ||= result.modifiedCount > 0
+  }
+  return changed
+}
+
+/**
+ * Inserts the opt-out of a selected target, or merges it into the existing one (mergeIntoOptOut). Returns its id and
+ * what this call did: `created`, `updated` (an existing opt-out changed) or `unchanged`.
+ */
+export async function upsertOptOut(selected: Selected, context: AdditionContext): Promise<{ id: string; outcome: OptOutImportOutcome }> {
   const { optOuts } = useCollections()
   const { kind, value } = selected.target
   for (let attempt = 0; ; attempt++) {
@@ -404,7 +437,7 @@ async function upsertApprovedOptOut(
             _id: id,
             blockAddresses: selected.blockAddresses,
             note: context.note,
-            optOutRequestId: context.requestId,
+            optOutRequestId: context.optOutRequestId,
             createdAt: context.now,
             createdBy: context.adminId,
             updatedAt: context.now,
@@ -414,25 +447,19 @@ async function upsertApprovedOptOut(
         },
         { upsert: true },
       )
-      if (result.upsertedCount === 1) return { id, inserted: true }
+      if (result.upsertedCount === 1) return { id, outcome: 'created' }
     } catch (error) {
       // Two upserts of the same target raced: the other one inserted it.
       if (isDuplicateKey(error) && attempt === 0) continue
       throw error
     }
-    const existing = await optOuts.findOne({ kind, value }, { projection: { _id: 1, blockAddresses: 1 } })
+    const existing = await optOuts.findOne({ kind, value }, { projection: { _id: 1, blockAddresses: 1, note: 1 } })
     if (!existing) {
       // Deleted between the upsert and the read.
       if (attempt === 0) continue
-      throw new Error(`opt-out ${kind} ${value} vanished during an approval`)
+      throw new Error(`opt-out ${kind} ${value} vanished while it was written`)
     }
-    if (kind === 'domain' && selected.blockAddresses && !existing.blockAddresses) {
-      await optOuts.updateOne(
-        { _id: existing._id, blockAddresses: false },
-        { $set: { blockAddresses: true, updatedBy: context.adminId, updatedAt: context.now } },
-      )
-    }
-    return { id: existing._id, inserted: false }
+    return { id: existing._id, outcome: (await mergeIntoOptOut(existing, selected, context)) ? 'updated' : 'unchanged' }
   }
 }
 
@@ -460,9 +487,9 @@ export async function approveOptOutRequest(admin: UserPrincipal, doc: OptOutRequ
   const optOutIds: string[] = []
   const inserted: string[] = []
   for (const selected of selection) {
-    const { id, inserted: isNew } = await upsertApprovedOptOut(selected, { requestId: doc._id, note, adminId: admin.user.id, now })
+    const { id, outcome } = await upsertOptOut(selected, { optOutRequestId: doc._id, note, fillNote: false, adminId: admin.user.id, now })
     if (!optOutIds.includes(id)) optOutIds.push(id)
-    if (isNew) inserted.push(id)
+    if (outcome === 'created') inserted.push(id)
   }
   await entriesChanged(now)
 

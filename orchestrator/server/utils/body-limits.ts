@@ -1,7 +1,9 @@
+import { OPT_OUT_IMPORT_MAX_BYTES } from '#shared/utils/opt-out-targets'
 import type { Config } from './config'
 
 // Request body caps (docs/api.md §1.5, security.md RES-1): every JSON body is capped at SCANTOR_MAX_REQUEST_BYTES;
-// machine and protocol routes have fixed caps; streaming uploads have their own caps and count bytes while streaming.
+// machine and protocol routes have fixed caps, an import of the opt-out list a larger one; streaming uploads have their
+// own caps and count bytes while streaming.
 // middleware/02.body-limit.ts enforces them on `/api/*`, `/mcp` and the root `/.well-known/*` documents.
 
 export const RUNTIME_BODY_LIMIT = 1024 ** 2
@@ -12,6 +14,11 @@ export const SCRIPT_RUNTIME_BODY_LIMIT = 1024 ** 2
 export const SCRIPT_RUNTIME_ENVELOPE_BYTES = 128 * 1024
 /** better-auth, the registry token realm, `/mcp` and the root discovery documents: small bodies, many from anonymous clients */
 export const PROTOCOL_BODY_LIMIT = 1024 ** 2
+/**
+ * An import of the opt-out list: room for its 10 000 entries with notes (OPT_OUT_IMPORT_MAX_BYTES, which the dashboard
+ * checks too), or SCANTOR_MAX_REQUEST_BYTES when that is larger.
+ */
+export const OPT_OUT_IMPORT_BODY_LIMIT = OPT_OUT_IMPORT_MAX_BYTES
 
 type LimitConfig = Pick<Config, 'maxRequestBytes' | 'taskMaxPackBytes' | 'maxUploadBytes' | 'maxResultBytes'>
 
@@ -46,6 +53,7 @@ export function bodyLimitFor(method: string, path: string, config: LimitConfig):
     return SCRIPT_RUNTIME_VALUE_ROUTES.has(path) ? scriptRuntimeValueBodyLimit(config) : SCRIPT_RUNTIME_BODY_LIMIT
   }
   if (path === '/api/node/status' || /^\/api\/node\/workers\/[^/]+\/logs$/.test(path)) return NODE_REPORT_BODY_LIMIT
+  if (upper === 'POST' && path === '/api/opt-outs/import') return Math.max(OPT_OUT_IMPORT_BODY_LIMIT, config.maxRequestBytes)
   return config.maxRequestBytes
 }
 

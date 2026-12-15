@@ -333,6 +333,92 @@ type OptOutBlocklist struct {
 	Prefixes         *OptOutBlocklistPrefixes `json:"prefixes,omitempty"`
 }
 
+// Formats of exportOptOuts.
+const (
+	OptOutExportJSON = "json"
+	OptOutExportText = "text"
+)
+
+// OptOutExportFileFormat is the Format of an opt-out export file; OptOutExportFileVersion its Version.
+const (
+	OptOutExportFileFormat  = "scantor-opt-outs"
+	OptOutExportFileVersion = 1
+)
+
+// Outcomes of one target of importOptOuts.
+const (
+	OptOutImportCreated   = "created"
+	OptOutImportUpdated   = "updated"
+	OptOutImportUnchanged = "unchanged"
+)
+
+// OptOutExportEntry is one opt-out of an export file: what an import needs, without ids, request links,
+// admins or resolutions.
+type OptOutExportEntry struct {
+	Kind           string  `json:"kind"`
+	Value          string  `json:"value"`
+	BlockAddresses bool    `json:"blockAddresses"`
+	Note           *string `json:"note"`
+	CreatedAt      Time    `json:"createdAt"`
+	UpdatedAt      Time    `json:"updatedAt"`
+}
+
+// OptOutExportFile is the JSON export of the opt-out list (exportOptOuts with format json), its opt-outs
+// sorted by kind and value. importOptOuts takes its entries as they are.
+type OptOutExportFile struct {
+	Format     string              `json:"format"`
+	Version    int                 `json:"version"`
+	ExportedAt Time                `json:"exportedAt"`
+	Count      int                 `json:"count"`
+	OptOuts    []OptOutExportEntry `json:"optOuts"`
+}
+
+// ImportOptOutEntry is one entry of importOptOuts. Value is sent as written (the server parses and
+// canonicalizes it); Kind, when set, must be the kind it parses to; BlockAddresses applies to domains
+// (nil = true); a nil Note leaves the opt-out without one.
+type ImportOptOutEntry struct {
+	Value          string  `json:"value"`
+	Kind           string  `json:"kind,omitempty"`
+	BlockAddresses *bool   `json:"blockAddresses,omitempty"`
+	Note           *string `json:"note,omitempty"`
+}
+
+// OptOutImportMaxEntries is the most entries one importOptOuts call takes (OPT_OUT_IMPORT_MAX_ENTRIES of
+// the orchestrator, orchestrator/test/shared/opt-out-schemas.test.ts checks it); the opt-out list itself
+// may hold more.
+const OptOutImportMaxEntries = 10000
+
+// ImportOptOuts is the body of importOptOuts: at most OptOutImportMaxEntries entries, validated as a
+// whole. Confirm confirms broad new coverage (422 confirmationRequired otherwise).
+type ImportOptOuts struct {
+	OptOuts []ImportOptOutEntry `json:"optOuts"`
+	Confirm bool                `json:"confirm,omitempty"`
+}
+
+// OptOutImportItem is one target of an import with its opt-out and what the import did to it.
+type OptOutImportItem struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Value   string `json:"value"`
+	Outcome string `json:"outcome"`
+}
+
+// OptOutImportResult is the response of importOptOuts: the counts of the outcomes and one item per target
+// in the order of the entries (entries with the same target merged).
+type OptOutImportResult struct {
+	Created   int                `json:"created"`
+	Updated   int                `json:"updated"`
+	Unchanged int                `json:"unchanged"`
+	Items     []OptOutImportItem `json:"items"`
+}
+
+// OptOutImportIssueDetails is the details shape of a 400 validationFailed of importOptOuts: at most 100
+// issues and the number of all of them.
+type OptOutImportIssueDetails struct {
+	Issues     []Issue `json:"issues"`
+	IssueCount int     `json:"issueCount"`
+}
+
 // ListOptOutsQuery holds the parameters of listOptOuts: Kind keeps one target kind, Q is a
 // case-insensitive substring of the value or the note.
 type ListOptOutsQuery struct {

@@ -1,14 +1,20 @@
 import { z } from 'zod'
-import { OPT_OUT_REQUEST_STATES, OPT_OUT_TARGET_KINDS } from '../utils/enums'
+import { OPT_OUT_EXPORT_FORMATS, OPT_OUT_REQUEST_STATES, OPT_OUT_TARGET_KINDS } from '../utils/enums'
 import { formatRange, maskRange, parseCidr } from '../utils/ip'
-import { OPT_OUT_REQUEST_MAX_TARGETS, OPT_OUT_TARGET_INPUT_MAX_LENGTH, type OptOutTarget, parseOptOutTarget } from '../utils/opt-out-targets'
+import {
+  OPT_OUT_IMPORT_MAX_ENTRIES,
+  OPT_OUT_REQUEST_MAX_TARGETS,
+  OPT_OUT_TARGET_INPUT_MAX_LENGTH,
+  type OptOutTarget,
+  parseOptOutTarget,
+} from '../utils/opt-out-targets'
 import { pageQueryShape, qBoolean, text } from './common'
 
-// Request schemas of the `opt-outs` tag (docs/api.md): opt-outs, opt-out requests, the blocklist and checks. Every
-// target goes through parseOptOutTarget (shared/utils/opt-out-targets.ts), so the API, the CLI, MCP and the opt-out
-// form refuse and canonicalize targets alike.
+// Request schemas of the `opt-outs` tag (docs/api.md): opt-outs, opt-out requests, the blocklist and checks, and the
+// export and import of the list. Every target goes through parseOptOutTarget (shared/utils/opt-out-targets.ts), so the
+// API, the CLI, MCP, the opt-out form and imports refuse and canonicalize targets alike.
 
-export { OPT_OUT_REQUEST_MAX_TARGETS } from '../utils/opt-out-targets'
+export { OPT_OUT_IMPORT_MAX_ENTRIES, OPT_OUT_IMPORT_MAX_ISSUES, OPT_OUT_REQUEST_MAX_TARGETS } from '../utils/opt-out-targets'
 export const OPT_OUT_NAME_MAX_LENGTH = 200
 export const OPT_OUT_EMAIL_MAX_LENGTH = 254
 export const OPT_OUT_MESSAGE_MAX_LENGTH = 2000
@@ -120,3 +126,44 @@ export type GetOptOutBlocklistQuery = z.infer<typeof getOptOutBlocklistQuery>
 /** `full` (default true) re-resolves every domain and AS number; false only the pending and failed ones. */
 export const refreshOptOutsBody = z.strictObject({ full: z.boolean().optional() })
 export type RefreshOptOutsBody = z.infer<typeof refreshOptOutsBody>
+
+// ── export and import ───────────────────────────────────────────────────────
+
+/** `format` and `version` of the JSON export file (OptOutExportFile). */
+export const OPT_OUT_EXPORT_FILE_FORMAT = 'scantor-opt-outs'
+export const OPT_OUT_EXPORT_FILE_VERSION = 1
+/** Room for an ISO timestamp of an export entry (accepted and ignored by an import). */
+const EXPORT_TIMESTAMP_MAX_LENGTH = 64
+
+export const exportOptOutsQuery = z.strictObject({ format: z.enum(OPT_OUT_EXPORT_FORMATS).default('json') })
+export type ExportOptOutsQuery = z.infer<typeof exportOptOutsQuery>
+
+/**
+ * One entry of an import: an entry of an export file as it is, or a raw target with optional settings. `kind`, when
+ * given, must be the kind the value parses to; `createdAt` and `updatedAt` are accepted and ignored.
+ */
+const importOptOutEntry = () =>
+  z
+    .strictObject({
+      value: optOutTargetInput(),
+      kind: z.enum(OPT_OUT_TARGET_KINDS).optional(),
+      blockAddresses: z.boolean().optional(),
+      note: note().nullable().optional(),
+      createdAt: z.string().max(EXPORT_TIMESTAMP_MAX_LENGTH).optional(),
+      updatedAt: z.string().max(EXPORT_TIMESTAMP_MAX_LENGTH).optional(),
+    })
+    .superRefine((entry, ctx) => {
+      if (entry.kind !== undefined && entry.kind !== entry.value.kind) {
+        ctx.addIssue({ code: 'custom', path: ['kind'], message: `does not match the kind of the value (${entry.value.kind})` })
+      }
+    })
+
+/**
+ * The entries of an import (at most OPT_OUT_IMPORT_MAX_ENTRIES). Entries with the same target are merged by the
+ * service, never refused; `blockAddresses` applies to domains (default true) like createOptOut's.
+ */
+export const importOptOutsBody = z.strictObject({
+  optOuts: z.array(importOptOutEntry()).min(1).max(OPT_OUT_IMPORT_MAX_ENTRIES),
+  confirm: confirm(),
+})
+export type ImportOptOutsBody = z.infer<typeof importOptOutsBody>

@@ -121,7 +121,16 @@ describe('the MCP tool catalogue of the API routes', () => {
     ]
     for (const name of names) expect((await tool(name)).requirement, name).toBe('admin')
     const all = (await catalogue!).map((candidate) => candidate.name)
-    for (const name of ['preview_disclaimer', 'delete_opt_out_request', 'delete_opt_out_requests', 'get_opt_out', 'refresh_opt_outs', 'get_node_opt_out']) {
+    for (const name of [
+      'preview_disclaimer',
+      'delete_opt_out_request',
+      'delete_opt_out_requests',
+      'get_opt_out',
+      'refresh_opt_outs',
+      'export_opt_outs',
+      'import_opt_outs',
+      'get_node_opt_out',
+    ]) {
       expect(all, name).not.toContain(name)
     }
     expect(

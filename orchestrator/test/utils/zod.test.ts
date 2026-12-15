@@ -31,6 +31,7 @@ beforeAll(async () => {
   )
   const router = createRouter()
   router.post('/body', defineEventHandler((event) => validateBody(event, body)))
+  router.post('/capped', defineEventHandler((event) => validateBody(event, body, { maxIssues: 2 })))
   router.get('/items/:id', defineEventHandler((event) => validateParams(event, params)))
   router.get('/query', defineEventHandler((event) => validateQuery(event, query)))
   app.use(router)
@@ -70,6 +71,26 @@ describe('validateBody', () => {
             { path: 'extra', message: 'unknown field' },
             { path: 'other', message: 'unknown field' },
           ],
+        },
+      },
+    })
+  })
+
+  it('caps the issues with maxIssues and counts all of them', async () => {
+    const result = await call('/capped', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":"","extra":1,"other":2}' })
+    expect(result).toEqual({
+      status: 400,
+      json: {
+        error: {
+          code: 'validationFailed',
+          message: 'request validation failed',
+          details: {
+            issues: [
+              { path: 'name', message: expect.any(String) },
+              { path: 'extra', message: 'unknown field' },
+            ],
+            issueCount: 3,
+          },
         },
       },
     })

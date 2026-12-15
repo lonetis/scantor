@@ -1779,5 +1779,48 @@
       }
     ],
     "blocklistRevision": 7
+  },
+  "OptOutExportFile": {
+    "format": "scantor-opt-outs",
+    "version": 1,
+    "exportedAt": "2026-10-22T07:30:00.000Z",
+    "count": 2,
+    "optOuts": [
+      {
+        "kind": "cidr",
+        "value": "192.0.2.0/24",
+        "blockAddresses": true,
+        "note": null,
+        "createdAt": "2026-10-21T09:10:00.000Z",
+        "updatedAt": "2026-10-21T09:10:00.000Z"
+      },
+      {
+        "kind": "domain",
+        "value": "example.org",
+        "blockAddresses": false,
+        "note": "approved after a mail from the operator",
+        "createdAt": "2026-10-21T09:10:00.000Z",
+        "updatedAt": "2026-10-21T11:02:00.000Z"
+      }
+    ]
+  },
+  "OptOutImportResult": {
+    "created": 1,
+    "updated": 1,
+    "unchanged": 0,
+    "items": [
+      {
+        "id": "5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d",
+        "kind": "cidr",
+        "value": "192.0.2.0/24",
+        "outcome": "created"
+      },
+      {
+        "id": "0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d",
+        "kind": "domain",
+        "value": "example.org",
+        "outcome": "updated"
+      }
+    ]
   }
 }

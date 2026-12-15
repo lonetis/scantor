@@ -16,14 +16,15 @@ import (
 
 // `scantor opt-outs`: the opt-out list, the compiled blocklist and its enforcement on the nodes (docs/api.md,
 // tag `opt-outs`; admins only). The opt-out requests of the disclaimer page are `scantor opt-outs requests`
-// (optouts_requests.go). Target values can come from anonymous visitors of the disclaimer page: human output
-// is terminal-safe (Output.Print, Table).
+// (optouts_requests.go), the export and import of the list are in optouts_transfer.go. Target values can come
+// from anonymous visitors of the disclaimer page: human output is terminal-safe (Output.Print, Table).
 
 func init() {
 	registerGroup("", "opt-outs", "Manage the opt-out list and its enforcement (admins)", false)
 	for _, build := range []CommandBuilder{
 		newOptOutsListCommand, newOptOutsGetCommand, newOptOutsCreateCommand, newOptOutsUpdateCommand,
 		newOptOutsDeleteCommand, newOptOutsCheckCommand, newOptOutsBlocklistCommand, newOptOutsRefreshCommand,
+		newOptOutsExportCommand, newOptOutsImportCommand,
 	} {
 		registerCommand("opt-outs", build)
 	}

@@ -5,9 +5,13 @@ import {
   checkOptOutBody,
   createOptOutBody,
   deleteOptOutRequestsQuery,
+  exportOptOutsQuery,
   getOptOutBlocklistQuery,
+  importOptOutsBody,
   listOptOutRequestsQuery,
   listOptOutsQuery,
+  OPT_OUT_IMPORT_MAX_ENTRIES,
+  OPT_OUT_IMPORT_MAX_ISSUES,
   OPT_OUT_REQUEST_MAX_TARGETS,
   optOutIdParams,
   optOutRequestIdParams,
@@ -17,6 +21,7 @@ import {
 } from '#shared/schemas/opt-outs'
 import { DISCLAIMER_CONTENT_MAX_BYTES } from '#shared/utils/disclaimer'
 import { optOutTargetProblemMessage } from '#shared/utils/opt-out-targets'
+import { readRepoFile } from '../helpers/repo'
 
 // Request schemas of the disclaimer and opt-outs tags (docs/api.md): targets are canonicalized by the shared parser,
 // client blocks are canonical /24 and /48 ranges, and the bounds of every field hold.
@@ -139,6 +144,82 @@ describe('list, delete and blocklist queries', () => {
     expect(optOutRequestIdParams.parse({ optOutRequestId: ID })).toEqual({ optOutRequestId: ID })
     expect(issues(optOutIdParams, { optOutId: 'blocklist' })).toHaveLength(1)
     expect(issues(optOutRequestIdParams, { requestId: ID })).toHaveLength(2)
+  })
+})
+
+describe('export and import of the opt-out list', () => {
+  it('exports JSON by default, or text', () => {
+    expect(exportOptOutsQuery.parse({})).toEqual({ format: 'json' })
+    expect(exportOptOutsQuery.parse({ format: 'text' })).toEqual({ format: 'text' })
+    expect(issues(exportOptOutsQuery, { format: 'csv' })).toHaveLength(1)
+    expect(issues(exportOptOutsQuery, { kind: 'ip' })).toHaveLength(1)
+  })
+
+  it('takes the entries of an export file as they are and canonicalizes raw targets', () => {
+    const exported = {
+      kind: 'domain',
+      value: 'example.org',
+      blockAddresses: false,
+      note: 'mail of the NOC',
+      createdAt: '2026-10-21T09:10:00.000Z',
+      updatedAt: '2026-10-21T09:10:00.000Z',
+    }
+    expect(importOptOutsBody.parse({ optOuts: [exported, { value: ' 2001:DB8::1 ', note: null }, { value: 'AS064500' }], confirm: true })).toEqual({
+      optOuts: [
+        { ...exported, value: { kind: 'domain', value: 'example.org' } },
+        { value: { kind: 'ip', value: '2001:db8::1' }, note: null },
+        { value: { kind: 'asn', value: 'AS64500' } },
+      ],
+      confirm: true,
+    })
+    // duplicates are merged by the service, not refused
+    expect(importOptOutsBody.parse({ optOuts: [{ value: 'example.org' }, { value: 'Example.org.' }] }).optOuts).toHaveLength(2)
+  })
+
+  it('reports every refused entry at its path, a kind that is not the parsed one included', () => {
+    expect(
+      issues(importOptOutsBody, {
+        optOuts: [
+          { value: 'example.org' },
+          { value: '10.0.0.1' },
+          { value: '198.51.100.7/32', kind: 'cidr' },
+          { value: 'co.uk', kind: 'domain' },
+          { value: 'example.net', kind: 'url' },
+          { value: 'example.com', extra: 1 },
+          'example.info',
+          { value: 'example.org', note: '' },
+          { value: 'x'.repeat(301) },
+          { value: 'example.org', createdAt: 'x'.repeat(65) },
+        ],
+      }),
+    ).toEqual([
+      `optOuts.1.value: ${optOutTargetProblemMessage('special')}`,
+      'optOuts.2.kind: does not match the kind of the value (ip)',
+      `optOuts.3.value: ${optOutTargetProblemMessage('publicSuffix')}`,
+      expect.stringMatching(/^optOuts\.4\.kind: /),
+      expect.stringMatching(/^optOuts\.5: /),
+      expect.stringMatching(/^optOuts\.6: /),
+      expect.stringMatching(/^optOuts\.7\.note: /),
+      expect.stringMatching(/^optOuts\.8\.value: /),
+      expect.stringMatching(/^optOuts\.9\.createdAt: /),
+    ])
+  })
+
+  it('bounds the entries of an import', () => {
+    expect(OPT_OUT_IMPORT_MAX_ENTRIES).toBe(10_000)
+    expect(OPT_OUT_IMPORT_MAX_ISSUES).toBe(100)
+    expect(issues(importOptOutsBody, { optOuts: [] })).toHaveLength(1)
+    expect(issues(importOptOutsBody, {})).toHaveLength(1)
+    expect(issues(importOptOutsBody, { optOuts: [{ value: 'example.org' }], replace: true })).toHaveLength(1)
+    const many = Array.from({ length: OPT_OUT_IMPORT_MAX_ENTRIES }, () => ({ value: 'example.org' }))
+    expect(importOptOutsBody.parse({ optOuts: many }).optOuts).toHaveLength(OPT_OUT_IMPORT_MAX_ENTRIES)
+    expect(issues(importOptOutsBody, { optOuts: [...many, { value: 'example.org' }] })).toEqual([expect.stringMatching(/^optOuts: /)])
+  })
+
+  it('takes as many entries as the CLI sends in one part of an import', () => {
+    const constant = /\bconst OptOutImportMaxEntries = (\d+)\n/.exec(readRepoFile('internal/api/types_optouts.go'))
+    expect(constant, 'OptOutImportMaxEntries in internal/api/types_optouts.go').not.toBeNull()
+    expect(Number(constant![1])).toBe(OPT_OUT_IMPORT_MAX_ENTRIES)
   })
 })
 

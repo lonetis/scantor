@@ -50,8 +50,20 @@ export const OPT_OUT_SHORT_IPV6_PREFIX = 32
 /** Aggregate caps of the compiled list: 1/64 of the IPv4 space, and few IPv6 prefixes shorter than /32. */
 export const OPT_OUT_MAX_IPV4_ADDRESSES = 2 ** 26
 export const OPT_OUT_MAX_SHORT_IPV6_PREFIXES = 16
-/** A create or an approval that adds more IPv4 addresses than this needs `confirm: true` (422 confirmationRequired). */
+/**
+ * A create, an approval or an import that adds more IPv4 addresses than this needs `confirm: true` (422
+ * confirmationRequired).
+ */
 export const OPT_OUT_CONFIRM_IPV4_ADDRESSES = 65_536
+/** Entries per import of the opt-out list (re-exported by shared/schemas/opt-outs.ts). */
+export const OPT_OUT_IMPORT_MAX_ENTRIES = 10_000
+/** The issues a refused import returns; `details.issueCount` counts all of them. */
+export const OPT_OUT_IMPORT_MAX_ISSUES = 100
+/**
+ * The body of an import (server/utils/body-limits.ts, unless SCANTOR_MAX_REQUEST_BYTES is larger) and the file the
+ * dashboard reads for one: room for its 10 000 entries with notes.
+ */
+export const OPT_OUT_IMPORT_MAX_BYTES = 16 * 1024 ** 2
 
 const MAX_ASN = 4_294_967_295
 const MAX_DOMAIN_LENGTH = 253
@@ -240,7 +252,7 @@ export function targetRange(target: OptOutTarget): IpRange | null {
 
 // ── coverage of a selection (R26) ───────────────────────────────────────────
 
-/** One target a create or an approval would add. */
+/** One target a create, an approval or an import would add. */
 export interface OptOutCoverageItem extends OptOutTarget {
   /** domains: whether their addresses are blocked too (ignored for other kinds) */
   blockAddresses: boolean

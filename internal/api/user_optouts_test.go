@@ -220,3 +220,69 @@ func TestOptOutUpdateBodies(t *testing.T) {
 		t.Fatal("UpdateDisclaimer.Empty: a revision alone changes nothing")
 	}
 }
+
+// The export streams the download with the Accept of its format; the import posts its entries as given and
+// decodes the outcomes.
+func TestOptOutExportAndImport(t *testing.T) {
+	type seen struct {
+		method, path, query, accept, body string
+	}
+	var got []seen
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = append(got, seen{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Accept"), string(body)})
+		switch r.URL.Path {
+		case "/api/opt-outs/export":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, "192.0.2.0/24\nexample.org\n")
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"created":1,"updated":0,"unchanged":1,"items":[`+
+				`{"id":"0c9b8a7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d","kind":"domain","value":"example.org","outcome":"created"},`+
+				`{"id":"5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d","kind":"cidr","value":"192.0.2.0/24","outcome":"unchanged"}]}`)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv, Credential{Kind: PrincipalUser, Token: "sk_scantor_test"})
+	ctx := context.Background()
+
+	for _, format := range []string{"", OptOutExportJSON, OptOutExportText} {
+		body, err := c.ExportOptOuts(ctx, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(body)
+		_ = body.Close()
+		if string(data) != "192.0.2.0/24\nexample.org\n" {
+			t.Fatalf("export %q: %q", format, data)
+		}
+	}
+	no, note := false, "mail"
+	result, err := c.ImportOptOuts(ctx, ImportOptOuts{OptOuts: []ImportOptOutEntry{
+		{Value: " Example.org. ", BlockAddresses: &no, Note: &note},
+		{Value: "192.0.2.0/24", Kind: OptOutKindCIDR},
+	}, Confirm: true})
+	if err != nil || result.Created != 1 || result.Unchanged != 1 || len(result.Items) != 2 || result.Items[1].Outcome != OptOutImportUnchanged {
+		t.Fatalf("import: %+v %v", result, err)
+	}
+	if _, err := c.ImportOptOuts(ctx, ImportOptOuts{OptOuts: []ImportOptOutEntry{{Value: "AS64500"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []seen{
+		{"GET", "/api/opt-outs/export", "", "application/json", ""},
+		{"GET", "/api/opt-outs/export", "format=json", "application/json", ""},
+		{"GET", "/api/opt-outs/export", "format=text", "text/plain", ""},
+		{"POST", "/api/opt-outs/import", "", "application/json",
+			`{"optOuts":[{"value":" Example.org. ","blockAddresses":false,"note":"mail"},{"value":"192.0.2.0/24","kind":"cidr"}],"confirm":true}`},
+		{"POST", "/api/opt-outs/import", "", "application/json", `{"optOuts":[{"value":"AS64500"}]}`},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("requests:\n%+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("request %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

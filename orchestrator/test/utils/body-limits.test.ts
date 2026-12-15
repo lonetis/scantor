@@ -3,6 +3,7 @@ import {
   bodyLimitFor,
   isStreamingBodyRoute,
   NODE_REPORT_BODY_LIMIT,
+  OPT_OUT_IMPORT_BODY_LIMIT,
   PROTOCOL_BODY_LIMIT,
   RUNTIME_BODY_LIMIT,
   SCRIPT_RUNTIME_BODY_LIMIT,
@@ -31,6 +32,8 @@ describe('bodyLimitFor', () => {
     ['POST', '/api/node/status', NODE_REPORT_BODY_LIMIT],
     ['POST', '/api/node/workers/abc/logs', NODE_REPORT_BODY_LIMIT],
     ['POST', '/api/node/hello', 10],
+    ['POST', '/api/opt-outs/import', OPT_OUT_IMPORT_BODY_LIMIT],
+    ['POST', '/api/opt-outs', 10],
     ['PUT', '/api/tasks/x/files', 10],
     ['POST', '/api/auth/sign-in/email', PROTOCOL_BODY_LIMIT],
     ['POST', '/api/auth', PROTOCOL_BODY_LIMIT],
@@ -48,6 +51,11 @@ describe('bodyLimitFor', () => {
     expect(bodyLimitFor('POST', '/api/script-runtime/finish', small)).toBe(MiB + 128 * KiB)
     expect(bodyLimitFor('POST', '/api/script-runtime/finish', large)).toBe(4 * MiB + 128 * KiB)
     expect(bodyLimitFor('POST', '/api/script-runtime/progress', large)).toBe(SCRIPT_RUNTIME_BODY_LIMIT)
+  })
+
+  it('gives an import of the opt-out list 16 MiB, or SCANTOR_MAX_REQUEST_BYTES when that is larger', () => {
+    expect(OPT_OUT_IMPORT_BODY_LIMIT).toBe(16 * MiB)
+    expect(bodyLimitFor('POST', '/api/opt-outs/import', { ...config, maxRequestBytes: 32 * MiB })).toBe(32 * MiB)
   })
 
   it('leaves the UI and its assets alone', () => {

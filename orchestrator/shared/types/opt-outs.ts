@@ -3,6 +3,7 @@ import type {
   OptOutBlocklistError,
   OptOutEnforcementMode,
   OptOutExclusionCode,
+  OptOutImportOutcome,
   OptOutRequestState,
   OptOutResolutionError,
   OptOutResolutionState,
@@ -160,4 +161,40 @@ export interface OptOutBlocklist {
   nodes: OptOutBlocklistNode[]
   /** only with ?prefixes=true */
   prefixes?: { v4: string[]; v6: string[]; domains: string[] }
+}
+
+/** One opt-out of an export file: what an import needs, without ids, request links, admins or resolutions. */
+export interface OptOutExportEntry {
+  kind: OptOutTargetKind
+  value: string
+  blockAddresses: boolean
+  note: string | null
+  createdAt: IsoDate
+  updatedAt: IsoDate
+}
+
+/** The JSON export of the opt-out list (exportOptOuts): importOptOuts takes its `optOuts` as they are. */
+export interface OptOutExportFile {
+  format: 'scantor-opt-outs'
+  version: 1
+  exportedAt: IsoDate
+  count: number
+  /** sorted by kind and value */
+  optOuts: OptOutExportEntry[]
+}
+
+/** What an import did to one target: inserted it, upgraded the opt-out (address blocking, its note) or nothing. */
+export interface OptOutImportItem {
+  id: string
+  kind: OptOutTargetKind
+  value: string
+  outcome: OptOutImportOutcome
+}
+
+/** The response of importOptOuts: the outcome counts and one item per target in file order (duplicates merged). */
+export interface OptOutImportResult {
+  created: number
+  updated: number
+  unchanged: number
+  items: OptOutImportItem[]
 }

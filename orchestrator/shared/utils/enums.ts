@@ -241,6 +241,14 @@ export type OptOutExclusionCode = (typeof OPT_OUT_EXCLUSION_CODES)[number]
 export const OPT_OUT_BLOCKLIST_ERRORS = ['tooManyPrefixes', 'tooManyDomains', 'domainsTooLarge'] as const
 export type OptOutBlocklistError = (typeof OPT_OUT_BLOCKLIST_ERRORS)[number]
 
+/** The formats of an export of the opt-out list: the JSON file an import takes, or one value per line. */
+export const OPT_OUT_EXPORT_FORMATS = ['json', 'text'] as const
+export type OptOutExportFormat = (typeof OPT_OUT_EXPORT_FORMATS)[number]
+
+/** What an import did to one opt-out. */
+export const OPT_OUT_IMPORT_OUTCOMES = ['created', 'updated', 'unchanged'] as const
+export type OptOutImportOutcome = (typeof OPT_OUT_IMPORT_OUTCOMES)[number]
+
 /** SCANTOR_OPT_OUT_ENFORCEMENT. */
 export const OPT_OUT_ENFORCEMENT_MODES = ['strict', 'bestEffort'] as const
 export type OptOutEnforcementMode = (typeof OPT_OUT_ENFORCEMENT_MODES)[number]

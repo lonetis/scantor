@@ -29,6 +29,11 @@ export function validationError(issues: ValidationIssue[], message = 'request va
   return apiError('validationFailed', message, { issues })
 }
 
+/** validationFailed with the first `max` issues and `details.issueCount`, the number of all of them (many entries). */
+export function cappedValidationError(issues: ValidationIssue[], max: number, message = 'request validation failed'): ApiError {
+  return apiError('validationFailed', message, { issues: issues.slice(0, max), issueCount: issues.length })
+}
+
 export function notFound(what = 'resource'): ApiError {
   return apiError('notFound', `${what} not found`)
 }

@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // Disclaimer page and opt-out methods of the user API (docs/api.md, tags `disclaimer` and `opt-outs`). Every
@@ -105,6 +107,30 @@ func (c *Client) RefreshOptOuts(ctx context.Context, full bool) (*JobRef, error)
 	}
 	err := c.postJSON(ctx, "/api/opt-outs/refresh", nil, body, &out, 0)
 	return &out.Job, err
+}
+
+// optOutImportTimeout bounds one importOptOuts call: up to OptOutImportMaxEntries entries are checked and
+// written in one request.
+const optOutImportTimeout = 5 * time.Minute
+
+// ExportOptOuts calls exportOptOuts and returns the download: the JSON export file (OptOutExportJSON, the
+// default for an empty format) or one canonical value per line (OptOutExportText). The caller closes it.
+func (c *Client) ExportOptOuts(ctx context.Context, format string) (io.ReadCloser, error) {
+	q := url.Values{}
+	setIf(q, "format", format)
+	accept := "application/json"
+	if format == OptOutExportText {
+		accept = "text/plain"
+	}
+	return c.openStream(ctx, "/api/opt-outs/export", q, accept)
+}
+
+// ImportOptOuts calls importOptOuts. A refused entry answers 400 validationFailed with
+// OptOutImportIssueDetails (nothing is written); broad new coverage without body.Confirm answers 422
+// confirmationRequired with OptOutConfirmationDetails.
+func (c *Client) ImportOptOuts(ctx context.Context, body ImportOptOuts) (*OptOutImportResult, error) {
+	var out OptOutImportResult
+	return &out, c.userCall(ctx, http.MethodPost, "/api/opt-outs/import", nil, body, &out, optOutImportTimeout)
 }
 
 // ── opt-out requests ─────────────────────────────────────────────────────────

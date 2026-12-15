@@ -1,7 +1,7 @@
 import { getQuery, getRequestHeader, getRouterParams, readRawBody, type H3Event } from 'h3'
 import type { z } from 'zod'
 import type { ValidationIssue } from '#shared/types/common'
-import { apiError, validationError } from './errors'
+import { apiError, cappedValidationError, validationError } from './errors'
 
 // Request validation (docs/api.md §1.5): every body, query and path parameter is parsed with a strict zod schema.
 // Body and query failures are 400 `validationFailed` with `details.issues`; a path parameter that does not parse
@@ -47,11 +47,17 @@ export async function readJsonBody(event: H3Event): Promise<unknown> {
   }
 }
 
-/** Parses the JSON body with `schema`; a missing body is validated as `{}`. */
-export async function validateBody<T extends z.ZodType>(event: H3Event, schema: T): Promise<z.output<T>> {
+/**
+ * Parses the JSON body with `schema`; a missing body is validated as `{}`. `maxIssues` caps the issues of a failure
+ * (with `details.issueCount`) for bodies of many entries.
+ */
+export async function validateBody<T extends z.ZodType>(event: H3Event, schema: T, options: { maxIssues?: number } = {}): Promise<z.output<T>> {
   const body = await readJsonBody(event)
   const result = schema.safeParse(body === undefined ? {} : body)
-  if (!result.success) throw validationError(zodIssues(result.error))
+  if (!result.success) {
+    const issues = zodIssues(result.error)
+    throw options.maxIssues === undefined ? validationError(issues) : cappedValidationError(issues, options.maxIssues)
+  }
   return result.data
 }
 

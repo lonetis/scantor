@@ -15,12 +15,12 @@ import { BLOCKLIST_ID } from './blocklist'
 import { compileDomains, domainCapProblem } from './compile'
 import { intervalsOf, intervalsToCidrs, mergeIntervals, shortIpv6Count } from './prefixes'
 
-// Checks of the admin channels (create, approve, update; docs/api.md tag opt-outs): no opt-out may cover a host of
-// the master (its public, editor, tunnel, disclaimer, S3, AMQP and registry hosts), the list stays within the aggregate
-// caps, and broad selections need an explicit confirmation (optOutCoverageOf, shared/utils/opt-out-targets.ts, counted
-// alike by the UI). The public form never runs these checks: it would confirm guessed master hosts to anonymous visitors
-// (the preview job records them for admins instead), and whatever slips through is subtracted by the compile
-// (masterHostAddresses).
+// Checks of the admin channels (create, approve, import, update; docs/api.md tag opt-outs): no opt-out may cover a host
+// of the master (its public, editor, tunnel, disclaimer, S3, AMQP and registry hosts), the list stays within the
+// aggregate caps, and broad selections need an explicit confirmation (optOutCoverageOf,
+// shared/utils/opt-out-targets.ts, counted alike by the UI). The public form never runs these checks: it would confirm
+// guessed master hosts to anonymous visitors (the preview job records them for admins instead), and whatever slips
+// through is subtracted by the compile (masterHostAddresses).
 
 const MASTER_ADDRESS_TTL_MS = 5 * 60_000
 const LOOKUP_TIMEOUT_MS = 5000
@@ -215,32 +215,46 @@ export async function capIssues(items: readonly SelectionItem[]): Promise<{ inde
   const baseDomains = entries.filter((entry) => entry.kind === 'domain').map((entry) => entry.value)
   const issues: { index: number; message: string }[] = []
 
-  // One check of the whole selection; only a selection beyond a cap is walked item by item to name the first one.
+  // One check of the whole selection; only a selection beyond a cap is searched for the first item that crosses it,
+  // among the items that add something to the cap (an AS number its aggregates).
   const added = items.map(itemPrefixes)
-  if (addressCapMessage([...basePrefixes, ...added.flat()], asnAggregatesOf(items)) !== null) {
-    const prefixes = [...basePrefixes]
-    for (const [index, item] of added.entries()) {
-      prefixes.push(...item)
-      if (item.length === 0 && items[index]!.target.kind !== 'asn') continue
-      const message = addressCapMessage(prefixes, asnAggregatesOf(items.slice(0, index + 1)))
-      if (message !== null) {
-        issues.push({ index, message })
-        break
-      }
-    }
+  const addressMessageThrough = (last: number) =>
+    addressCapMessage([...basePrefixes, ...added.slice(0, last + 1).flat()], asnAggregatesOf(items.slice(0, last + 1)))
+  if (addressMessageThrough(items.length - 1) !== null) {
+    const adding = items.flatMap((item, index) => (added[index]!.length > 0 || item.target.kind === 'asn' ? [index] : []))
+    const first = firstProblem(adding.length, (position) => addressMessageThrough(adding[position]!))
+    if (first) issues.push({ index: adding[first.position]!, message: first.problem })
   }
-  const newDomains = items.map((item) => (item.target.kind === 'domain' ? item.target.value : null))
-  if (domainCapProblem(compileDomains([...baseDomains, ...newDomains.flatMap((domain) => domain ?? [])])) !== null) {
-    const domains = [...baseDomains]
-    for (const [index, domain] of newDomains.entries()) {
-      if (domain === null) continue
-      domains.push(domain)
-      const problem = domainCapProblem(compileDomains(domains))
-      if (problem) {
-        issues.push({ index, message: problem.message })
-        break
-      }
-    }
+  const newDomains = items.flatMap((item, index) => (item.target.kind === 'domain' ? [{ index, value: item.target.value }] : []))
+  const domainProblemThrough = (last: number) =>
+    domainCapProblem(compileDomains([...baseDomains, ...newDomains.slice(0, last + 1).map((domain) => domain.value)]))
+  if (domainProblemThrough(newDomains.length - 1) !== null) {
+    const first = firstProblem(newDomains.length, domainProblemThrough)
+    if (first) issues.push({ index: newDomains[first.position]!.index, message: first.problem.message })
   }
   return issues
+}
+
+/**
+ * The first of the growing selections 0 … count - 1 (each one item more than the one before) that `problemOf` finds
+ * beyond a cap, with its problem, or null. A bisection: O(log count) checks of a whole selection, where a walk item by
+ * item needs up to count of them (an import checks up to 10 000 targets, each check parses the whole list). A cap is
+ * only crossed as a selection grows, except where merged prefixes or a parent domain shrink a count again; then the
+ * result is still a selection beyond the cap whose predecessor is within it.
+ */
+function firstProblem<T>(count: number, problemOf: (position: number) => T | null): { position: number; problem: T } | null {
+  let within = -1
+  let beyond = count
+  let first: { position: number; problem: T } | null = null
+  while (beyond - within > 1) {
+    const middle = Math.floor((within + beyond) / 2)
+    const problem = problemOf(middle)
+    if (problem === null) {
+      within = middle
+    } else {
+      beyond = middle
+      first = { position: middle, problem }
+    }
+  }
+  return first
 }
