@@ -3,7 +3,15 @@ import type { APIRequestContext } from '@playwright/test'
 import type { Node, NodeInfo, NodeResolverReport, NodeWithToken } from '#shared/types/nodes'
 import { ApiClient, ApiError, ok, type ApiResponse, type CallOptions } from './api-client'
 import { stateContext } from './api-platform-tenant'
-import { FakeDaemonConfig, fakeResolverReport, type AssignedOverrides, type FakeDaemonConfigOptions } from './fake-daemon'
+import {
+  FakeDaemonConfig,
+  fakeMetricsReport,
+  fakeResolverReport,
+  type AssignedOverrides,
+  type FakeDaemonConfigOptions,
+  type NodeMetricsReport,
+  type WorkerMetricsReport,
+} from './fake-daemon'
 import type { OpenApiIndex } from './openapi'
 import { SMALL_SETTINGS } from './scans'
 import { deleteTaskOrLeaveToPurge } from './api-platform-cleanup'
@@ -16,7 +24,7 @@ import { newApiContext } from './users'
 // without containers; a runtime client that speaks the runtime API (docs/api.md §8) with the worker tokens the
 // assignments carry; and raw registry token requests (docs/api.md §6). Fake nodes get a unique pool, so only scans
 // whose nodeSelector names that pool are placed on them; they are deleted at the end of the test. On request a fake
-// daemon also reports a node resolver and its daemon configuration and applies daemon overrides
+// daemon also reports a node resolver, its daemon configuration and node metrics and applies daemon overrides
 // (helpers/fake-daemon.ts).
 
 /** A worker of the desired set (docs/api.md §7.2). */
@@ -67,12 +75,17 @@ export interface HelloResponse {
 }
 
 /**
- * What a daemon reports besides its capacity: `info.resolver` and `daemonConfig` (absent: a daemon without them).
- * Typed loosely, so a test can send a sub-report the orchestrator must refuse to store.
+ * What a daemon reports besides its capacity: `info.resolver` and `daemonConfig`, and in a status only `metrics` and
+ * `workerMetrics` (absent: a daemon without them). Typed loosely, so a test can send a sub-report the orchestrator must
+ * refuse to store.
  */
 export interface DaemonReport {
   resolver?: unknown
   daemonConfig?: unknown
+  /** status only: the hello body has no such key */
+  metrics?: unknown
+  /** status only */
+  workerMetrics?: unknown
 }
 
 /** One entry of a status report (docs/api.md §7.3). */
@@ -141,6 +154,7 @@ export class FakeDaemon {
     return this.api.call<T>(operationId, { ...options, headers: this.headers(options.headers) })
   }
 
+  /** Hello with the node resolver and daemon configuration of `report` (never its node or worker metrics). */
   hello(info: HostInfo, containers: { workerId: string; containerId: string; state: string; specHash: string }[] = [], report: DaemonReport = {}) {
     return this.call<HelloResponse>('nodeHello', {
       body: {
@@ -176,6 +190,8 @@ export class FakeDaemon {
         },
         workers,
         ...(options.daemonConfig === undefined ? {} : { daemonConfig: options.daemonConfig }),
+        ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
+        ...(options.workerMetrics === undefined ? {} : { workerMetrics: options.workerMetrics }),
       },
     })
   }
@@ -196,12 +212,15 @@ export interface FakeNodeOptions {
   resolver?: Partial<NodeResolverReport>
   /** report a daemon configuration and apply daemon overrides; none by default (a daemon older than overrides) */
   daemonConfig?: FakeDaemonConfigOptions
+  /** report node metrics in every status (helpers/fake-daemon.ts fakeMetricsReport with these fields); none by default */
+  metrics?: Partial<NodeMetricsReport>
 }
 
 /**
  * A remote node created by the admin plus the daemon that serves it. `online()` says hello and starts a heartbeat
  * (a status report every few seconds, well inside SCANTOR_NODE_OFFLINE_AFTER) that reports the workers in
- * `reports`, and its node resolver and daemon configuration when the node was created with them. Like the real
+ * `reports`, its node resolver and daemon configuration when the node was created with them, and its node metrics and
+ * worker metrics when set (a heartbeat repeats the same sample, as a daemon between two samples does). Like the real
  * daemon it sends one report at a time: hello, the heartbeat and the reports a test asks for wait for the one in
  * flight. `dispose()` stops the heartbeat and deletes the node (its workers become lost).
  */
@@ -213,6 +232,10 @@ export class FakeNode {
   resolver: NodeResolverReport | null
   /** the daemon configuration; null reports none */
   readonly config: FakeDaemonConfig | null
+  /** the node metrics of every status (hello carries none); null reports none */
+  metrics: NodeMetricsReport | null
+  /** the worker metrics of every status; null reports none */
+  workerMetrics: WorkerMetricsReport[] | null = null
   /** whether every heartbeat first reads the assignments and applies their daemon overrides, like the daemon */
   followOverrides = false
   private timer: NodeJS.Timeout | null = null
@@ -232,6 +255,7 @@ export class FakeNode {
     this.resolver = options.resolver ? fakeResolverReport(options.resolver) : null
     const { values, ...rest } = options.daemonConfig ?? {}
     this.config = options.daemonConfig ? new FakeDaemonConfig({ ...rest, values: { maxWorkers: info.maxWorkers, ...values } }) : null
+    this.metrics = options.metrics ? fakeMetricsReport(options.metrics) : null
   }
 
   static async create(adminApi: ApiClient, openapi: OpenApiIndex, options: FakeNodeOptions = {}): Promise<FakeNode> {
@@ -283,11 +307,13 @@ export class FakeNode {
     return this.config ? { ...this.info, maxWorkers: this.config.values.maxWorkers } : this.info
   }
 
-  /** The node resolver and daemon configuration parts of hello and status. */
+  /** The node resolver and daemon configuration parts of hello and status, and the metrics parts of a status. */
   daemonReport(): DaemonReport {
     return {
       ...(this.resolver ? { resolver: this.resolver } : {}),
       ...(this.config ? { daemonConfig: this.config.report() } : {}),
+      ...(this.metrics ? { metrics: this.metrics } : {}),
+      ...(this.workerMetrics ? { workerMetrics: this.workerMetrics } : {}),
     }
   }
 
@@ -329,6 +355,21 @@ export class FakeNode {
   }
 
   /**
+   * A new node metrics sample (fakeMetricsReport with the current report's and these fields, sampled now unless `at` is
+   * given), reported at once after the report in flight.
+   */
+  async setMetrics(fields: Partial<NodeMetricsReport> = {}): Promise<void> {
+    this.metrics = fakeMetricsReport({ ...this.metrics, at: new Date().toISOString(), ...fields })
+    await this.report()
+  }
+
+  /** Replaces the worker metrics of every status and reports them at once after the report in flight. */
+  async setWorkerMetrics(samples: WorkerMetricsReport[] | null): Promise<void> {
+    this.workerMetrics = samples
+    await this.report()
+  }
+
+  /**
    * What the daemon does with every assignments response: reads the daemon overrides of its instance and applies them
    * (helpers/fake-daemon.ts), then reports the result in a status. Returns the overrides the response carried.
    */
@@ -356,8 +397,8 @@ export class FakeNode {
   }
 
   /**
-   * Sends one status report (the reports of `reports`, the node resolver and the daemon configuration) once the report
-   * in flight has settled.
+   * Sends one status report (the reports of `reports`, the node resolver, the daemon configuration and the metrics) once
+   * the report in flight has settled.
    */
   async report(): Promise<void> {
     ok(await this.serialized(() => this.daemon.status(this.reportedInfo, [...this.reports.values()], this.daemonReport())), 'postNodeStatus')

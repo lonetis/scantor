@@ -1,14 +1,17 @@
+import type { Node } from '#shared/types/nodes'
 import type { Scan } from '#shared/types/scans'
 import type { User } from '#shared/types/users'
 import type { Worker } from '#shared/types/workers'
 import { ACTIVE_WORKER_STATES } from '#shared/utils/enums'
-import { ok, type ApiClient } from '../helpers/api-client'
+import { ApiClient, ok } from '../helpers/api-client'
 import { findCondition, getScan, pollScan, pollUntil, scanEvents, scanWorkers, sleep } from '../helpers/e2e-runtime'
+import { createAdminWithKey } from '../helpers/e2e-examples-cli-fixtures'
 import { extendRuntime, type SharedTasks } from '../helpers/e2e-runtime-fixtures'
 import { inPool, MIB } from '../helpers/e2e-runtime-nodes'
 import { removeGeneratedTask, writeGeneratedTask } from '../helpers/e2e-runtime-tasks'
 import { cancelAndDeleteScan, startScan } from '../helpers/scans'
 import { uploadAndPublish } from '../helpers/tasks'
+import { deleteUser, newApiContext } from '../helpers/users'
 import { expect, test as base, unique } from '../fixtures'
 
 // Placement end to end (docs/nodes.md §12; docs/data-model.md §4.5.4, §6.6): desired workers per scan state,
@@ -19,7 +22,8 @@ import { expect, test as base, unique } from '../fixtures'
 // SCANTOR_PLACEMENT_MAX_CONCURRENT_PULLS = 4 per digest across the cluster, and a fake node never has an image: so the
 // tests use a copy of the `probe` task per parallel Playwright worker (published once per run,
 // helpers/e2e-runtime-fixtures.ts), the tests of one worker run one after another, and every fake node is deleted at
-// teardown (its workers become lost).
+// teardown (its workers become lost). The node allocation cases (docs/nodes.md §12.9) keep at most four workers of a
+// scan placed at a time for the same reason.
 
 const test = extendRuntime(base)
 
@@ -317,6 +321,198 @@ test.describe('placement events', () => {
       const placed = await scanEvents(api, scan.id, 'worker.placed')
       expect(placed).toHaveLength(1)
       expect(placed[0]).toMatchObject({ workerId: workers.find((w) => w.role === 'scheduler')!.id, data: { nodeId: node.id } })
+    },
+  )
+})
+
+// ── node allocations and scan node limits ───────────────────────────────────────────────────────────
+
+/** The states of a placed worker that is not draining (a fake node never runs a container, so they stay `assigned`). */
+const PLACED: readonly string[] = ['assigned', 'pulling', 'starting', 'running', 'backoff']
+
+/** The scan's placed runners on `nodeId`. */
+const runnersOn = (workers: Worker[], nodeId: string) => workers.filter((w) => w.role === 'runner' && w.nodeId === nodeId && PLACED.includes(w.state))
+
+/** updateScanNodeAllocations as the admin (docs/api.md §4.13). */
+async function allocate(adminApi: ApiClient, scanId: string, body: Record<string, unknown>): Promise<Scan> {
+  return ok(await adminApi.call<Scan>('updateScanNodeAllocations', { path: { scanId }, body }), 'updateScanNodeAllocations')
+}
+
+async function cordon(adminApi: ApiClient, nodeId: string, cordoned: boolean): Promise<void> {
+  ok(await adminApi.call<Node>('updateNode', { path: { nodeId }, body: { cordoned } }), 'updateNode')
+}
+
+/** The drain of a runner: its stateReason while draining and once stopped (docs/nodes.md §12.9 drain reasons). */
+async function drainedWith(api: ApiClient, scanId: string, workerId: string, reason: string): Promise<void> {
+  const worker = await workersUntil(api, scanId, `runner ${workerId} drained`, (w) =>
+    ['draining', 'stopped'].includes(w.find((x) => x.id === workerId)?.state ?? ''),
+  )
+  expect(worker.find((w) => w.id === workerId)!.stateReason).toMatchObject({ code: 'drain', message: reason })
+}
+
+test.describe('node allocations', () => {
+  test(
+    'allocated runners wait for their node with nodeAllocation and never run elsewhere; the floating runner uses the other node',
+    { tag: ['@PLACE-009', '@PLACE-002'] },
+    async ({ api, adminApi, shared, scans, fakeNodes }) => {
+      const allocated = await fakeNodes.start()
+      const other = await fakeNodes.start({ pool: allocated.pool })
+      await cordon(adminApi, allocated.id, true)
+      const { revision } = await probe(shared)
+      const scan = await scans.start({ revision: revision.ref, scanConfig: { times: 3 }, settings: inPool(allocated.pool, { workers: 3 }) })
+      const changed = await allocate(adminApi, scan.id, { nodes: [{ nodeId: allocated.id, workers: 2 }] })
+      expect(changed.nodeAllocations).toEqual([{ nodeId: allocated.id, nodeName: allocated.created.node.name, workers: 2, maxWorkers: null }])
+
+      // The scheduler and one floating runner run on the other node (runners placed there before the allocation drain
+      // away); the two allocated runners wait for the cordoned node instead of going elsewhere. A new pending runner
+      // gets its reason only in the placement phase after its insert, so the wait includes the reasons.
+      const waiting = await workersUntil(
+        api,
+        scan.id,
+        'one floating runner placed and two allocated runners pending with nodeAllocation',
+        (w) =>
+          count(w, 'scheduler', ['assigned']) === 1 &&
+          runnersOn(w, other.id).length === 1 &&
+          pending(w).length === 2 &&
+          pending(w).every((x) => x.stateReason?.code === 'nodeAllocation'),
+      )
+      expect(runnersOn(waiting, allocated.id)).toEqual([])
+      for (const worker of pending(waiting)) {
+        expect(worker).toMatchObject({ role: 'runner', nodeId: null })
+        expect(worker.stateReason).toMatchObject({
+          code: 'nodeAllocation',
+          message: 'the nodes the scan’s runners are allocated to cannot take them now (no online node is available)',
+        })
+      }
+      const condition = await pendingCondition(api, scan.id, 2)
+      expect(findCondition(condition, 'workersPending')?.details).toEqual({ count: 2, reasons: { nodeAllocation: 2 } })
+
+      // The node takes runners again: the allocated runners go there and no placed worker moves.
+      const placedBefore = new Map(waiting.filter((w) => w.nodeId !== null).map((w) => [w.id, w.nodeId]))
+      await cordon(adminApi, allocated.id, false)
+      const placed = await workersUntil(
+        api,
+        scan.id,
+        'two runners on the allocated node, one on the other',
+        (w) => runnersOn(w, allocated.id).length === 2 && runnersOn(w, other.id).length === 1 && pending(w).length === 0,
+      )
+      for (const worker of placed) if (placedBefore.has(worker.id)) expect(worker.nodeId, worker.id).toBe(placedBefore.get(worker.id))
+      await pollScan(api, scan.id, (s) => findCondition(s, 'workersPending') === undefined, { what: 'workersPending cleared', intervalMs: 500 })
+    },
+  )
+
+  test(
+    'a scan node limit keeps runners off a node while the scheduler ignores it; a lowered limit drains the runners above it',
+    { tag: ['@PLACE-010', '@PLACE-002'] },
+    async ({ api, adminApi, shared, scans, fakeNodes }) => {
+      const node = await fakeNodes.start()
+      await cordon(adminApi, node.id, true)
+      const { revision } = await probe(shared)
+      const scan = await scans.start({ revision: revision.ref, scanConfig: { times: 2 }, settings: inPool(node.pool, { workers: 2 }) })
+      await allocate(adminApi, scan.id, { nodes: [{ nodeId: node.id, maxWorkers: 0 }] })
+      await cordon(adminApi, node.id, false)
+
+      // The only node of the pool holds the limit 0: the scheduler is placed, both runners wait with scanNodeLimit.
+      const limited = await workersUntil(
+        api,
+        scan.id,
+        'scheduler placed, both runners pending with scanNodeLimit',
+        (w) => count(w, 'scheduler', ['assigned']) === 1 && pending(w).length === 2 && pending(w).every((x) => x.stateReason?.code === 'scanNodeLimit'),
+      )
+      expect(limited.find((w) => w.role === 'scheduler')!.nodeId).toBe(node.id)
+      expect(pending(limited)[0]!.stateReason?.message).toBe('every matching node holds the scan’s node limit')
+      expect(findCondition(await pendingCondition(api, scan.id, 2), 'workersPending')?.details).toEqual({ count: 2, reasons: { scanNodeLimit: 2 } })
+
+      // A raised limit places one runner; the other keeps waiting.
+      await allocate(adminApi, scan.id, { nodes: [{ nodeId: node.id, maxWorkers: 1 }] })
+      const raised = await workersUntil(api, scan.id, 'one runner placed, one pending', (w) => runnersOn(w, node.id).length === 1 && pending(w).length === 1)
+      expect(pending(raised)[0]!.stateReason?.code).toBe('scanNodeLimit')
+      const runner = runnersOn(raised, node.id)[0]!
+
+      // Lowered again: the placed runner drains, and its replacement waits with the other one.
+      await allocate(adminApi, scan.id, { nodes: [{ nodeId: node.id, maxWorkers: 0 }] })
+      await workersUntil(api, scan.id, 'no runner on the node, two pending', (w) => runnersOn(w, node.id).length === 0 && pending(w).length === 2)
+      await drainedWith(api, scan.id, runner.id, 'scan node limit lowered')
+    },
+  )
+
+  test(
+    'a changed node allocation drains the runners elsewhere and places new ones on the allocated node',
+    { tag: ['@PLACE-011'] },
+    async ({ api, adminApi, shared, scans, fakeNodes }) => {
+      const first = await fakeNodes.start()
+      const second = await fakeNodes.start({ pool: first.pool })
+      const { revision } = await probe(shared)
+      const scan = await scans.start({ revision: revision.ref, scanConfig: { times: 3 }, settings: inPool(first.pool, { workers: 3 }) })
+      // Placement spreads the scheduler and the three runners over both nodes.
+      const spread = await workersUntil(
+        api,
+        scan.id,
+        'scheduler and three runners placed',
+        (w) => count(w, 'scheduler', ['assigned']) === 1 && count(w, 'runner', ['assigned']) === 3,
+      )
+
+      // Every runner goes to the node that holds fewer of them: the others drain, new runners fill the allocation.
+      const target = runnersOn(spread, first.id).length <= runnersOn(spread, second.id).length ? first : second
+      const away = spread.filter((w) => w.role === 'runner' && w.nodeId !== target.id)
+      const kept = runnersOn(spread, target.id)
+      expect(away.length).toBeGreaterThan(0)
+      await allocate(adminApi, scan.id, { nodes: [{ nodeId: target.id, workers: 3 }] })
+      const moved = await workersUntil(
+        api,
+        scan.id,
+        'three runners on the allocated node, none placed elsewhere',
+        (w) => runnersOn(w, target.id).length === 3 && w.filter((x) => x.role === 'runner' && x.nodeId !== target.id && PLACED.includes(x.state)).length === 0,
+      )
+      // The runners that were already there stay; the others drained where they ran.
+      for (const worker of kept) expect(runnersOn(moved, target.id).map((w) => w.id)).toContain(worker.id)
+      for (const worker of away) {
+        expect(moved.find((w) => w.id === worker.id)!.nodeId).toBe(worker.nodeId)
+        await drainedWith(api, scan.id, worker.id, 'node allocation changed')
+      }
+      expect((await getScan(api, scan.id)).settings.workers).toBe(3)
+    },
+  )
+
+  test(
+    "an admin's startScan places allocated runners on their node; deleting the node lets their replacements float",
+    { tag: ['@PLACE-012', '@SCAN-046'] },
+    async ({ adminApi, openapi, fakeNodes }) => {
+      // Builds a probe copy of the admin's own (an admin starts scans only on revisions of its own spaces).
+      test.setTimeout(300_000)
+      const admin = await createAdminWithKey(adminApi, openapi, 'place-alloc')
+      const context = await newApiContext({ headers: { Authorization: `Bearer ${admin.apiKey}` } })
+      const adminScans = new ApiClient(context, openapi)
+      const dir = await writeGeneratedTask('probe')
+      let scanId: string | undefined
+      try {
+        const allocated = await fakeNodes.start()
+        const other = await fakeNodes.start({ pool: allocated.pool })
+        const { revision } = await uploadAndPublish(adminScans, dir, unique('probe'))
+        const scan = await startScan(adminScans, {
+          revision: revision.ref,
+          scanConfig: { times: 2 },
+          settings: inPool(allocated.pool, { workers: 2 }),
+          nodeAllocations: [{ nodeId: allocated.id, workers: 2 }],
+        })
+        scanId = scan.id
+        expect(scan.nodeAllocations).toEqual([{ nodeId: allocated.id, nodeName: allocated.created.node.name, workers: 2, maxWorkers: null }])
+        const placed = await workersUntil(adminScans, scan.id, 'both runners on the allocated node', (w) => runnersOn(w, allocated.id).length === 2)
+        expect(runnersOn(placed, other.id)).toEqual([])
+
+        // Deleting the node removes it from the allocations; the replacements of its lost runners float to the other node.
+        await allocated.dispose()
+        const after = await pollScan(adminScans, scan.id, (s) => s.nodeAllocations.length === 0, { what: 'node allocation removed', intervalMs: 500 })
+        expect(after.nodeAllocations).toEqual([])
+        await workersUntil(adminScans, scan.id, 'two runners on the other node', (w) => runnersOn(w, other.id).length === 2)
+        const events = await scanEvents(adminScans, scan.id, 'scan.nodeAllocationsChanged')
+        expect(events.at(-1)).toMatchObject({ nodeId: allocated.id, data: { nodes: [], workers: 2, reason: 'nodeDeleted' } })
+      } finally {
+        if (scanId) await cancelAndDeleteScan(adminScans, scanId)
+        await context.dispose()
+        await removeGeneratedTask(dir)
+        await deleteUser(adminApi, admin.id)
+      }
     },
   )
 })

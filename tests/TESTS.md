@@ -10,7 +10,7 @@ test-index --check`); never edit it by hand.
 
 ## Playwright projects
 
-### api (340 tests)
+### api (357 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -30,16 +30,16 @@ test-index --check`); never edit it by hand.
 | `api/health.spec.ts` | health; setup status | 4 |
 | `api/info.spec.ts` | instance info; admin tools in the instance info; OpenAPI document | 9 |
 | `api/jobs.spec.ts` | jobs of the tenant; jobs without a user | 3 |
-| `api/metrics.spec.ts` | GET /api/metrics | 4 |
-| `api/node-api.spec.ts` | hello; instance lease; assignments; removing a node; node detail | 11 |
-| `api/node-daemon.spec.ts` | the node resolver report; the daemon configuration; daemon overrides | 12 |
-| `api/nodes.spec.ts` | listing nodes; creating nodes; join instructions; updating nodes; node tokens; the built-in node | 11 |
+| `api/metrics.spec.ts` | GET /api/metrics | 6 |
+| `api/node-api.spec.ts` | hello; instance lease; assignments; removing a node; node detail; node overview | 13 |
+| `api/node-daemon.spec.ts` | the node resolver report; the daemon configuration; daemon overrides; node metrics | 15 |
+| `api/nodes.spec.ts` | listing nodes; creating nodes; join instructions; updating nodes; node tokens; the built-in node; node metrics | 14 |
 | `api/notifications.spec.ts` | notifications | 5 |
-| `api/opt-outs.spec.ts` | the opt-out list; opt-out requests; notifications; MCP; metrics | 13 |
+| `api/opt-outs.spec.ts` | the opt-out list; opt-out requests; notifications; MCP; metrics | 16 |
 | `api/registry-token.spec.ts` | token flows; granted access; errors; grant lifetime | 7 |
 | `api/revisions.spec.ts` | publish; ready and failed revisions; list and get | 9 |
 | `api/runtime-api.spec.ts` | bootstrap; uploads; redelivery status; error reports; worker scope; scheduler routes | 8 |
-| `api/scans.spec.ts` | start validation; reads; transitions | 20 |
+| `api/scans.spec.ts` | start validation; reads; transitions; node allocations | 24 |
 | `api/script-runs.spec.ts` | files-report on a scan of the example task files; stopping runs; failures; inputs; limits | 13 |
 | `api/scripts.spec.ts` | creating and reading scripts; uploading script folders; script files; deleting scripts | 7 |
 | `api/smoke.spec.ts` | API plumbing | 2 |
@@ -71,7 +71,7 @@ test-index --check`); never edit it by hand.
 | `authz/matrix.spec.ts` | authorization matrix | 47 |
 | `authz/openapi-lint.spec.ts` | OpenAPI lint | 10 |
 
-### security (243 tests)
+### security (245 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -89,6 +89,7 @@ test-index --check`); never edit it by hand.
 | `security/env-example.spec.ts` | lint-env | 37 |
 | `security/hostile-labels.spec.ts` | hostile labels | 3 |
 | `security/insecure-secrets.spec.ts` | startup guard; SCANTOR_SECRET change; secrets derived from SCANTOR_SECRET | 14 |
+| `security/node-metrics.spec.ts` | the metrics helper container | 2 |
 | `security/node-resolver.spec.ts` | the node resolver container; the node resolver’s clients | 2 |
 | `security/query-injection.spec.ts` | query injection | 4 |
 | `security/rate-limits.spec.ts` | auth rate limits | 4 |
@@ -114,22 +115,23 @@ test-index --check`); never edit it by hand.
 | `mcp/tools.spec.ts` | MCP tool catalogue; MCP tool calls; MCP tools of the disclaimer page and the opt-out list | 18 |
 | `mcp/tunnel.spec.ts` | MCP through the tunnel URL | 4 |
 
-### e2e (207 tests)
+### e2e (215 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
 | `e2e/backpressure.spec.ts` | backpressure | 2 |
 | `e2e/breaker.spec.ts` | circuit breaker | 2 |
 | `e2e/bundles.spec.ts` | – | 10 |
-| `e2e/cli.spec.ts` | scans and results; platform commands; task pipeline commands; templates estimate; node daemon command; local development loop; configuration and containers; task, revision and node commands; script commands; group commands | 41 |
+| `e2e/cli.spec.ts` | scans and results; platform commands; task pipeline commands; templates estimate; node daemon command; local development loop; configuration and containers; task, revision and node commands; script commands; group commands | 43 |
 | `e2e/debug.spec.ts` | dev debug | 4 |
 | `e2e/examples.spec.ts` | example tasks; connectors and base images | 24 |
 | `e2e/files.spec.ts` | file references; file limits; storage quota | 4 |
 | `e2e/lifecycle.spec.ts` | recounts and delete; pause, resume and scale; retry-failed; progress; broker topology and completion | 14 |
 | `e2e/limits.spec.ts` | result size; analysis config size | 2 |
+| `e2e/node-metrics.spec.ts` | the metrics helper | 2 |
 | `e2e/node-resolver.spec.ts` | the shared nodes; a node of its own | 5 |
 | `e2e/opt-outs.spec.ts` | the disclaimer URL in task code; DNS-only opt-outs | 4 |
-| `e2e/placement.spec.ts` | desired workers; pending reasons; capacity; user worker cap; node choice; placement events | 9 |
+| `e2e/placement.spec.ts` | desired workers; pending reasons; capacity; user worker cap; node choice; placement events; node allocations | 13 |
 | `e2e/privileged.spec.ts` | publishing; running privileged revisions; test runs | 3 |
 | `e2e/remote-node.spec.ts` | remote node | 2 |
 | `e2e/retries.spec.ts` | retry policy; outcomes; attempt history | 11 |
@@ -139,7 +141,7 @@ test-index --check`); never edit it by hand.
 | `e2e/templates.spec.ts` | template single; template list; template range; template repeat; template tranco; template crux; template cidr; wrapped templates; resolution on resume; test runs and template data; data sources | 18 |
 | `e2e/workers.spec.ts` | crash loops and memory; drain and stop; process slots; image pulls | 11 |
 
-### ui (295 tests)
+### ui (311 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -148,8 +150,9 @@ test-index --check`); never edit it by hand.
 | `ui/account.spec.ts` | account page of the tenant; account changes | 7 |
 | `ui/admin-disclaimer.spec.ts` | disclaimer page editor; disclaimer page state | 3 |
 | `ui/admin-groups.spec.ts` | groups list; group page; a group marked for deletion | 5 |
+| `ui/admin-node-canvas.spec.ts` | node canvas; node card controls; node allocations on the node canvas; node metrics | 11 |
 | `ui/admin-nodes.spec.ts` | nodes table; adding a node; node actions; node page; node resolver and daemon configuration | 13 |
-| `ui/admin-opt-outs.spec.ts` | opt-out requests; the opt-out list; enforcement; sidebar | 7 |
+| `ui/admin-opt-outs.spec.ts` | opt-out requests; the opt-out list; export and import; enforcement; sidebar | 10 |
 | `ui/admin-tools.spec.ts` | infrastructure tools; API links, health and jobs | 8 |
 | `ui/admin-users.spec.ts` | users table; creating and editing users; banning and deleting users | 8 |
 | `ui/auth.spec.ts` | sign-in page; signed-in visits to /login; session loss; admin user menu | 16 |
@@ -165,7 +168,7 @@ test-index --check`); never edit it by hand.
 | `ui/revisions.spec.ts` | revision page; revision bundles | 9 |
 | `ui/scan-health.spec.ts` | scan health; crash loops of a user with a worker limit | 6 |
 | `ui/scan-results.spec.ts` | results of a finished scan; results of a running scan; results for admins; hostile task output | 20 |
-| `ui/scans.spec.ts` | scans list; scans list for admins; new scan form for admins; new scan form; privileged revisions; scan detail | 21 |
+| `ui/scans.spec.ts` | scans list; scans list for admins; new scan form for admins; node allocations for admins; new scan form; privileged revisions; scan detail | 23 |
 | `ui/schema-form.spec.ts` | schema forms | 7 |
 | `ui/scripts.spec.ts` | script pages; the editor on a script folder | 10 |
 | `ui/setup.spec.ts` | setup page | 4 |
@@ -175,11 +178,11 @@ test-index --check`); never edit it by hand.
 | `ui/test-run.spec.ts` | test runs | 8 |
 | `ui/tunnel.spec.ts` | signing in through the tunnel URL; the dashboard through the tunnel URL; the admin through the tunnel URL | 7 |
 
-### optouts (6 tests)
+### optouts (7 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
-| `optouts/address-opt-outs.spec.ts` | – | 3 |
+| `optouts/address-opt-outs.spec.ts` | – | 4 |
 | `optouts/enforcement.spec.ts` | – | 3 |
 
 ### chaos (25 tests)
@@ -219,6 +222,8 @@ test-index --check`); never edit it by hand.
 | PLAT-007 | GET /api/metrics returns 401 without credentials, 403 adminRequired for non-admins and 400 for any … | api/metrics.spec.ts › GET /api/metrics › is admin only and accepts no query parameters<br>api/metrics.spec.ts › GET /api/metrics › returns the Prometheus text exposition with every family of the catalogue<br>api/metrics.spec.ts › GET /api/metrics › the scan gauges follow a running scan |
 | PLAT-008 | scantor_http_requests_total labels each request with its route pattern, never the raw path. | api/metrics.spec.ts › GET /api/metrics › HTTP requests are counted by route pattern, never by raw path |
 | PLAT-009 | GET /api/metrics exports the opt-out families scantor_opt_out_requests{state}, … | api/opt-outs.spec.ts › metrics › the opt-out metrics count requests, opt-outs, form submissions and enforcing nodes<br>security/disclaimer.spec.ts › a deployment of its own › submissions are limited per client network and block per hour, bursts and page loads per minute, and pending requests in total |
+| PLAT-010 | GET /api/metrics exports the node metrics of every online node with a valid report, labelled node … | api/metrics.spec.ts › GET /api/metrics › exports the node metrics of the built-in node and remote-1 |
+| PLAT-011 | The node metrics gauges carry exactly the values a node's daemon reported with its latest status … | api/metrics.spec.ts › GET /api/metrics › the node metrics gauges carry what an online node reported, only the values it measured |
 | SETUP-001 | GET /api/setup/status needs no credentials and returns {needsSetup, passkeysEnabled, mcpUrl}; … | api/health.spec.ts › setup status › GET /api/setup/status is public and reports a completed setup<br>api/health.spec.ts › setup status › the setup mutations stay closed once a user exists |
 | SETUP-002 | A zero-user orchestrator without SCANTOR_ADMIN_* logs the setup link [setup] no users exist; open … | security/setup-token.spec.ts › setup token › a zero-user orchestrator logs a setup link whose token creates the first admin once<br>security/setup-token.spec.ts › setup token › every restart logs a new setup token and voids the previous one |
 | SETUP-003 | createSetupAdmin without a token or with a wrong X-Scantor-Setup-Token returns 401 … | security/setup-token.spec.ts › setup token › a zero-user orchestrator logs a setup link whose token creates the first admin once |
@@ -477,14 +482,22 @@ test-index --check`); never edit it by hand.
 | SCAN-040 | A scan completes only when scheduling is done or failed and the recounted terminal analyses reach … | e2e/backpressure.spec.ts › backpressure › a 20 000-analysis scan completes through a queue of at most 500 ready messages with exact counts<br>e2e/lifecycle.spec.ts › retry-failed › a retry round started right after the round before completes as soon as its last result is ingested<br>e2e/lifecycle.spec.ts › broker topology and completion › a scan gets its queue and RabbitMQ user before it runs and loses them, user first, when it completes<br>e2e/lifecycle.spec.ts › broker topology and completion › a scan whose schedule fails ends failed with schedulingFailed once its published analyses are final |
 | SCAN-041 | Counters are recounted: running scans every 60 s, paused scans while they changed since the last … | e2e/lifecycle.spec.ts › recounts and delete › cancel removes the user, then the queue and the workers; running, paused and terminal scans are recounted on their cadences<br>chaos/chaos.spec.ts › the remote node remote-1 › cancelling a scan on remote-1 closes its worker connections, removes the broker objects and keeps the counts stable |
 | SCAN-042 | Live hint counters (stats.succeeded, failed, retrying) rise as results arrive and never decrease … | api/scans.spec.ts › reads › live hint counters only rise until the recount |
+| SCAN-043 | PATCH /api/scans/{id}/node-allocations (admins) merges per node (an omitted value keeps the stored … | api/scans.spec.ts › node allocations › updateScanNodeAllocations merges per node, replaces the list, sets workers and writes an event; members read the allocations |
+| SCAN-044 | Node allocations are validated against the scan: an unknown node, a node outside the scan's node … | api/scans.spec.ts › node allocations › node allocations are validated against the scan and its nodes; removals are never checked; terminal scans are refused |
+| SCAN-045 | Node allocations are admin intent: a member's updateScanNodeAllocations and a member's startScan … | api/scans.spec.ts › node allocations › members cannot set node allocations; scaleScan keeps the allocated sum and restartScan does not copy them |
+| SCAN-046 | deleteNode removes the node from the node allocations of every scan that is not being deleted, … | api/scans.spec.ts › node allocations › deleteNode removes the node from the node allocations of every scan, terminal ones included<br>e2e/placement.spec.ts › node allocations › an admin's startScan places allocated runners on their node; deleting the node lets their replacements float |
 | PLACE-001 | A running scan wants one scheduler while scheduling is pending or running plus settings.workers … | e2e/placement.spec.ts › desired workers › a running scan wants one scheduler while scheduling is unfinished plus settings.workers runners |
-| PLACE-002 | An unplaceable worker stays pending and the scan carries the condition workersPending {count, … | e2e/placement.spec.ts › pending reasons › unplaceable workers carry workersPending with the filter that removed the last node; it clears once placed<br>e2e/placement.spec.ts › pending reasons › nodes below SCANTOR_NODE_MIN_FREE_DISK leave workers pending with diskLow<br>e2e/placement.spec.ts › pending reasons › at most SCANTOR_PLACEMENT_MAX_CONCURRENT_PULLS workers pull one image at a time; the others wait with pullLimit<br>e2e/placement.spec.ts › capacity › placement reserves one slot, processes × cpus and processes × memoryMiB + 256 MiB per worker |
+| PLACE-002 | An unplaceable worker stays pending and the scan carries the condition workersPending {count, … | e2e/placement.spec.ts › pending reasons › unplaceable workers carry workersPending with the filter that removed the last node; it clears once placed<br>e2e/placement.spec.ts › pending reasons › nodes below SCANTOR_NODE_MIN_FREE_DISK leave workers pending with diskLow<br>e2e/placement.spec.ts › pending reasons › at most SCANTOR_PLACEMENT_MAX_CONCURRENT_PULLS workers pull one image at a time; the others wait with pullLimit<br>e2e/placement.spec.ts › capacity › placement reserves one slot, processes × cpus and processes × memoryMiB + 256 MiB per worker<br>e2e/placement.spec.ts › node allocations › allocated runners wait for their node with nodeAllocation and never run elsewhere; the floating runner uses the other node<br>e2e/placement.spec.ts › node allocations › a scan node limit keeps runners off a node while the scheduler ignores it; a lowered limit drains the runners above it |
 | PLACE-003 | Placement reserves per worker one slot, processes × cpus CPUs and processes × memoryMiB + 256 MiB … | e2e/placement.spec.ts › capacity › placement reserves one slot, processes × cpus and processes × memoryMiB + 256 MiB per worker |
 | PLACE-004 | A user's non-zero maxWorkers caps their active workers across all scans: workers beyond it stay … | e2e/placement.spec.ts › user worker cap › a user's maxWorkers caps their active workers across scans; the cap is not checked at scan start |
 | PLACE-005 | settings.nodeSelector {pool, labels} places workers only on nodes of that pool whose labels include … | e2e/remote-node.spec.ts › remote node › a scan with pool remote runs end to end on remote-1 over the public endpoint profile |
 | PLACE-006 | The scheduler worker goes to the built-in node whenever it is a candidate, and a placed worker … | e2e/placement.spec.ts › node choice › the scheduler goes to the built-in node when it is a candidate<br>e2e/placement.spec.ts › node choice › a placed worker never moves to another node |
 | PLACE-007 | Placement writes a worker.placed event per placement and a worker.pending event only when a … | e2e/placement.spec.ts › placement events › worker.placed per placement, worker.pending only when the pending reason changes |
 | PLACE-008 | With SCANTOR_OPT_OUT_ENFORCEMENT=strict and a required opt-out revision, a worker whose otherwise … | optouts/enforcement.spec.ts › in strict mode workers stay pending on a node that does not enforce the required revision, and test runs wait for the built-in node, then fail |
+| PLACE-009 | A node allocation keeps that many of a scan's runners on its node: while the node cannot take them … | e2e/placement.spec.ts › node allocations › allocated runners wait for their node with nodeAllocation and never run elsewhere; the floating runner uses the other node |
+| PLACE-010 | A scan node limit caps the scan's runners on a node (0: none) while the scheduler ignores it: … | e2e/placement.spec.ts › node allocations › a scan node limit keeps runners off a node while the scheduler ignores it; a lowered limit drains the runners above it |
+| PLACE-011 | A changed node allocation drains the scan's runners elsewhere that no longer fit the floating … | e2e/placement.spec.ts › node allocations › a changed node allocation drains the runners elsewhere and places new ones on the allocated node |
+| PLACE-012 | An admin's startScan with nodeAllocations places the allocated runners on their node from the … | e2e/placement.spec.ts › node allocations › an admin's startScan places allocated runners on their node; deleting the node lets their replacements float |
 | RES-001 | GET /api/scans/{id}/analyses returns Page<Analysis> sorted by seq ascending with ?status as a comma … | api/analyses.spec.ts › analyses of a finished scan › listAnalyses pages by seq with status filters and afterSeq |
 | RES-002 | listAnalyses?fields=<dot paths> returns only those paths plus id and seq; an unknown root field, a … | api/analyses.spec.ts › analyses of a finished scan › listAnalyses?fields returns only those paths plus id and seq |
 | RES-003 | GET /api/analyses/{scanId-seq} returns the analysis with round, attempt, attempts (at most 10), … | api/analyses.spec.ts › analyses of a finished scan › getAnalysis returns attempts, config, result, error, log tail, timings and files |
@@ -620,6 +633,16 @@ test-index --check`); never edit it by hand.
 | NODE-045 | Daemon overrides take effect in the running daemon: a maxWorkers override becomes the node's … | e2e/node-resolver.spec.ts › a node of its own › daemon overrides change the running daemon: capacity, the settings of new workers, and a restart ends them<br>e2e/node-resolver.spec.ts › a node of its own › a maxWorkers override raises the placement capacity of a node above its daemon’s setting |
 | NODE-046 | Daemon overrides of the built-in node survive an orchestrator restart: the daemon instance keeps … | chaos/chaos.spec.ts › an orchestrator restart during a scan and a build › the built-in node's daemon overrides survive the restart |
 | NODE-047 | Hello and status carry info.optOut (state applied, failed or disabled, the enforced revision and … | api/opt-outs.spec.ts › the opt-out list › the blocklist reports the list, the enforcement mode and every node<br>security/sandbox.spec.ts › egress deny list › where egressDenyApplied is true the deny rules are installed and 169.254.169.254 is unreachable from workers, and the opt-out table follows the blocklist<br>security/sandbox.spec.ts › node daemon boundaries › a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot netpol helper on the host network with NET_ADMIN and NET_RAW only, its input on stdin<br>optouts/enforcement.spec.ts › both nodes apply the opt-out table; a worker connecting to an opted-out address is rejected and counted; a removal takes the element out<br>optouts/enforcement.spec.ts › a daemon's info.optOut is stored with its networks; a failed table and its recovery are node events, a stale list is not |
+| NODE-048 | Every node runs one metrics helper: the built-in node and remote-1 each run exactly one container … | e2e/node-metrics.spec.ts › the metrics helper › the built-in node and remote-1 run a healthy metrics helper of their daemon’s image |
+| NODE-049 | The metrics helper lives and dies with its daemon: a daemon restart removes the helper and the new … | e2e/node-metrics.spec.ts › the metrics helper › the metrics helper lives and dies with its daemon: removed at shutdown, created again, restarted after a kill, gone when disabled |
+| NODE-050 | The built-in node and remote-1 report node metrics with their status: Node.metrics (in listNodes … | api/nodes.spec.ts › node metrics › the built-in node and remote-1 report the CPU, memory, disk and network of their host with their status |
+| NODE-051 | GET /api/nodes/{id}/metrics?window (admin; 15m, 1h, 6h or 24h, default 1h) returns {nodeId, window, … | api/nodes.spec.ts › node metrics › getNodeMetrics returns the history of a node over a window in at most 180 averaged points |
+| NODE-052 | GET /api/nodes/overview (admin) returns the master (version and health as GET /api/health reports … | api/nodes.spec.ts › node metrics › getNodeOverview shows the master, every node with its metrics, history, workers and scans, and the pending workers |
+| NODE-053 | The metrics of a status are stored as Node.metrics (without the format version, with receivedAt); a … | api/node-daemon.spec.ts › node metrics › the node metrics of a status are stored on the node; an absent report keeps them, an invalid one is stored as null, an unknown helper section is dropped alone |
+| NODE-054 | While an admin reads node metrics (getNodeOverview or getNodeMetrics in the last minute), every … | api/node-daemon.spec.ts › node metrics › while an admin reads node metrics, status responses ask for the next report after the live interval |
+| NODE-055 | Every new node metrics sample (an at later than the stored one) adds one document to the node … | api/node-daemon.spec.ts › node metrics › every new sample enters the node metrics history once; deleting the node deletes its history |
+| NODE-056 | The overview lists a node's active workers by scan, role and creation with the usage its daemon … | api/node-api.spec.ts › node overview › the overview lists a node’s workers by scan and role with the usage its daemon reported, and only its own |
+| NODE-057 | The overview counts the workers of active scans that wait for placement per scan with their pending … | api/node-api.spec.ts › node overview › the overview counts the workers of active scans that wait for placement, per scan and pending reason |
 | REG-001 | GET /api/registry/token?service=scantor-registry&scope=repository:tasks/<id>:pull with Basic … | api/registry-token.spec.ts › token flows › GET with a node credential returns an ES256 token for its assigned repository |
 | REG-002 | POST /api/registry/token with the form grant_type=password, username=node, password=snt_… and scope … | api/registry-token.spec.ts › token flows › POST with a password grant form returns an access token |
 | REG-003 | The granted access is the requested access intersected with what is allowed: a node gets pull only … | api/registry-token.spec.ts › granted access › a node gets pull on the repositories of its own assignments only |
@@ -704,6 +727,10 @@ test-index --check`); never edit it by hand.
 | CLI-021 | A user outside a group gets exit 2 notFound for the group, its revisions and its scans, as for … | e2e/cli.spec.ts › group commands › admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik |
 | CLI-022 | scantor tasks move and scans move with exactly one of --group <group> and --personal (both: exit 2) … | e2e/cli.spec.ts › group commands › admins manage a group whose members push, read, scan and move its task by qualified names through the shim and Traefik |
 | CLI-023 | scantor disclaimer get\|set\|preview and scantor opt-outs … | e2e/cli.spec.ts › task, revision and node commands › disclaimer and opt-outs commands edit the page and manage opt-outs and opt-out requests within the server’s bounds |
+| CLI-024 | scantor opt-outs export [--format json\|text] [-f FILE] [--force] (admins) writes the opt-out list … | e2e/cli.spec.ts › task, revision and node commands › opt-outs export writes the list to stdout or a file and opt-outs import adds the targets of a file, which a second import leaves unchanged |
+| CLI-025 | scantor opt-outs import refusals exit 2: a refused target of a text file is named by its line (line … | e2e/cli.spec.ts › task, revision and node commands › opt-outs export writes the list to stdout or a file and opt-outs import adds the targets of a file, which a second import leaves unchanged |
+| CLI-026 | scantor scans allocate <scan> (admins) sets node allocations with --node NODE=N and scan node … | e2e/cli.spec.ts › scans and results › scan commands › scans allocate sets node allocations and scan node limits for admins, scans get shows them, and members are refused |
+| CLI-027 | scantor scans start --node-allocation NODE=N --node-limit NODE=M sends the new scan's … | e2e/cli.spec.ts › scans and results › scan commands › scans allocate sets node allocations and scan node limits for admins, scans get shows them, and members are refused |
 | EDIT-001 | POST /api/editor/session {open?, openScript?} returns 201 {url, expiresAt, editor} with a one-time … | api/editor.spec.ts › editor sessions › a session URL is a one-time code on the editor origin and starts the editor in the background |
 | EDIT-002 | createEditorSession returns 404 when open names a task the caller does not own, 400 when open is … | api/editor.spec.ts › editor sessions › refuses foreign, uuid-shaped and reserved task names and the editor key |
 | EDIT-003 | GET /api/editor returns {state, startedAt, lastActivityAt, idleTimeoutMs, error, groups, … | api/editor.spec.ts › editor state › a failed start keeps its error until the next start; the origin shows starting and stopped pages |
@@ -755,7 +782,7 @@ test-index --check`); never edit it by hand.
 | SEC-004 | A task whose earlier build stage is FROM an external image with ONBUILD triggers fails the revision … | security/dockerfile-policy.spec.ts › Dockerfile policy › an external stage image with ONBUILD triggers fails the build with the image and its line |
 | SEC-005 | A task with LABEL keys starting with traefik., com.docker.compose. or scantor. (any case), quoted, … | security/hostile-labels.spec.ts › hostile labels › forbidden LABEL keys are rejected statically, literal, quoted, in any case and ARG-expanded |
 | SEC-006 | Forbidden labels inherited from a base image pass the static check but fail the revision in phase … | security/hostile-labels.spec.ts › hostile labels › forbidden labels inherited from the base image pass the static check, fail the build and leave no image |
-| SEC-007 | Every container scantor creates (worker, helper, build, test run, script run, editor, egress … | security/hostile-labels.spec.ts › hostile labels › an image with Traefik and compose labels swapped into a ready revision runs with the managed labels and gets no route<br>security/insecure-secrets.spec.ts › secrets derived from SCANTOR_SECRET › the editor cookie the helpers derive opens the running editor<br>security/node-resolver.spec.ts › the node resolver container › every node runs one hardened node resolver on the host network that binds only its gateway, and probes it with a one-shot container<br>security/sandbox.spec.ts › worker containers › a worker on the built-in node runs with the hardening profile on scantor-sandbox, with only its assignment environment<br>security/sandbox.spec.ts › worker containers › a worker on a remote node joins scantor-workers, where workers of other scans cannot reach it<br>security/sandbox.spec.ts › short-lived containers › a test run runs on scantor-egress with the worker hardening profile and reaches no platform service<br>security/sandbox.spec.ts › short-lived containers › describe and check containers run without network, tokens or added capabilities, and are removed<br>security/sandbox.spec.ts › short-lived containers › workspace helpers run as 1000:1000 without network, read-only, with only the user’s volume, and are removed<br>security/sandbox.spec.ts › node daemon boundaries › a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot netpol helper on the host network with NET_ADMIN and NET_RAW only, its input on stdin<br>security/script-runs.spec.ts › script runs › a script-run container runs hardened on scantor-scripts only and reaches nothing but the orchestrator and the object store |
+| SEC-007 | Every container scantor creates (worker, helper, build, test run, script run, editor, egress … | security/hostile-labels.spec.ts › hostile labels › an image with Traefik and compose labels swapped into a ready revision runs with the managed labels and gets no route<br>security/insecure-secrets.spec.ts › secrets derived from SCANTOR_SECRET › the editor cookie the helpers derive opens the running editor<br>security/node-metrics.spec.ts › the metrics helper container › every node runs its metrics helper on the host network without privileges, mounts or ports<br>security/node-resolver.spec.ts › the node resolver container › every node runs one hardened node resolver on the host network that binds only its gateway, and probes it with a one-shot container<br>security/sandbox.spec.ts › worker containers › a worker on the built-in node runs with the hardening profile on scantor-sandbox, with only its assignment environment<br>security/sandbox.spec.ts › worker containers › a worker on a remote node joins scantor-workers, where workers of other scans cannot reach it<br>security/sandbox.spec.ts › short-lived containers › a test run runs on scantor-egress with the worker hardening profile and reaches no platform service<br>security/sandbox.spec.ts › short-lived containers › describe and check containers run without network, tokens or added capabilities, and are removed<br>security/sandbox.spec.ts › short-lived containers › workspace helpers run as 1000:1000 without network, read-only, with only the user’s volume, and are removed<br>security/sandbox.spec.ts › node daemon boundaries › a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot netpol helper on the host network with NET_ADMIN and NET_RAW only, its input on stdin<br>security/script-runs.spec.ts › script runs › a script-run container runs hardened on scantor-scripts only and reaches nothing but the orchestrator and the object store |
 | SEC-008 | Defence in depth: a pre-built image carrying traefik.* and com.docker.compose.project=scantor … | security/hostile-labels.spec.ts › hostile labels › an image with Traefik and compose labels swapped into a ready revision runs with the managed labels and gets no route |
 | SEC-009 | A RUN step that connects to 169.254.169.254 fails during a build on a node that reports … | security/sandbox.spec.ts › egress deny list › where egressDenyApplied is true the deny rules are installed and 169.254.169.254 is unreachable from workers, and the opt-out table follows the blocklist<br>security/sandbox.spec.ts › egress deny list › a RUN step that connects to 169.254.169.254 fails the build on the master |
 | SEC-010 | Master workers (netprobe on the built-in node) cannot open TCP connections to MongoDB, the registry … | security/sandbox.spec.ts › reachability › master workers cannot reach MongoDB, the registry or mongo-express, by name, address or published port<br>security/sandbox.spec.ts › reachability › the RabbitMQ management API rejects the scan user and accepts the admin; the object store answers only signed requests |
@@ -778,6 +805,8 @@ test-index --check`); never edit it by hand.
 | SEC-027 | Script reads mask writeOnly values exactly like the API: the analyses a script streams (default … | security/script-runs.spec.ts › script runs › script reads mask writeOnly values like the API, refuse queries on secret paths, and a run’s secrets are never shown |
 | SEC-028 | A script whose Dockerfile references a local script image (FROM, COPY --from or RUN --mount from= … | security/script-runs.spec.ts › script runs › a script whose Dockerfile references a local script image fails in phase static (D5) and never runs a container |
 | SEC-029 | The netpol helper scantor-netpol-<nodeId> runs scantor node netpol-apply without arguments and … | security/sandbox.spec.ts › node daemon boundaries › a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot netpol helper on the host network with NET_ADMIN and NET_RAW only, its input on stdin |
+| SEC-030 | The metrics helper scantor-metrics-<nodeId> of the built-in node and of remote-1 runs the daemon's … | security/node-metrics.spec.ts › the metrics helper container › every node runs its metrics helper on the host network without privileges, mounts or ports |
+| SEC-031 | Inside the metrics helper, its process (PID 1) runs as uid and gid 65534 with every capability set … | security/node-metrics.spec.ts › the metrics helper container › the metrics helper process has no capability, socket or credential and cannot write its root |
 | OPS-001 | lint-compose fails when the infrastructure services (data-init, mongo, rabbitmq, rustfs, registry, … | security/compose-lint.spec.ts › lint-compose › the compose files of the checkout pass every rule<br>security/compose-lint.spec.ts › lint-compose › a difference in the data-init service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the mongo service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the rabbitmq service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the rustfs service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the registry service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the mongo-express service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the traefik service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the cloudflared service between dev and prod fails |
 | OPS-002 | lint-compose enforces the compose rules: Traefik exposedbydefault=false, the compose-project … | security/compose-lint.spec.ts › lint-compose › the compose files of the checkout pass every rule<br>security/compose-lint.spec.ts › lint-compose › only the image prefix fallback is allowed as a default<br>security/compose-lint.spec.ts › lint-compose › fails when Traefik exposes containers by default<br>security/compose-lint.spec.ts › lint-compose › fails when Traefik lacks the compose-project constraint<br>security/compose-lint.spec.ts › lint-compose › fails when Traefik serves its API insecurely<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared joins another network than scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when another service than the orchestrator joins scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when a test stack service besides the stand-in tunnel joins scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when the network scantor-tunnel is internal<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator leaves scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared starts without the cloudflare-tunnel profile<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared serves its metrics beyond its loopback<br>security/compose-lint.spec.ts › lint-compose › fails when the cloudflared healthcheck asks another metrics address<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared gets its token on the command line<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared gets more environment than its token<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared reads the .env file<br>security/compose-lint.spec.ts › lint-compose › fails when the ports overlay publishes a cloudflared port<br>security/compose-lint.spec.ts › lint-compose › fails when the production file has no cloudflared service<br>security/compose-lint.spec.ts › lint-compose › fails when the RabbitMQ management GUI is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when MongoDB is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when mongo-express is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when the RustFS console is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when the production file publishes a direct port again<br>security/compose-lint.spec.ts › lint-compose › fails when the ports overlay changes more than ports<br>security/compose-lint.spec.ts › lint-compose › fails when the MongoDB TCP router is enabled without SCANTOR_EXPOSE_MONGO<br>security/compose-lint.spec.ts › lint-compose › fails when mongo-express is writable<br>security/compose-lint.spec.ts › lint-compose › fails when mongod runs without --noscripting<br>security/compose-lint.spec.ts › lint-compose › fails when mongod logs slow operations<br>security/compose-lint.spec.ts › lint-compose › fails when RabbitMQ enables its Prometheus plugin<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator service has no memory limit<br>security/compose-lint.spec.ts › lint-compose › fails when the mongo service has no memory limit<br>security/compose-lint.spec.ts › lint-compose › fails when the rabbitmq service has no memory limit<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator mounts scantor-workspaces<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator service has no env_file .env<br>security/compose-lint.spec.ts › lint-compose › fails when the traefik service has no env_file .env<br>security/compose-lint.spec.ts › lint-compose › fails when the registry mounts its data from a fixed volume<br>security/compose-lint.spec.ts › lint-compose › fails when a production service has no healthcheck<br>security/compose-lint.spec.ts › lint-compose › fails when mongo runs as root again<br>security/compose-lint.spec.ts › lint-compose › fails when rabbitmq starts before data-init has prepared its data<br>security/compose-lint.spec.ts › lint-compose › fails when data-init does not prepare the RustFS data location<br>security/compose-lint.spec.ts › lint-compose › fails when the one-shot data-init restarts, so it needs a healthcheck<br>security/compose-lint.spec.ts › lint-compose › fails when the test runner disables its healthcheck<br>security/compose-lint.spec.ts › lint-compose › fails when a production compose variable has a default<br>security/compose-lint.spec.ts › lint-compose › fails when a variable of the test stack override has a default |
 | OPS-003 | lint-env fails when a SCANTOR_* variable read by code, compose files, recipes or the test stack is … | security/env-example.spec.ts › lint-env › the checkout passes every rule<br>security/env-example.spec.ts › lint-env › a variable read by code but missing from .env.example fails<br>security/env-example.spec.ts › lint-env › a variable read by a Go config loader must be documented<br>security/env-example.spec.ts › lint-env › a variable read by a direct Go environment read must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the orchestrator's config loader must be documented<br>security/env-example.spec.ts › lint-env › a variable read by a compose interpolation must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the test stack override must be documented<br>security/env-example.spec.ts › lint-env › a variable read by a recipe must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the test stack's settings must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the suite's environment helper must be documented<br>security/env-example.spec.ts › lint-env › a non-empty PASSWORD or SECRET default must end in -insecure-dev |
@@ -785,7 +814,7 @@ test-index --check`); never edit it by hand.
 | OPS-005 | lint-env fails when a non-configuration variable (SCANTOR_WORKER_TOKEN, SCANTOR_SCRIPT_TOKEN, … | security/env-example.spec.ts › lint-env › the checkout passes every rule<br>security/env-example.spec.ts › lint-env › SCANTOR_WORKER_TOKEN must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_SCRIPT_TOKEN must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_DIND must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_REGISTRY_PUSH_PASSWORD must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_LANGUAGE must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_CONNECTOR_CMD must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_CHECK_CMD must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_DEBUG_CMD must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_DEBUG_PORT must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_SCRIPT_CMD must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_PROTOCOL_IN_FD must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_PROTOCOL_OUT_FD must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_PROTOCOL_VERSIONS must not appear in .env.example<br>security/env-example.spec.ts › lint-env › SCANTOR_PROCESS_INDEX must not appear in .env.example |
 | OPS-006 | Traefik redirects http:// permanently to https://, serves the operator's default certificate (the … | security/traefik.spec.ts › Traefik › http:// redirects permanently to https:// on every host<br>security/traefik.spec.ts › Traefik › the test CA's wildcard certificate is served for every host and the SNI TCP router<br>security/traefik.spec.ts › Traefik › the Traefik dashboard API is reachable only with an admin's tools cookie |
 | OPS-007 | Traefik routes each host to its target: scantor. to the orchestrator, editor. to the editor … | security/traefik.spec.ts › Traefik › routing › the apex host reaches the orchestrator<br>security/traefik.spec.ts › Traefik › routing › the editor host reaches the editor listener, not the API<br>security/traefik.spec.ts › Traefik › routing › the registry host reaches the registry with token auth<br>security/traefik.spec.ts › Traefik › routing › the s3 host reaches the object store with the Host header preserved<br>security/traefik.spec.ts › Traefik › routing › the traefik host is reached only through forwardAuth<br>security/traefik.spec.ts › Traefik › routing › the rabbitmq host is reached only through forwardAuth<br>security/traefik.spec.ts › Traefik › routing › the mongo-express host is reached only through forwardAuth<br>security/traefik.spec.ts › Traefik › routing › the rustfs host is reached only through forwardAuth<br>security/traefik.spec.ts › Traefik › routing › the amqp host is a TLS TCP router to RabbitMQ |
-| OPS-008 | Every long-running container scantor creates has a Docker healthcheck: workers and test runs run … | security/editor-isolation.spec.ts › the editor container › is hardened, has no Docker socket and cannot be reached from a master worker<br>security/node-resolver.spec.ts › the node resolver container › every node runs one hardened node resolver on the host network that binds only its gateway, and probes it with a one-shot container<br>security/sandbox.spec.ts › worker containers › a worker on the built-in node runs with the hardening profile on scantor-sandbox, with only its assignment environment<br>security/sandbox.spec.ts › short-lived containers › a test run runs on scantor-egress with the worker hardening profile and reaches no platform service<br>security/sandbox.spec.ts › short-lived containers › describe and check containers run without network, tokens or added capabilities, and are removed |
+| OPS-008 | Every long-running container scantor creates has a Docker healthcheck: workers and test runs run … | security/editor-isolation.spec.ts › the editor container › is hardened, has no Docker socket and cannot be reached from a master worker<br>security/node-metrics.spec.ts › the metrics helper container › every node runs its metrics helper on the host network without privileges, mounts or ports<br>security/node-resolver.spec.ts › the node resolver container › every node runs one hardened node resolver on the host network that binds only its gateway, and probes it with a one-shot container<br>security/sandbox.spec.ts › worker containers › a worker on the built-in node runs with the hardening profile on scantor-sandbox, with only its assignment environment<br>security/sandbox.spec.ts › short-lived containers › a test run runs on scantor-egress with the worker hardening profile and reaches no platform service<br>security/sandbox.spec.ts › short-lived containers › describe and check containers run without network, tokens or added capabilities, and are removed<br>e2e/node-metrics.spec.ts › the metrics helper › the built-in node and remote-1 run a healthy metrics helper of their daemon’s image |
 | OPS-009 | Each service's data location is set in .env: a SCANTOR_*_DATA variable holding a host path stores … | security/data-locations.spec.ts › data locations › a service keeps its data in the host directory of its variable, the others in their volumes<br>security/data-locations.spec.ts › data locations › the orchestrator binds scantor-workspaces to the directory of SCANTOR_WORKSPACES_DATA |
 | OPS-010 | lint-compose enforces the routes of the disclaimer page and the orchestrator's default route: in … | security/compose-lint.spec.ts › lint-compose › the compose files of the checkout pass every rule<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator’s scantor network has no gw_priority<br>security/compose-lint.spec.ts › lint-compose › fails when scantor-sandbox gets the gw_priority of scantor in the dev file<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator’s networks are a list again<br>security/compose-lint.spec.ts › lint-compose › fails when the disclaimer router targets the dashboard port<br>security/compose-lint.spec.ts › lint-compose › fails when the ports overlay does not publish the disclaimer listener<br>security/compose-lint.spec.ts › lint-compose › fails when the dev file has no disclaimer router |
 | TUNNEL-001 | With SCANTOR_TUNNEL_URL set, a request from the cloudflared peer whose Host is the tunnel URL's … | api/tunnel.spec.ts › the tunnel URL › serves the dashboard, the REST API and /mcp |
@@ -822,6 +851,10 @@ test-index --check`); never edit it by hand.
 | OPTOUT-006 | In strict mode, while a required revision exists, the workers of a scan whose only matching node … | optouts/enforcement.spec.ts › in strict mode workers stay pending on a node that does not enforce the required revision, and test runs wait for the built-in node, then fail |
 | OPTOUT-007 | A new opt-out request notifies the admins subscribed to optOutRequested with the number of pending … | api/opt-outs.spec.ts › notifications › a new opt-out request notifies a subscribed admin with counts only, at most once per 15 minutes |
 | OPTOUT-008 | The twelve disclaimer and opt-out tools are admin tools, unknown to users; request targets, names, … | api/opt-outs.spec.ts › MCP › the opt-out tools are admin tools: values from requests are untrusted data, writes are destructive, and the bounds hold<br>mcp/tools.spec.ts › MCP tool catalogue › tools/list of an admin key equals the curated table with names, titles, descriptions and annotations<br>mcp/tools.spec.ts › MCP tool catalogue › a default key of a user has the write level: no admin tool, and calling it is an unknown tool<br>mcp/tools.spec.ts › MCP tools of the disclaimer page and the opt-out list › create_opt_out keeps the server-side bounds and asks for confirmation, and the opt-out tools return its value as untrusted data<br>mcp/tools.spec.ts › MCP tools of the disclaimer page and the opt-out list › an opt-out request read over MCP wraps the visitor’s text, and approving it keeps the bounds and needs a confirmation for an AS number |
+| OPTOUT-009 | GET /api/opt-outs/export (admins) answers the opt-out list as an attachment … | api/opt-outs.spec.ts › the opt-out list › an export holds every opt-out sorted by kind and value, as the JSON export file or one value per line<br>e2e/cli.spec.ts › task, revision and node commands › opt-outs export writes the list to stdout or a file and opt-outs import adds the targets of a file, which a second import leaves unchanged |
+| OPTOUT-010 | POST /api/opt-outs/import (admins) takes the optOuts of an export file as they are, or raw targets, … | api/opt-outs.spec.ts › the opt-out list › an import merges its entries and only adds: new targets are created, existing ones at most block addresses or get a note<br>e2e/cli.spec.ts › task, revision and node commands › opt-outs export writes the list to stdout or a file and opt-outs import adds the targets of a file, which a second import leaves unchanged<br>ui/admin-opt-outs.spec.ts › export and import › "Import opt-outs" shows the pasted targets and refused lines first, waits for the confirmation of a broad selection and imports<br>optouts/address-opt-outs.spec.ts › an import with confirm: true adds addresses, ranges and an AS number like creates; its export imports back unchanged without a confirmation |
+| OPTOUT-011 | An import is checked as a whole and writes nothing when refused: an invalid value, a kind other … | api/opt-outs.spec.ts › the opt-out list › an import is checked as a whole: invalid entries, caps and broad new coverage are refused and nothing is written<br>ui/admin-opt-outs.spec.ts › export and import › a chosen file is imported with the settings of its entries; the server's refusals show under their lines<br>optouts/address-opt-outs.spec.ts › an import with confirm: true adds addresses, ranges and an AS number like creates; its export imports back unchanged without a confirmation |
+| OPTOUT-012 | An import with confirm: true of addresses, ranges and an AS number creates opt-outs that are … | optouts/address-opt-outs.spec.ts › an import with confirm: true adds addresses, ranges and an AS number like creates; its export imports back unchanged without a confirmation |
 | CHAOS-001 | Killing one runner of a scan while analyses are in flight still ends the scan completed with … | chaos/chaos.spec.ts › faults of one scan › killing a runner while analyses are in flight still completes the scan with one document per seq |
 | CHAOS-002 | Restarting the orchestrator during a running scan, also while results are being ingested, ends the … | chaos/chaos.spec.ts › an orchestrator restart during a scan and a build › a scan running across the restart completes with exact counts and no node goes offline |
 | CHAOS-003 | Restarting RabbitMQ while retries are delayed keeps the quorum queues, delayed messages and users; … | chaos/chaos.spec.ts › platform components › restarting RabbitMQ while retries are delayed keeps the queue, the retries and the user; /api/health is 200 degraded meanwhile |
@@ -969,6 +1002,9 @@ test-index --check`); never edit it by hand.
 | UI-SCAN-031 | breakerTripped shows X % of N attempts failed within D with a "Resume scan" button, which resumes … | ui/scan-health.spec.ts › scan health › a 100 %-failing scan trips the breaker, and "Resume scan" resumes it and clears the condition |
 | UI-SCAN-032 | Other conditions render their details: schedulingFailed, workerErrors and schedulerRestarting with … | ui/scan-health.spec.ts › scan health › a failing schedule shows schedulingFailed and the "Scheduling failed" alert; other conditions render their details |
 | UI-SCAN-033 | The settings card shows the effective settings, the task and scan configs with * values rendered as … | ui/scan-health.spec.ts › scan health › a finished scan is healthy and its settings card shows settings, masked secrets, configs and its resolution<br>ui/scan-health.spec.ts › scan health › template resolutions show the resolved scan config and its provenance<br>ui/scan-health.spec.ts › scan health › a failing schedule shows schedulingFailed and the "Scheduling failed" alert; other conditions render their details |
+| UI-SCAN-034 | For admins only, the scan controls offer "Node allocations" (creating, running and paused scans), … | ui/scans.spec.ts › node allocations for admins › admins edit the node allocations of a scan in a dialog; the settings card, the scale dialog and the pending reasons follow |
+| UI-SCAN-035 | The scale dialog of a scan with node allocations starts its "Runner workers" range at the allocated … | ui/scans.spec.ts › node allocations for admins › admins edit the node allocations of a scan in a dialog; the settings card, the scale dialog and the pending reasons follow |
+| UI-SCAN-036 | For admins, the new-scan form's "Advanced settings" end with "Node allocations" (rows of node, … | ui/scans.spec.ts › node allocations for admins › the new-scan form offers admins node allocations in its advanced settings and sends them with the scan<br>ui/scans.spec.ts › new scan form › scaling, advanced settings and the estimate with its confirmation; only changed settings are sent |
 | UI-RES-001 | The results status filter syncs with ?status= and reloads the table from the start; "Go to seq" … | ui/scan-results.spec.ts › results of a finished scan › the status filter syncs with ?status= and "Go to seq" starts the table at a seq |
 | UI-RES-002 | The advanced filter takes a JSON filter (default {"status": "failed"}), disables "Apply filter" for … | ui/scan-results.spec.ts › results of a finished scan › the advanced filter switches to the query API and shows rejected filters with their path |
 | UI-RES-003 | "Result columns" allows up to 4 result fields (default the first four of the result schema) and … | ui/scan-results.spec.ts › results of a finished scan › result columns default to four, are remembered per task, and cells render as text or file chips |
@@ -1027,6 +1063,16 @@ test-index --check`); never edit it by hand.
 | UI-ADMIN-018 | "Add member" adds a user found by name or email with "User to add" (current members are not … | ui/admin-groups.spec.ts › group page › "Add member" adds a user found by name or email, and removing a member takes a second click |
 | UI-ADMIN-019 | Deleting a group asks to type its name; a group that still holds resources shows "Group <name> … | ui/admin-groups.spec.ts › groups list › a group that holds resources cannot be deleted; an empty one is deleted after typing its name |
 | UI-ADMIN-020 | A group marked for deletion shows "deleting" in the list, whose row menu offers "Resume deletion" … | ui/admin-groups.spec.ts › a group marked for deletion › is read-only on its page and offers "Resume deletion" there and in the list, which deletes the empty group |
+| UI-ADMIN-021 | /admin/nodes opens the node canvas: the tabs "Canvas" (selected) and "Table" under "Node views", … | ui/admin-node-canvas.spec.ts › node canvas › /admin/nodes opens the node canvas; the Table tab shows the table and only the open view polls |
+| UI-ADMIN-022 | The node canvas draws the master card ("Master: health <status>, version <version>" with its health … | ui/admin-node-canvas.spec.ts › node canvas › the node canvas draws the master with the built-in node, remote-1 and their node metrics |
+| UI-ADMIN-023 | A node card lists the scans on the node with their runners and scheduler ("2 runners + scheduler", … | ui/admin-node-canvas.spec.ts › node canvas › a node card lists the scans on its node with their workers as chips by state and role |
+| UI-ADMIN-024 | A dragged card keeps its position after a reload (UI preference nodeCanvas.positions, written when … | ui/admin-node-canvas.spec.ts › node canvas › a dragged card keeps its position after a reload; the zoom controls and "Arrange nodes" reset the canvas |
+| UI-ADMIN-025 | A node card edits its node: "Edit node <name>" opens the node form (only changed fields are saved, … | ui/admin-node-canvas.spec.ts › node card controls › a card edits its node and cordons it |
+| UI-ADMIN-026 | "Node actions for <name>" on a card offers "Show join command", "Rotate token", "Revoke token" and … | ui/admin-node-canvas.spec.ts › node card controls › "Node actions for <name>" on a card shows the join command, revokes the token and deletes the node<br>ui/admin-node-canvas.spec.ts › node card controls › the built-in node's card disables its token actions and Delete, and says why |
+| UI-ADMIN-027 | "Edit overrides of <name>" on a card stays disabled with the reason in its name and tooltip while … | ui/admin-node-canvas.spec.ts › node card controls › "Edit overrides of <name>" on a card says why it is unavailable, and saves daemon overrides once the daemon reports |
+| UI-ADMIN-028 | "Allocate scan to <name>" picks an active scan of any space by name, shows its runner workers, … | ui/admin-node-canvas.spec.ts › node allocations on the node canvas › "Allocate scan to <name>" saves a node allocation of an active scan for this node only |
+| UI-ADMIN-029 | "Edit node allocation of <scan> on <name>" edits a scan's node allocation and scan node limit in … | ui/admin-node-canvas.spec.ts › node allocations on the node canvas › "Edit node allocation of <scan> on <name>" edits the node allocation and scan node limit in the card |
+| UI-ADMIN-030 | The node page shows a "Node metrics" region (data-testid=node-metrics) with the state of the … | ui/admin-node-canvas.spec.ts › node metrics › the node page charts the node metrics over a chosen window, and the nodes table shows the CPU and memory usage |
 | UI-ACCT-001 | The account page has Profile, Password, Passkeys, Sessions, Notifications and Editor sections that … | ui/account.spec.ts › account page of the tenant › has Profile, Password, Passkeys, Sessions, Notifications and Editor sections that load and fail on their own<br>ui/account.spec.ts › account page of the tenant › a failed account load offers "Retry" |
 | UI-ACCT-002 | The profile saves the name ("Saved") and changes the email ("Email changed"), and shows role, the … | ui/account.spec.ts › account changes › the profile saves the name, changes the email and shows role, limits and groups |
 | UI-ACCT-003 | Changing the password takes the current one, a new one and its confirmation, signs out other … | ui/account.spec.ts › account changes › changing the password checks the current one and signs out other sessions by default |
@@ -1060,6 +1106,9 @@ test-index --check`); never edit it by hand.
 | UI-OPTOUT-003 | The Enforcement tab shows the blocklist (revision, required revision, mode, counts, compile and … | ui/admin-opt-outs.spec.ts › enforcement › the enforcement tab shows the blocklist and every node, refreshes the list and checks a target |
 | UI-OPTOUT-004 | The Opt-outs item of the admin sidebar shows the number of pending requests (pendingRequests of the … | ui/admin-opt-outs.spec.ts › sidebar › the Opt-outs badge shows the pending count of the blocklist status, 200+ above 200, hidden at 0<br>ui/admin-opt-outs.spec.ts › sidebar › a pending request shows in the badge |
 | UI-OPTOUT-005 | Hostile text of a request (targets, name, email, message, user agent) renders as text, never as … | ui/admin-opt-outs.spec.ts › opt-out requests › a visitor's text is shown as text, never as markup |
+| UI-OPTOUT-006 | "Export opt-outs" on /admin/opt-outs offers "JSON export file" and "Text, one value per line" as … | ui/admin-opt-outs.spec.ts › export and import › "Export opt-outs" offers the JSON export file and the text list as download links |
+| UI-OPTOUT-007 | "Import opt-outs" reads pasted targets (one per line, # lines skipped) and shows the targets by … | ui/admin-opt-outs.spec.ts › export and import › "Import opt-outs" shows the pasted targets and refused lines first, waits for the confirmation of a broad selection and imports |
+| UI-OPTOUT-008 | A file chosen in "Import opt-outs" (.json or .txt, at most 16 MiB) is imported with the settings of … | ui/admin-opt-outs.spec.ts › export and import › a chosen file is imported with the settings of its entries; the server's refusals show under their lines |
 | UI-SEC-001 | Every dashboard response, static assets included, and every /api response carries a CSP with … | ui/headers.spec.ts › dashboard security headers › every dashboard and /api response carries the required headers<br>ui/headers.spec.ts › dashboard security headers › documents and /api answers send HSTS on https<br>ui/headers.spec.ts › dashboard security headers › static assets send HSTS on https as well |
 | UI-SEC-002 | /login, /setup and /oauth/consent send frame-ancestors 'none' and Cache-Control: no-store. | ui/headers.spec.ts › dashboard security headers › /login, /setup and /oauth/consent are never framed or cached |
 | UI-SEC-003 | No page logs a CSP violation, and the production script-src never contains unsafe-eval. | ui/headers.spec.ts › dashboard security headers › script-src never allows eval on any page<br>ui/headers.spec.ts › dashboard security headers › no page logs a CSP violation |
@@ -1086,6 +1135,7 @@ None.
 - `internal/conformance`
 - `internal/container`
 - `internal/envconf`
+- `internal/hostmetrics`
 - `internal/keys`
 - `internal/languages`
 - `internal/manifest`
@@ -1214,18 +1264,23 @@ None.
 - `orchestrator/test/services/nodes/assignments-shutdown.test.ts`
 - `orchestrator/test/services/nodes/assignments.test.ts`
 - `orchestrator/test/services/nodes/daemon-overrides.test.ts`
+- `orchestrator/test/services/nodes/delete.test.ts`
 - `orchestrator/test/services/nodes/join.test.ts`
 - `orchestrator/test/services/nodes/lease.test.ts`
 - `orchestrator/test/services/nodes/mappers.test.ts`
+- `orchestrator/test/services/nodes/master-services.test.ts`
+- `orchestrator/test/services/nodes/metrics-history.test.ts`
 - `orchestrator/test/services/nodes/node-api.integration.test.ts`
 - `orchestrator/test/services/nodes/offline.test.ts`
 - `orchestrator/test/services/nodes/overrides.test.ts`
+- `orchestrator/test/services/nodes/overview.test.ts`
 - `orchestrator/test/services/nodes/profile.test.ts`
 - `orchestrator/test/services/nodes/reports-flow.test.ts`
 - `orchestrator/test/services/nodes/reports.test.ts`
 - `orchestrator/test/services/nodes/schemas.test.ts`
 - `orchestrator/test/services/nodes/status.test.ts`
 - `orchestrator/test/services/nodes/transport.test.ts`
+- `orchestrator/test/services/nodes/worker-metrics.test.ts`
 - `orchestrator/test/services/notifications/delivery.test.ts`
 - `orchestrator/test/services/notifications/messages.test.ts`
 - `orchestrator/test/services/notifications/ntfy.test.ts`
@@ -1234,7 +1289,9 @@ None.
 - `orchestrator/test/services/notifications/triggers.test.ts`
 - `orchestrator/test/services/opt-outs/check.test.ts`
 - `orchestrator/test/services/opt-outs/compile.test.ts`
+- `orchestrator/test/services/opt-outs/export.test.ts`
 - `orchestrator/test/services/opt-outs/gate.test.ts`
+- `orchestrator/test/services/opt-outs/import.test.ts`
 - `orchestrator/test/services/opt-outs/loop.test.ts`
 - `orchestrator/test/services/opt-outs/prefixes.test.ts`
 - `orchestrator/test/services/opt-outs/preview.test.ts`
@@ -1254,6 +1311,7 @@ None.
 - `orchestrator/test/services/query/validator.test.ts`
 - `orchestrator/test/services/reconciler/lifecycle.test.ts`
 - `orchestrator/test/services/reconciler/stall.test.ts`
+- `orchestrator/test/services/reconciler/triggers.test.ts`
 - `orchestrator/test/services/registry/files.test.ts`
 - `orchestrator/test/services/registry/gc.test.ts`
 - `orchestrator/test/services/registry/registry.integration.test.ts`
@@ -1279,9 +1337,11 @@ None.
 - `orchestrator/test/services/scans/follow.test.ts`
 - `orchestrator/test/services/scans/list-query.test.ts`
 - `orchestrator/test/services/scans/move.test.ts`
+- `orchestrator/test/services/scans/node-allocations.test.ts`
 - `orchestrator/test/services/scans/publisher.test.ts`
 - `orchestrator/test/services/scans/retry-settle.test.ts`
 - `orchestrator/test/services/scans/spaces.test.ts`
+- `orchestrator/test/services/scans/start-allocations.test.ts`
 - `orchestrator/test/services/scans/start-space.test.ts`
 - `orchestrator/test/services/scans/state-machine.test.ts`
 - `orchestrator/test/services/script-runs/cleanup.test.ts`
@@ -1361,9 +1421,13 @@ None.
 - `orchestrator/test/ui/json-pointer.test.ts`
 - `orchestrator/test/ui/lookups.test.ts`
 - `orchestrator/test/ui/navigation.test.ts`
+- `orchestrator/test/ui/node-allocations.test.ts`
+- `orchestrator/test/ui/node-canvas.test.ts`
+- `orchestrator/test/ui/node-metrics.test.ts`
 - `orchestrator/test/ui/node-resolver.test.ts`
 - `orchestrator/test/ui/nodes-daemon-overrides.test.ts`
 - `orchestrator/test/ui/nodes-filters.test.ts`
+- `orchestrator/test/ui/nodes.test.ts`
 - `orchestrator/test/ui/opt-outs-composables.test.ts`
 - `orchestrator/test/ui/opt-outs.test.ts`
 - `orchestrator/test/ui/query-console.test.ts`

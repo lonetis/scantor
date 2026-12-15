@@ -23,16 +23,19 @@ import {
   docIpv4,
   errorOf,
   exampleDomain,
+  exportOptOuts,
   FORM_USER_AGENT,
   getOptOut,
   getOptOutBlocklist,
   getOptOutRequest,
+  importOptOuts,
   insertDocuments,
   issuesOf,
   lastRequestEventAt,
   listOptOutRequests,
   listOptOuts,
   mustCreateOptOut,
+  mustImportOptOuts,
   optOutCleanupFixture,
   postOptOutForm,
   refreshOptOuts,
@@ -252,6 +255,166 @@ test.describe('the opt-out list', () => {
     expect(ok(await checkOptOut(adminApi, '198.51.100.0/24'), 'checkOptOut').target).toEqual({ kind: 'cidr', value: '198.51.100.0/24' })
   })
 
+  test(
+    'an export holds every opt-out sorted by kind and value, as the JSON export file or one value per line',
+    { tag: ['@OPTOUT-009'] },
+    async ({ adminApi, optOuts }) => {
+      const name = unique('ooexp')
+      const [first, second] = [`a.${name}.example`, `b.${name}.example`]
+      const dnsOnly = await mustCreateOptOut(adminApi, optOuts, { target: second, blockAddresses: false, note: 'from the export test' })
+      const blocking = await mustCreateOptOut(adminApi, optOuts, { target: first })
+
+      const json = await exportOptOuts(adminApi)
+      expect(json.status).toBe(200)
+      expect(json.headers['content-type']).toMatch(/^application\/json/)
+      expect(json.headers['content-disposition']).toMatch(/^attachment; filename="scantor-opt-outs-\d{8}\.json"/)
+      const file = json.body
+      expect(file).toMatchObject({ format: 'scantor-opt-outs', version: 1, exportedAt: expect.stringMatching(ISO), count: file.optOuts.length })
+      expect(json.raw.toString('utf8').endsWith('}\n')).toBe(true)
+      // The list is shared by every spec: this one checks its own opt-outs and the order of all of them.
+      expect(file.optOuts.filter((entry) => entry.value.endsWith(`.${name}.example`))).toEqual([
+        { kind: 'domain', value: first, blockAddresses: true, note: null, createdAt: blocking.createdAt, updatedAt: blocking.updatedAt },
+        { kind: 'domain', value: second, blockAddresses: false, note: 'from the export test', createdAt: dnsOnly.createdAt, updatedAt: dnsOnly.updatedAt },
+      ])
+      const keys = file.optOuts.map((entry) => `${entry.kind}\u0000${entry.value}`)
+      expect(keys).toEqual([...keys].sort())
+      // What an import needs, never ids, request links, admins or resolutions.
+      for (const entry of file.optOuts) expect(Object.keys(entry).sort()).toEqual(['blockAddresses', 'createdAt', 'kind', 'note', 'updatedAt', 'value'])
+
+      const text = await exportOptOuts(adminApi, { format: 'text' })
+      expect(text.status).toBe(200)
+      expect(text.headers['content-type']).toMatch(/^text\/plain; charset=utf-8/)
+      expect(text.headers['content-disposition']).toMatch(/^attachment; filename="scantor-opt-outs-\d{8}\.txt"/)
+      const body = text.raw.toString('utf8')
+      expect(body.endsWith('\n')).toBe(true)
+      const values = body.slice(0, -1).split('\n')
+      expect(values).toEqual(expect.arrayContaining([first, second]))
+      expect(values.indexOf(first)).toBeLessThan(values.indexOf(second))
+      issuesOf(await exportOptOuts(adminApi, { format: 'csv' }))
+    },
+  )
+
+  test(
+    'an import merges its entries and only adds: new targets are created, existing ones at most block addresses or get a note',
+    { tag: ['@OPTOUT-010'] },
+    async ({ adminApi, optOuts }) => {
+      const adminId = await adminIdOf(adminApi)
+      const name = unique('ooimp')
+      const [fresh, upgraded, kept] = [`fresh.${name}.example`, `upgraded.${name}.example`, `kept.${name}.example`]
+      const dnsOnly = await mustCreateOptOut(adminApi, optOuts, { target: upgraded, blockAddresses: false })
+      const noted = await mustCreateOptOut(adminApi, optOuts, { target: kept, note: 'kept' })
+
+      // Entries of one target merge (address blocking when one asks, the first note); every value is canonicalized.
+      const result = await mustImportOptOuts(adminApi, optOuts, {
+        optOuts: [
+          { value: `HTTPS://${fresh.toUpperCase()}./path`, blockAddresses: false },
+          { value: upgraded, kind: 'domain', blockAddresses: true, note: 'from the import' },
+          { value: fresh, kind: 'domain', blockAddresses: false, note: 'first note' },
+          { value: kept, blockAddresses: false, note: 'another note', createdAt: '2020-01-01T00:00:00.000Z', updatedAt: '2020-01-01T00:00:00.000Z' },
+          { value: fresh, blockAddresses: false, note: 'second note' },
+        ],
+      })
+      expect(result).toMatchObject({ created: 1, updated: 1, unchanged: 1 })
+      expect(result.items).toEqual([
+        { id: expect.stringMatching(UUID), kind: 'domain', value: fresh, outcome: 'created' },
+        { id: dnsOnly.id, kind: 'domain', value: upgraded, outcome: 'updated' },
+        { id: noted.id, kind: 'domain', value: kept, outcome: 'unchanged' },
+      ])
+      expect(ok(await getOptOut(adminApi, result.items[0]!.id), 'getOptOut')).toMatchObject({
+        blockAddresses: false,
+        note: 'first note',
+        optOutRequestId: null,
+        createdBy: adminId,
+        updatedBy: null,
+        // A domain gets a resolution; the refresh the import recorded may have resolved it already.
+        resolution: { state: expect.any(String) },
+      })
+      // An existing opt-out starts blocking addresses and gets the note it lacked; nothing is weakened or replaced.
+      expect(ok(await getOptOut(adminApi, dnsOnly.id), 'getOptOut')).toMatchObject({ blockAddresses: true, note: 'from the import', updatedBy: adminId })
+      expect(ok(await getOptOut(adminApi, noted.id), 'getOptOut')).toMatchObject({
+        blockAddresses: true,
+        note: 'kept',
+        updatedBy: null,
+        updatedAt: noted.updatedAt,
+        createdAt: noted.createdAt,
+      })
+
+      // The export of these opt-outs imports back unchanged, with its timestamps; plain values too.
+      const mine = ok(await exportOptOuts(adminApi), 'exportOptOuts').optOuts.filter((entry) => entry.value.endsWith(`.${name}.example`))
+      expect(mine.map((entry) => entry.value)).toEqual([fresh, kept, upgraded])
+      const again = await mustImportOptOuts(adminApi, optOuts, { optOuts: mine })
+      expect(again).toMatchObject({ created: 0, updated: 0, unchanged: 3 })
+      expect(again.items.map((item) => item.id).sort()).toEqual([result.items[0]!.id, dnsOnly.id, noted.id].sort())
+      // A plain value blocks the addresses of a domain (createOptOut's default); a weaker entry never weakens one.
+      const plain = await mustImportOptOuts(adminApi, optOuts, { optOuts: [{ value: fresh }, { value: upgraded, blockAddresses: false }] })
+      expect(plain).toMatchObject({ created: 0, updated: 1, unchanged: 1 })
+      expect(plain.items.map((item) => [item.value, item.outcome])).toEqual([
+        [fresh, 'updated'],
+        [upgraded, 'unchanged'],
+      ])
+      expect(ok(await getOptOut(adminApi, result.items[0]!.id), 'getOptOut')).toMatchObject({ blockAddresses: true, note: 'first note' })
+      expect(ok(await getOptOut(adminApi, dnsOnly.id), 'getOptOut')).toMatchObject({ blockAddresses: true })
+    },
+  )
+
+  test(
+    'an import is checked as a whole: invalid entries, caps and broad new coverage are refused and nothing is written',
+    { tag: ['@OPTOUT-011'] },
+    async ({ adminApi }) => {
+      const name = unique('oorefused')
+      const valid = `valid.${name}.example`
+      const nothingWritten = async () => expect(ok(await listOptOuts(adminApi, { q: name }), 'listOptOuts').items).toEqual([])
+
+      // Every refused entry is named; a kind must be the one the value parses to.
+      const refused = errorOf(
+        await importOptOuts(adminApi, {
+          optOuts: [{ value: valid }, { value: '10.0.0.1' }, { value: `kind.${name}.example`, kind: 'ip' }, { value: 'co.uk' }],
+        }),
+        400,
+        'validationFailed',
+      )
+      expect(refused.details).toEqual({
+        issues: [
+          { path: 'optOuts.1.value', message: PROBLEM.special },
+          { path: 'optOuts.2.kind', message: 'does not match the kind of the value (domain)' },
+          { path: 'optOuts.3.value', message: PROBLEM.publicSuffix },
+        ],
+        issueCount: 3,
+      })
+      for (const body of [
+        { optOuts: [] },
+        { optOuts: [{ value: valid, resolution: null }] },
+        { optOuts: [{ value: valid, note: '' }] },
+        { optOuts: [valid] },
+        { optOuts: [{ value: valid }], format: 'scantor-opt-outs' },
+        { optOuts: Array.from({ length: 10_001 }, (_, index) => ({ value: `n${index}.${name}.example` })) },
+      ]) {
+        issuesOf(await importOptOuts(adminApi, body))
+      }
+      // At most 100 issues; the count of all of them.
+      const many = errorOf(await importOptOuts(adminApi, { optOuts: Array.from({ length: 150 }, () => ({ value: '10.0.0.1' })) }), 400, 'validationFailed')
+      expect((many.details!.issues as unknown[]).length).toBe(100)
+      expect(many.details!.issueCount).toBe(150)
+
+      // The address caps of the list hold whatever `confirm` says (2^26 IPv4 addresses: the fifth /8 crosses it).
+      const capped = issuesOf(
+        await importOptOuts(adminApi, {
+          optOuts: [valid, '11.0.0.0/8', '12.0.0.0/8', '13.0.0.0/8', '14.0.0.0/8', '15.0.0.0/8'].map((value) => ({ value })),
+          confirm: true,
+        }),
+      )
+      expect(capped).toHaveLength(1)
+      expect(capped[0]).toMatch(/^optOuts\.[45]\.value: the opt-out list would cover \d+ IPv4 addresses \(at most 67108864\)$/)
+
+      // New broad coverage needs confirm: true.
+      const broad = { optOuts: [{ value: valid }, { value: 'AS64496' }, { value: '203.0.112.0/15' }, { value: '2001:db8::/31' }] }
+      for (const body of [broad, { ...broad, confirm: false }]) {
+        expect(errorOf(await importOptOuts(adminApi, body), 422, 'confirmationRequired').details).toEqual({ ipv4Addresses: 131_072, ipv6Prefixes: 1, asns: 1 })
+      }
+      await nothingWritten()
+    },
+  )
+
   test('the blocklist reports the list, the enforcement mode and every node', { tag: ['@OPTOUT-003', '@NODE-047'] }, async ({ adminApi, optOuts }) => {
     const domain = exampleDomain()
     const optOut = await mustCreateOptOut(adminApi, optOuts, { target: domain, blockAddresses: false })
@@ -315,6 +478,8 @@ test.describe('the opt-out list', () => {
       checkOptOut(client, 'AS64496'),
       getOptOutBlocklist(client),
       refreshOptOuts(client),
+      exportOptOuts(client),
+      importOptOuts(client, { optOuts: [{ value: exampleDomain() }] }),
       listOptOutRequests(client),
       getOptOutRequest(client, id),
       approveOptOutRequest(client, id),

@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import type { Locator, Page } from '@playwright/test'
-import type { OptOutBlocklist } from '#shared/types/opt-outs'
+import type { OptOutBlocklist, OptOutExportFile } from '#shared/types/opt-outs'
 import { ok } from '../helpers/api-client'
 import { env } from '../helpers/env'
 import {
@@ -16,7 +16,7 @@ import {
   submitOptOutRequest,
   type OptOutCleanup,
 } from '../helpers/opt-outs'
-import { nodeRoutedContext, openPage, patchJsonResponse, recordApiRequests, workerTenant } from '../helpers/ui-shell-tasks'
+import { alertBox, expectToastAnywhere, nodeRoutedContext, openPage, patchJsonResponse, recordApiRequests, workerTenant } from '../helpers/ui-shell-tasks'
 import { expect, test as base, unique } from '../fixtures'
 
 // The worker's tenant under a session file of its own, and the dashboard's requests sent from Node (helpers/ui-shell-tasks.ts).
@@ -25,9 +25,10 @@ const test = base.extend<{ optOuts: OptOutCleanup }>({ user: [workerTenant, { sc
 // The opt-outs page of the dashboard (docs/ui.md §5.27): the requests tab with its filter, search, request dialog
 // (also through ?request=), approval of a subset with DNS-only domains and the warning of a broad selection, rejection,
 // deletion and the bulk deletion of a client block; the opt-out list with its line-by-line add, edit and two-step
-// removal; the enforcement tab; the sidebar badge; and that a visitor's text is shown as text. Requests come from the
-// form of the shared disclaimer page; every opt-out is a domain below `.example` (no address coverage, which would gate
-// placement for the parallel projects), and everything a test creates is deleted afterwards.
+// removal, its export links and its import of pasted targets and files; the enforcement tab; the sidebar badge; and
+// that a visitor's text is shown as text. Requests come from the form of the shared disclaimer page; every opt-out is a
+// domain below `.example` (no address coverage, which would gate placement for the parallel projects; the broad imports
+// here are refused before anything is written), and everything a test creates is deleted afterwards.
 
 // The seeded admin's saved session; overriding the storage state also spares the worker's tenant (and its sign-in).
 test.use({ role: 'admin', storageState: env.paths.adminState })
@@ -307,6 +308,172 @@ test.describe('the opt-out list', () => {
   )
 })
 
+test.describe('export and import', () => {
+  test(
+    '"Export opt-outs" offers the JSON export file and the text list as download links',
+    { tag: ['@UI-OPTOUT-006'] },
+    async ({ page, adminApi, optOuts }) => {
+      const domain = exampleDomain('uiexp')
+      await mustCreateOptOut(adminApi, optOuts, { target: domain, blockAddresses: false, note: 'exported in the browser' })
+      const requests = recordApiRequests(page)
+      await openPage(page, '/admin/opt-outs?tab=list')
+      await page.getByRole('button', { name: 'Export opt-outs', exact: true }).click()
+      const json = page.getByRole('menuitem', { name: 'JSON export file' })
+      const text = page.getByRole('menuitem', { name: 'Text, one value per line' })
+      await expect(json).toHaveAttribute('href', '/api/opt-outs/export?format=json')
+      await expect(json).toHaveAttribute('download', /.*/)
+      await expect(text).toHaveAttribute('href', '/api/opt-outs/export?format=text')
+      await expect(text).toHaveAttribute('download', /.*/)
+      await page.keyboard.press('Escape')
+      // Downloads are navigations of the links, never reads of the page.
+      expect(requests.filter((request) => request.url.pathname === '/api/opt-outs/export')).toEqual([])
+
+      // What the links download with the admin's session: the list as attachments.
+      const file = await page.request.get(new URL('/api/opt-outs/export?format=json', page.url()).toString())
+      expect(file.status()).toBe(200)
+      expect(file.headers()['content-disposition']).toMatch(/^attachment; filename="scantor-opt-outs-\d{8}\.json"/)
+      expect(((await file.json()) as OptOutExportFile).optOuts).toContainEqual(
+        expect.objectContaining({ kind: 'domain', value: domain, blockAddresses: false, note: 'exported in the browser' }),
+      )
+      const list = await page.request.get(new URL('/api/opt-outs/export?format=text', page.url()).toString())
+      expect(list.status()).toBe(200)
+      expect(list.headers()['content-disposition']).toMatch(/^attachment; filename="scantor-opt-outs-\d{8}\.txt"/)
+      expect((await list.text()).split('\n')).toContain(domain)
+    },
+  )
+
+  test(
+    '"Import opt-outs" shows the pasted targets and refused lines first, waits for the confirmation of a broad selection and imports',
+    { tag: ['@UI-OPTOUT-007', '@OPTOUT-010'] },
+    async ({ page, adminApi, optOuts }) => {
+      const [first, second] = [exampleDomain('uiimp1'), exampleDomain('uiimp2')]
+      const existing = await mustCreateOptOut(adminApi, optOuts, { target: second, blockAddresses: false })
+      await openPage(page, '/admin/opt-outs')
+      await expect(page).toHaveTitle(TITLE)
+      const requests = recordApiRequests(page)
+      await page.getByRole('button', { name: 'Import opt-outs', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: 'Import opt-outs' })
+      const field = dialog.getByRole('textbox', { name: 'Targets to import' })
+      const preview = dialog.getByRole('status', { name: 'Import preview' })
+      const submit = dialog.getByRole('button', { name: 'Import opt-outs', exact: true })
+
+      // A refused line shows as it is typed, before anything is sent; comments are skipped.
+      await field.fill(`# from the operator\n${first}\n10.0.0.1`)
+      await expect(dialog.getByRole('alert', { name: 'Invalid entries' })).toContainText(`Line 3: ${SPECIAL}`)
+      await expect(submit).toBeDisabled()
+
+      // An AS number is a broad selection: the dialog warns, the server asks, and the next send needs the confirmation.
+      await field.fill(`# from the operator\n${first}\nAS64511\n${second}\n${first.toUpperCase()}`)
+      await expect(dialog.getByRole('alert', { name: 'Invalid entries' })).toHaveCount(0)
+      await expect(preview).toHaveText('3 targets: 2 domains, 1 AS number')
+      await expect(dialog).toContainText('AS numbers cover every prefix their operator announces')
+      await submit.click()
+      const confirmBroad = dialog.getByRole('checkbox', { name: 'Confirm the broad selection' })
+      await expect(confirmBroad).toBeVisible()
+      await expect(submit).toBeDisabled()
+
+      // Without the AS number nothing is broad: two domains, DNS-only, with a note.
+      await field.fill(`# from the operator\n${first}\n${second}\n${first.toUpperCase()}`)
+      await expect(confirmBroad).toHaveCount(0)
+      await expect(preview).toHaveText('2 targets: 2 domains')
+      await dialog.getByRole('switch', { name: 'Block resolved addresses' }).click()
+      await dialog.getByRole('textbox', { name: 'Note', exact: true }).fill('imported in the browser')
+      const posted = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/opt-outs/import')
+      await submit.click()
+      expect((await posted).postDataJSON()).toEqual({
+        optOuts: [
+          { value: first, blockAddresses: false, note: 'imported in the browser' },
+          { value: second, blockAddresses: false, note: 'imported in the browser' },
+        ],
+      })
+      await expect(dialog).toBeHidden()
+      await expectToastAnywhere(page, '1 created, 1 updated, 0 unchanged')
+      const [created] = ok(await listOptOuts(adminApi, { q: first }), 'listOptOuts').items
+      expect(created, first).toBeDefined()
+      optOuts.optOut(created!.id)
+      expect(created).toMatchObject({ kind: 'domain', value: first, blockAddresses: false, note: 'imported in the browser' })
+      // The existing opt-out got the note it lacked; the 422 wrote nothing and sent no confirmation.
+      expect(ok(await getOptOut(adminApi, existing.id), 'getOptOut')).toMatchObject({ blockAddresses: false, note: 'imported in the browser' })
+      const imports = requests.filter((request) => request.method === 'POST' && request.url.pathname === '/api/opt-outs/import')
+      expect(imports).toHaveLength(2)
+
+      // The opt-out list shows afterwards.
+      await expect(page).toHaveURL((url) => url.searchParams.get('tab') === 'list')
+      await search(page, 'Search opt-outs', '/api/opt-outs', first)
+      const row = optOutRow(page, created!.id)
+      await expect(row).toContainText('DNS only')
+      await expect(row).toContainText('imported in the browser')
+    },
+  )
+
+  test(
+    "a chosen file is imported with the settings of its entries; the server's refusals show under their lines",
+    { tag: ['@UI-OPTOUT-008', '@OPTOUT-011'] },
+    async ({ page, adminApi, optOuts }) => {
+      const [first, second] = [exampleDomain('uifile1'), exampleDomain('uifile2')]
+      const at = new Date().toISOString()
+      const exported = {
+        format: 'scantor-opt-outs',
+        version: 1,
+        exportedAt: at,
+        count: 2,
+        optOuts: [
+          { kind: 'domain', value: first, blockAddresses: false, note: 'from an export file', createdAt: at, updatedAt: at },
+          { kind: 'domain', value: second, blockAddresses: false, note: null, createdAt: at, updatedAt: at },
+        ],
+      }
+      await openPage(page, '/admin/opt-outs?tab=list')
+      await page.getByRole('button', { name: 'Import opt-outs', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: 'Import opt-outs' })
+      const input = dialog.locator('input[type="file"]')
+      const preview = dialog.getByRole('status', { name: 'Import preview' })
+      const submit = dialog.getByRole('button', { name: 'Import opt-outs', exact: true })
+
+      // Only .json and .txt files.
+      await input.setInputFiles({ name: 'opt-outs.csv', mimeType: 'text/csv', buffer: Buffer.from(`${first}\n`) })
+      await expect(dialog.getByText('Expected a .json or .txt file')).toBeVisible()
+      await expect(submit).toBeDisabled()
+
+      // Ranges beyond the address caps of the list: the server names the line that crosses them, and nothing is imported.
+      const ranges = [first, '11.0.0.0/8', '12.0.0.0/8', '13.0.0.0/8', '14.0.0.0/8', '15.0.0.0/8'].join('\n')
+      await input.setInputFiles({ name: 'ranges.txt', mimeType: 'text/plain', buffer: Buffer.from(`${ranges}\n`) })
+      await expect(dialog.getByTestId('file-drop-zone')).toContainText('ranges.txt')
+      await expect(dialog.getByRole('textbox', { name: 'Targets to import' })).toBeDisabled()
+      await expect(preview).toHaveText('6 targets: 5 CIDR ranges, 1 domain')
+      await expect(dialog).toContainText('This covers 83,886,080 IPv4 addresses')
+      await submit.click()
+      await expect(alertBox(dialog, 'Nothing was imported')).toContainText(/Line [56]: the opt-out list would cover \d+ IPv4 addresses/)
+      expect(ok(await listOptOuts(adminApi, { q: first }), 'listOptOuts').items).toEqual([])
+
+      // An export file: its entries keep their address blocking and notes (the dialog's switch and note are for lines).
+      await dialog.getByRole('button', { name: 'Remove file' }).click()
+      await input.setInputFiles({ name: 'opt-outs.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported, null, 2)) })
+      await expect(preview).toHaveText('2 targets: 2 domains')
+      await expect(alertBox(dialog, 'Nothing was imported')).toHaveCount(0)
+      await expect(dialog.getByRole('switch', { name: 'Block resolved addresses' })).toHaveCount(0)
+      const posted = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/opt-outs/import')
+      await submit.click()
+      expect((await posted).postDataJSON()).toEqual({
+        optOuts: [
+          { value: first, kind: 'domain', blockAddresses: false, note: 'from an export file' },
+          { value: second, kind: 'domain', blockAddresses: false, note: null },
+        ],
+      })
+      await expect(dialog).toBeHidden()
+      await expectToastAnywhere(page, '2 created, 0 updated, 0 unchanged')
+      for (const [value, note] of [
+        [first, 'from an export file'],
+        [second, null],
+      ] as const) {
+        const [optOut] = ok(await listOptOuts(adminApi, { q: value }), 'listOptOuts').items
+        expect(optOut, value).toBeDefined()
+        optOuts.optOut(optOut!.id)
+        expect(optOut).toMatchObject({ kind: 'domain', value, blockAddresses: false, note })
+      }
+    },
+  )
+})
+
 test.describe('enforcement', () => {
   test(
     'the enforcement tab shows the blocklist and every node, refreshes the list and checks a target',
@@ -366,7 +533,7 @@ test.describe('sidebar', () => {
     )
     await page.clock.install()
     // A page that reads no opt-out requests itself.
-    await openPage(page, '/admin/nodes')
+    await openPage(page, '/admin/nodes?view=table')
     const link = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: /^Opt-outs\b/ })
     await expect(link).toHaveText(/^Opt-outs$/)
     for (const [count, label] of [

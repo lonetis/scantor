@@ -9,11 +9,14 @@ import {
   docIpv4,
   docIpv6,
   errorOf,
+  exportOptOuts,
   getOptOut,
   getOptOutBlocklist,
+  importOptOuts,
   issuesOf,
   listOptOuts,
   mustCreateOptOut,
+  mustImportOptOuts,
   optOutCleanupFixture,
   refreshOptOuts,
   setOptOutFields,
@@ -273,6 +276,52 @@ test(
         { prefixes: true },
       )
       expect(compiled.requiredRevision).toBe(compiled.revision)
+    })
+  },
+)
+
+test(
+  'an import with confirm: true adds addresses, ranges and an AS number like creates; its export imports back unchanged without a confirmation',
+  { tag: ['@OPTOUT-012', '@OPTOUT-010', '@OPTOUT-011'] },
+  async ({ adminApi, optOuts }) => {
+    await withAddressCoverage(optOuts, async () => {
+      const start = await blocklistOf(adminApi)
+      const ip = docIpv4()
+      const cidr = '203.0.113.216/29'
+      const body = { optOuts: [{ value: ip, note: 'imported' }, { value: '203.0.113.217/29' }, { value: 'as64497' }] }
+
+      // New addresses (9 IPv4) and an AS number: confirm first; nothing is written before.
+      expect(errorOf(await importOptOuts(adminApi, body), 422, 'confirmationRequired').details).toEqual({ ipv4Addresses: 9, ipv6Prefixes: 0, asns: 1 })
+      const result = await mustImportOptOuts(adminApi, optOuts, { ...body, confirm: true })
+      expect(result).toMatchObject({ created: 3, updated: 0, unchanged: 0 })
+      expect(result.items.map((item) => [item.kind, item.value, item.outcome])).toEqual([
+        ['ip', ip, 'created'],
+        ['cidr', cidr, 'created'],
+        ['asn', 'AS64497', 'created'],
+      ])
+      const asn = ok(await getOptOut(adminApi, result.items[2]!.id), 'getOptOut')
+      expect(asn).toMatchObject({ kind: 'asn', blockAddresses: true, note: null, resolution: { state: expect.any(String) } })
+
+      // Compiled like created opt-outs: the addresses, the range and the AS number's prefix; requiredRevision advances.
+      const compiled = await waitForBlocklist(
+        adminApi,
+        'the imported targets compiled',
+        (blocklist) => [`${ip}/32`, cidr, ...ANNOUNCED.AS64497].every((prefix) => v4(blocklist).includes(prefix)),
+        { prefixes: true },
+      )
+      expect(compiled.revision).toBeGreaterThan(start.revision)
+      expect(compiled.requiredRevision).toBe(compiled.revision)
+
+      // The export lists them; imported again (on this master) nothing is new, so nothing needs a confirmation.
+      const mine = ok(await exportOptOuts(adminApi), 'exportOptOuts').optOuts.filter((entry) => [ip, cidr, 'AS64497'].includes(entry.value))
+      expect(mine.map((entry) => [entry.kind, entry.value, entry.blockAddresses, entry.note])).toEqual([
+        ['asn', 'AS64497', true, null],
+        ['cidr', cidr, true, null],
+        ['ip', ip, true, 'imported'],
+      ])
+      const again = ok(await importOptOuts(adminApi, { optOuts: mine }), 'importOptOuts')
+      expect(again).toMatchObject({ created: 0, updated: 0, unchanged: 3 })
+      expect(again.items.map((item) => item.id).sort()).toEqual(result.items.map((item) => item.id).sort())
     })
   },
 )

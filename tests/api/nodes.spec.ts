@@ -1,13 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import { parse as parseYaml } from 'yaml'
 import type { Event } from '#shared/types/events'
 import type { InstanceInfo } from '#shared/types/instance'
-import type { Node, NodeJoin, NodeWithToken } from '#shared/types/nodes'
-import { ok } from '../helpers/api-client'
+import type { Node, NodeJoin, NodeMetricsHistory, NodeMetricsPoint, NodeOverview, NodeWithToken } from '#shared/types/nodes'
+import { ACTIVE_WORKER_STATES } from '#shared/utils/enums'
+import { ok, type ApiClient } from '../helpers/api-client'
 import { NodeTracker } from '../helpers/api-platform-nodes'
 import { withPlatformAdmin, withWorkerTenant } from '../helpers/api-platform-tenant'
 import { temporaryApiKey } from '../helpers/api-platform-users'
 import { scantor } from '../helpers/cli'
 import { stackEnv } from '../helpers/docker'
+import { waitForNode } from '../helpers/node-resolver'
 import { expect, test as base, unique } from '../fixtures'
 
 // Node administration (docs/api.md §4.17, docs/nodes.md §4): listing, creating, joining, updating, rotating and
@@ -30,6 +33,44 @@ const test = base.extend<{ nodes: NodeTracker }>({
 })
 
 const TOKEN_PATTERN = /^snt_[A-Za-z0-9_-]{43}$/
+
+/** `10s`, `2s`, `0` → milliseconds (the stack's .env values). */
+function durationMs(value: string): number {
+  const match = /^(\d+)(ms|s|m|h)?$/.exec(value.trim())
+  if (!match) throw new Error(`not a duration: ${value}`)
+  return Number(match[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[(match[2] ?? 'ms') as 'ms' | 's' | 'm' | 'h']
+}
+
+/** The status interval nodes are asked to use while an admin reads node metrics (docs/nodes.md §7.2). */
+function liveStatusIntervalMs(): number {
+  const stack = stackEnv()
+  const normal = durationMs(stack.SCANTOR_NODE_STATUS_INTERVAL!)
+  const live = durationMs(stack.SCANTOR_NODE_LIVE_STATUS_INTERVAL!)
+  return live > 0 ? Math.min(live, normal) : normal
+}
+
+/** The windows of getNodeMetrics and their length. */
+const WINDOWS = { '15m': 15 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 } as const
+
+/** Points of a history: step starts on the step grid, oldest first, within the window, their numbers in range. */
+function expectHistory(points: readonly NodeMetricsPoint[], stepMs: number, windowMs: number, maxPoints: number): void {
+  expect(points.length).toBeLessThanOrEqual(maxPoints)
+  const times = points.map((point) => Date.parse(point.at))
+  expect(times).toEqual([...new Set(times)].sort((a, b) => a - b))
+  for (const [index, point] of points.entries()) {
+    expect(times[index]! % stepMs, point.at).toBe(0)
+    expect(times[index]!, point.at).toBeGreaterThan(Date.now() - windowMs - 2 * stepMs)
+    if (point.cpuUsage !== null) expect(point.cpuUsage).toBeLessThanOrEqual(1)
+    if (point.memoryUsedBytes !== null && point.memoryTotalBytes !== null) expect(point.memoryUsedBytes).toBeLessThanOrEqual(point.memoryTotalBytes)
+    if (point.diskUsedBytes !== null && point.diskTotalBytes !== null) expect(point.diskUsedBytes).toBeLessThanOrEqual(point.diskTotalBytes)
+    for (const [field, value] of Object.entries(point)) if (field !== 'at' && value !== null) expect(value, `${point.at} ${field}`).toBeGreaterThanOrEqual(0)
+  }
+}
+
+/** getNodeOverview as the admin. */
+async function nodeOverview(adminApi: ApiClient): Promise<NodeOverview> {
+  return ok(await adminApi.call<NodeOverview>('getNodeOverview'), 'getNodeOverview')
+}
 
 function issuePaths(body: unknown): string[] {
   const issues = (body as { error?: { details?: { issues?: { path: string }[] } } }).error?.details?.issues ?? []
@@ -354,4 +395,195 @@ test.describe('the built-in node', () => {
     expect(typeof builtin.info?.clockOffsetMs).toBe('number')
     expect(Math.abs(builtin.info!.clockOffsetMs!)).toBeLessThan(2_000)
   })
+})
+
+test.describe('node metrics', () => {
+  test(
+    'the built-in node and remote-1 report the CPU, memory, disk and network of their host with their status',
+    { tag: ['@NODE-050'] },
+    async ({ adminApi }) => {
+      const shared = ok(await adminApi.listNodes(), 'listNodes').items.filter((node) => node.builtIn || node.name === 'remote-1')
+      expect(shared.map((node) => node.name).sort()).toEqual(['builtin', 'remote-1'])
+      for (const { id, name } of shared) {
+        // The first sample of a daemon has no rates and its metrics helper may still start; the next statuses carry
+        // the CPU usage and the host network rates.
+        const node = await waitForNode(
+          adminApi,
+          id,
+          'node metrics with rates and host network',
+          (candidate) =>
+            typeof candidate.metrics?.cpu?.usage === 'number' &&
+            candidate.metrics.helper?.state === 'ready' &&
+            typeof candidate.metrics.network?.rxBytesPerSec === 'number' &&
+            typeof candidate.metrics.network.txBytesPerSec === 'number',
+          90_000,
+        )
+        const metrics = node.metrics!
+        expect(Date.now() - Date.parse(metrics.receivedAt), name).toBeLessThan(60_000)
+        expect(Number.isNaN(Date.parse(metrics.at)), name).toBe(false)
+        expect(metrics.windowMs, name).toBeGreaterThan(0)
+        expect(metrics.cpu!.cores, name).toBeGreaterThanOrEqual(1)
+        expect(metrics.cpu!.usage, name).toBeLessThanOrEqual(1)
+        expect(metrics.load?.load1, name).toBeGreaterThanOrEqual(0)
+        expect(metrics.memory!.totalBytes, name).toBeGreaterThan(0)
+        expect(metrics.memory!.availableBytes, name).toBeLessThanOrEqual(metrics.memory!.totalBytes!)
+        // Docker's storage filesystem: the free disk the daemon reports for placement lies on it.
+        expect(metrics.disk!.totalBytes, name).toBeGreaterThan(0)
+        expect(metrics.disk!.freeBytes, name).toBeLessThanOrEqual(metrics.disk!.totalBytes!)
+        expect(metrics.disk!.availBytes, name).toBeLessThanOrEqual(metrics.disk!.freeBytes!)
+        expect(metrics.helper, name).toEqual({ state: 'ready' })
+        // The host network as the metrics helper reads it: default-route interfaces first, never loopback or bridges.
+        const network = metrics.network!
+        expect(network.rxBytesPerSec, name).toBeGreaterThanOrEqual(0)
+        expect(network.txBytesPerSec, name).toBeGreaterThanOrEqual(0)
+        expect(network.interfaces.length, name).toBeGreaterThanOrEqual(1)
+        expect(network.interfaces.length, name).toBeLessThanOrEqual(16)
+        const defaults = network.interfaces.map((entry) => entry.default)
+        expect(defaults, name).toEqual([...defaults].sort((a, b) => Number(b) - Number(a)))
+        for (const entry of network.interfaces) {
+          expect(entry.name, name).toMatch(/^[A-Za-z0-9_.:@-]{1,15}$/)
+          expect(entry.name, name).not.toMatch(/^(lo|veth|br-|docker)/)
+        }
+        if (metrics.workers) expect(metrics.workers.count, name).toBeGreaterThanOrEqual(0)
+        // listNodes carries the same latest sample (no history).
+        const listed = ok(await adminApi.listNodes(), 'listNodes').items.find((candidate) => candidate.id === id)!
+        expect(Date.parse(listed.metrics!.at), name).toBeGreaterThanOrEqual(Date.parse(metrics.at))
+      }
+    },
+  )
+
+  test(
+    'getNodeMetrics returns the history of a node over a window in at most 180 averaged points',
+    { tag: ['@NODE-051'] },
+    async ({ adminApi, anonApi, api, nodes }) => {
+      const builtin = ok(await adminApi.listNodes(), 'listNodes').items.find((node) => node.builtIn)!
+      const read = (nodeId: string, query: Record<string, string> = {}) => adminApi.call<NodeMetricsHistory>('getNodeMetrics', { path: { nodeId }, query })
+
+      // Every status with a new sample adds to the history of the built-in node.
+      let history: NodeMetricsHistory | undefined
+      await expect
+        .poll(
+          async () => {
+            history = ok(await read(builtin.id, { window: '15m' }), 'getNodeMetrics')
+            return history.items.length
+          },
+          { timeout: 60_000, intervals: [2000] },
+        )
+        .toBeGreaterThanOrEqual(2)
+      expect(history!).toMatchObject({ nodeId: builtin.id, window: '15m' })
+      expectHistory(history!.items, history!.stepMs, WINDOWS['15m'], 180)
+      expect(history!.items.some((point) => point.cpuUsage !== null && point.memoryTotalBytes !== null && point.diskTotalBytes !== null)).toBe(true)
+      expect(history!.items.every((point) => point.activeWorkers !== null)).toBe(true)
+
+      // Every window fits into 180 steps; the default is 1h.
+      const defaulted = ok(await read(builtin.id), 'getNodeMetrics')
+      expect(defaulted.window).toBe('1h')
+      for (const window of Object.keys(WINDOWS) as (keyof typeof WINDOWS)[]) {
+        const answer = ok(await read(builtin.id, { window }), `getNodeMetrics ${window}`)
+        expect(answer.window).toBe(window)
+        expect(answer.stepMs * 180, window).toBeGreaterThanOrEqual(WINDOWS[window])
+        expect(answer.stepMs % 1000, window).toBe(0)
+        expectHistory(answer.items, answer.stepMs, WINDOWS[window], 180)
+        expect(answer.items.length, window).toBeGreaterThanOrEqual(1)
+      }
+
+      // A node that never reported has an empty history.
+      const pending = ok(await nodes.create({ name: unique('metrics-pending'), pool: unique('pool-metrics') }), 'createNode')
+      expect(ok(await read(pending.node.id), 'getNodeMetrics')).toMatchObject({ nodeId: pending.node.id, items: [] })
+
+      for (const query of [{ window: '2h' }, { window: '15m', step: '1s' }] as Record<string, string>[]) {
+        const rejected = await read(builtin.id, query)
+        expect(rejected.status, JSON.stringify(query)).toBe(400)
+        expect(rejected.body, JSON.stringify(query)).toMatchObject({ error: { code: 'validationFailed' } })
+      }
+      const missing = await read(randomUUID())
+      expect(missing.status).toBe(404)
+      expect(missing.body).toMatchObject({ error: { code: 'notFound' } })
+      const denied = await api.call('getNodeMetrics', { path: { nodeId: builtin.id } })
+      expect(denied.status).toBe(403)
+      expect(denied.body).toMatchObject({ error: { code: 'adminRequired' } })
+      expect((await anonApi.call('getNodeMetrics', { path: { nodeId: builtin.id } })).status).toBe(401)
+    },
+  )
+
+  test(
+    'getNodeOverview shows the master, every node with its metrics, history, workers and scans, and the pending workers',
+    { tag: ['@NODE-052'] },
+    async ({ adminApi, anonApi, api, nodes }) => {
+      const record = ok(await nodes.create({ name: unique('overview'), pool: unique('pool-overview') }), 'createNode')
+      const builtinId = ok(await adminApi.listNodes(), 'listNodes').items.find((node) => node.builtIn)!.id
+
+      // The built-in node's history of the last 15 minutes fills with its statuses.
+      let overview = await nodeOverview(adminApi)
+      await expect
+        .poll(
+          async () => {
+            overview = await nodeOverview(adminApi)
+            return overview.nodes.find((entry) => entry.node.id === builtinId)?.history.length ?? 0
+          },
+          { timeout: 60_000, intervals: [2000] },
+        )
+        .toBeGreaterThan(0)
+
+      // The master: its version and health as GET /api/health reports them, its compose services and the built-in node.
+      const health = ok(await anonApi.getHealth(), 'getHealth')
+      expect(overview.master.version).toBe(health.version)
+      expect(Object.keys(overview.master.health.components).sort()).toEqual(Object.keys(health.components).sort())
+      expect(overview.master.builtInNodeId).toBe(builtinId)
+      expect(Math.abs(Date.now() - Date.parse(overview.generatedAt))).toBeLessThan(60_000)
+      expect(overview.statusIntervalMs).toBe(liveStatusIntervalMs())
+      const services = overview.master.services
+      expect(services, 'the orchestrator reads its compose project from Docker').not.toBeNull()
+      expect(services!.map((service) => service.name)).toEqual([...services!.map((service) => service.name)].sort((a, b) => a.localeCompare(b)))
+      for (const name of ['mongo', 'node', 'orchestrator', 'rabbitmq', 'registry', 'rustfs']) {
+        expect(
+          services!.find((service) => service.name === name),
+          name,
+        ).toMatchObject({ state: 'running' })
+      }
+      for (const service of services!) {
+        expect([null, 'healthy', 'unhealthy', 'starting'], service.name).toContain(service.health)
+        if (service.memoryBytes !== null) expect(service.memoryBytes, service.name).toBeGreaterThanOrEqual(0)
+        if (service.cpuCores !== null) expect(service.cpuCores, service.name).toBeGreaterThanOrEqual(0)
+      }
+
+      // The nodes as listNodes orders them, each with its daemon configuration, latest metrics and history.
+      expect(overview.nodes[0]?.node.id).toBe(builtinId)
+      const names = overview.nodes.slice(1).map((entry) => entry.node.name)
+      expect(names).toEqual([...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+      for (const entry of overview.nodes) {
+        expect(entry.node, entry.node.name).toHaveProperty('daemonConfig')
+        expect(entry.node, entry.node.name).toHaveProperty('metrics')
+        expectHistory(entry.history, 10_000, WINDOWS['15m'], 90)
+        expect(entry.workers.length, entry.node.name).toBeLessThanOrEqual(200)
+        expect(entry.workersOmitted, entry.node.name).toBeGreaterThanOrEqual(0)
+        for (const worker of entry.workers) expect(ACTIVE_WORKER_STATES as readonly string[], entry.node.name).toContain(worker.state)
+        for (const scan of entry.scans) expect(scan.runners + scan.schedulers, `${entry.node.name} ${scan.id}`).toBeGreaterThanOrEqual(0)
+      }
+      const builtin = overview.nodes[0]!
+      expect(builtin.node.metrics, 'the built-in node reports node metrics').not.toBeNull()
+      expect(overview.nodes.some((entry) => entry.node.name === 'remote-1')).toBe(true)
+      // A node without a daemon: no metrics, no history, no workers.
+      expect(overview.nodes.find((entry) => entry.node.id === record.node.id)).toMatchObject({
+        node: { state: 'pending', metrics: null, daemonConfig: null },
+        history: [],
+        workers: [],
+        workersOmitted: 0,
+        scans: [],
+      })
+      expect(overview.pending.workers).toBe(overview.pending.scans.reduce((sum, scan) => sum + scan.workers, 0))
+      for (const scan of overview.pending.scans) {
+        expect(
+          Object.values(scan.reasons).reduce((sum, n) => sum + (n ?? 0), 0),
+          scan.id,
+        ).toBeLessThanOrEqual(scan.workers)
+      }
+
+      // Admins only.
+      const denied = await api.call('getNodeOverview')
+      expect(denied.status).toBe(403)
+      expect(denied.body).toMatchObject({ error: { code: 'adminRequired' } })
+      expect((await anonApi.call('getNodeOverview')).status).toBe(401)
+    },
+  )
 })

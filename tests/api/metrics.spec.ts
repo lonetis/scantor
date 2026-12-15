@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { NODE_STATES, SCAN_STATES } from '#shared/utils/enums'
 import { ok } from '../helpers/api-client'
-import { metricValue, parseMetrics, scrapeMetrics, settleScan, UNPLACEABLE_SETTINGS } from '../helpers/api-results'
+import { metricValue, parseMetrics, scrapeMetrics, settleScan, UNPLACEABLE_SETTINGS, type MetricSample } from '../helpers/api-results'
+import { NodeTracker } from '../helpers/api-platform-nodes'
 import { expect, test as fixturesTest, unique } from '../fixtures'
 import { apiResultsTest } from '../helpers/api-results-fixtures'
 
@@ -10,7 +11,22 @@ const test = apiResultsTest(fixturesTest)
 // Prometheus metrics (docs/api.md §4.18, docs/deployment.md §13.1): GET /api/metrics is admin only and renders the
 // complete metric catalogue in the text format 0.0.4. Counters are shared by the whole suite, so every assertion on
 // them is a delta of this test's own traffic (≥, never an absolute value); gauges are checked through objects the
-// test owns (its scan's queue gauges) or the shared platform (the two online nodes).
+// test owns (its scan's queue gauges and a fake node's metrics) or the shared platform (the two online nodes).
+
+/** The node metrics families (docs/nodes.md §6.13): values an online node's daemon reported with its latest status. */
+const NODE_METRICS_FAMILIES = [
+  'scantor_node_cpu_usage_ratio',
+  'scantor_node_load1',
+  'scantor_node_memory_total_bytes',
+  'scantor_node_memory_available_bytes',
+  'scantor_node_disk_total_bytes',
+  'scantor_node_network_receive_bytes_per_second',
+  'scantor_node_network_transmit_bytes_per_second',
+  'scantor_node_workers_cpu_cores',
+  'scantor_node_workers_memory_bytes',
+] as const
+
+const GIB = 1024 * 1024 * 1024
 
 /** The complete catalogue of docs/deployment.md §13.1 with the metric types. */
 const CATALOGUE: Record<string, 'counter' | 'gauge' | 'histogram'> = {
@@ -31,6 +47,7 @@ const CATALOGUE: Record<string, 'counter' | 'gauge' | 'histogram'> = {
   scantor_node_heartbeat_age_seconds: 'gauge',
   scantor_node_disk_free_bytes: 'gauge',
   scantor_node_workers_capacity: 'gauge',
+  ...Object.fromEntries(NODE_METRICS_FAMILIES.map((name) => [name, 'gauge'] as const)),
   scantor_rabbitmq_alarm: 'gauge',
   scantor_jobs: 'gauge',
   scantor_editors: 'gauge',
@@ -39,6 +56,15 @@ const CATALOGUE: Record<string, 'counter' | 'gauge' | 'histogram'> = {
   scantor_http_requests_total: 'counter',
   scantor_http_request_duration_seconds: 'histogram',
   scantor_registry_gc_last_success_timestamp_seconds: 'gauge',
+}
+
+/** The node metrics series of one node: family → value. */
+function nodeMetricsOf(samples: readonly MetricSample[], node: string): Record<string, number> {
+  return Object.fromEntries(
+    samples
+      .filter((sample) => (NODE_METRICS_FAMILIES as readonly string[]).includes(sample.name) && sample.labels.node === node)
+      .map((sample) => [sample.name, sample.value]),
+  )
 }
 
 /** Route labels of requests that match no operation (server/services/metrics/http.ts). */
@@ -195,5 +221,68 @@ test.describe('GET /api/metrics', () => {
         .map((sample) => sample.labels.route!),
     )
     for (const label of routes) expect(templates.has(label), label).toBe(true)
+  })
+
+  test('exports the node metrics of the built-in node and remote-1', { tag: ['@PLAT-010'] }, async ({ adminApi }) => {
+    // Rates need a second sample and the network a ready metrics helper, so a fresh stack takes a few statuses.
+    const complete = (series: Record<string, number>) =>
+      NODE_METRICS_FAMILIES.filter((name) => !name.startsWith('scantor_node_workers_')).every((name) => name in series)
+    let samples: MetricSample[] = []
+    await expect
+      .poll(
+        async () => {
+          samples = await scrapeMetrics(adminApi)
+          return ['builtin', 'remote-1'].filter((node) => complete(nodeMetricsOf(samples, node)))
+        },
+        { timeout: 90_000, intervals: [3000] },
+      )
+      .toEqual(['builtin', 'remote-1'])
+    for (const node of ['builtin', 'remote-1']) {
+      const series = nodeMetricsOf(samples, node)
+      expect(series.scantor_node_cpu_usage_ratio, node).toBeGreaterThanOrEqual(0)
+      expect(series.scantor_node_cpu_usage_ratio, node).toBeLessThanOrEqual(1)
+      expect(series.scantor_node_load1, node).toBeGreaterThanOrEqual(0)
+      expect(series.scantor_node_memory_total_bytes, node).toBeGreaterThan(0)
+      expect(series.scantor_node_memory_available_bytes, node).toBeLessThanOrEqual(series.scantor_node_memory_total_bytes!)
+      expect(series.scantor_node_disk_total_bytes, node).toBeGreaterThan(0)
+      for (const name of NODE_METRICS_FAMILIES) if (name in series) expect(series[name], `${node} ${name}`).toBeGreaterThanOrEqual(0)
+    }
+    // One series per node: the label is the node name only.
+    for (const sample of samples.filter((candidate) => (NODE_METRICS_FAMILIES as readonly string[]).includes(candidate.name))) {
+      expect(Object.keys(sample.labels), sample.name).toEqual(['node'])
+    }
+  })
+
+  test('the node metrics gauges carry what an online node reported, only the values it measured', { tag: ['@PLAT-011'] }, async ({ adminApi, openapi }) => {
+    const nodes = new NodeTracker(adminApi, openapi)
+    try {
+      // A daemon without a metrics helper sends no network section.
+      const fake = await nodes.fake({ metrics: { network: undefined, workers: { count: 2, cpuCores: 1.5, memoryBytes: 3 * GIB } } })
+      await fake.online()
+      await expect
+        .poll(async () => nodeMetricsOf(await scrapeMetrics(adminApi), fake.name), { timeout: 30_000 })
+        .toEqual({
+          scantor_node_cpu_usage_ratio: 0.25,
+          scantor_node_load1: 1.5,
+          scantor_node_memory_total_bytes: 16 * GIB,
+          scantor_node_memory_available_bytes: 12 * GIB,
+          scantor_node_disk_total_bytes: 200 * GIB,
+          scantor_node_workers_cpu_cores: 1.5,
+          scantor_node_workers_memory_bytes: 3 * GIB,
+        })
+
+      // An invalid report is stored as null: the node is still online, but its gauges are gone.
+      await fake.stopHeartbeat()
+      ok(await fake.daemon.status(fake.reportedInfo, [], { metrics: { cpu: { usage: 'high' } } }), 'postNodeStatus')
+      expect(nodeMetricsOf(await scrapeMetrics(adminApi), fake.name)).toEqual({})
+      await fake.setMetrics({ cpu: { cores: 8, usage: 0.5 } })
+      expect(nodeMetricsOf(await scrapeMetrics(adminApi), fake.name)).toMatchObject({ scantor_node_cpu_usage_ratio: 0.5 })
+
+      // A deleted node has no series.
+      await fake.dispose()
+      expect(nodeMetricsOf(await scrapeMetrics(adminApi), fake.name)).toEqual({})
+    } finally {
+      await nodes.dispose()
+    }
   })
 })

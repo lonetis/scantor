@@ -289,8 +289,19 @@ const CANONICAL_NAMES = [
   'Add opt-out',
   'Edit opt-out',
   'Remove opt-out',
+  'Export opt-outs',
+  'Import opt-outs',
   'Refresh domains and AS numbers',
   'Check target',
+  'Zoom in',
+  'Zoom out',
+  'Fit view',
+  'Arrange nodes',
+  'Allocate scan',
+  'Cordon',
+  'Edit node',
+  'Edit overrides',
+  'Open details',
 ]
 
 /** The row menu of a request or an opt-out: the button of its row whose name is "… actions for <target>". */
@@ -577,7 +588,7 @@ test.describe('dashboard accessibility', () => {
       await groupForm.getByRole('button', { name: 'Cancel', exact: true }).click()
 
       const nodeMenu = admin.getByRole('button', { name: `Node actions for ${created.node.name}` })
-      await open(admin, '/admin/nodes', () => expect(nodeMenu).toBeVisible({ timeout: 20_000 }), 'admin')
+      await open(admin, '/admin/nodes?view=table', () => expect(nodeMenu).toBeVisible({ timeout: 20_000 }), 'admin')
       await nodeMenu.click()
       for (const item of await admin.getByRole('menuitem').allTextContents()) names.add(item.trim())
       await admin.keyboard.press('Escape')
@@ -694,6 +705,8 @@ test.describe('dashboard accessibility', () => {
       'disclaimer-preview',
       'opt-out-enforcement',
       'opt-out-request',
+      'node-canvas',
+      'node-metrics',
     ]
     expect(documented.filter((id) => !ids.has(id))).toEqual([])
   })

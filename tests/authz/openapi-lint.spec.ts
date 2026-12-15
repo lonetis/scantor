@@ -75,6 +75,7 @@ const DESTRUCTIVE = [
   'cancelScriptRun',
   'cancelTestRun',
   'createOptOut',
+  'importOptOuts',
   'moveCredential',
   'moveScan',
   'moveScript',
@@ -83,6 +84,7 @@ const DESTRUCTIVE = [
   'rotateNodeToken',
   'updateDisclaimer',
   'updateOptOut',
+  'updateScanNodeAllocations',
 ]
 /** Scopes whose credentials an MCP tool call can never carry: their operations are no tools (docs/mcp.md §5). */
 const MACHINE_SCOPES = ['node', 'worker', 'setup', 'tools', 'scriptRun']

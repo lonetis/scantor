@@ -1,17 +1,27 @@
 import { readFileSync } from 'node:fs'
 import { BlockList, isIPv6 } from 'node:net'
 import { join } from 'node:path'
-import type { DaemonConfigSource, DaemonConfigTree, DaemonConfigValues, DaemonDnsConfig, NodeOptOutReport, NodeResolverReport } from '#shared/types/nodes'
+import type {
+  DaemonConfigSource,
+  DaemonConfigTree,
+  DaemonConfigValues,
+  DaemonDnsConfig,
+  NodeMetrics,
+  NodeOptOutReport,
+  NodeResolverReport,
+  WorkerMetrics,
+} from '#shared/types/nodes'
 import { env } from './env'
 
-// What a fake node daemon reports besides its capacity (docs/nodes.md §6.11, §6.12, §9.4; docs/api.md §7.1, §7.3): the
-// state of its node resolver (`info.resolver`), its opt-out table (`info.optOut`) and its daemon configuration
-// (`daemonConfig`), and how it applies the
+// What a fake node daemon reports besides its capacity (docs/nodes.md §6.11, §6.12, §6.13, §9.4; docs/api.md §7.1,
+// §7.3): the state of its node resolver (`info.resolver`), its opt-out table (`info.optOut`), its daemon configuration
+// (`daemonConfig`), and, in a status only, its node metrics (`metrics`) and the usage of its workers
+// (`workerMetrics`), and how it applies the
 // daemon overrides of an assignments response, as the real daemon does: the environment with the override values
 // applied, no comparison of revisions, keys this daemon does not know or may not change and servers inside its
 // SCANTOR_NODE_EGRESS_DENY rejected with a message. Its report keeps the daemon's caps (DAEMON_REPORT_CAPS), so it is
 // a report a real daemon could send. The fake nodes of helpers/api-platform-nodes.ts and helpers/e2e-runtime-nodes.ts
-// report these when a test asks for it; otherwise they behave like a daemon older than both features.
+// report these when a test asks for it; otherwise they behave like a daemon older than these features.
 
 /** One overridable key of schemas/daemon-overrides.json. */
 export interface DaemonOverrideKey {
@@ -326,6 +336,62 @@ export function fakeOptOutReport(overrides: Partial<NodeOptOutReport> = {}): Nod
     error: null,
     networks: ['scantor-workers'],
     since: new Date().toISOString(),
+    ...overrides,
+  }
+}
+
+/** The node metrics of a status (`metrics`, docs/api.md §7.3, docs/nodes.md §6.13) as a daemon sends them. */
+export type NodeMetricsReport = Omit<NodeMetrics, 'receivedAt'> & { v: number }
+
+/** One entry of `workerMetrics` of a status: the usage of one running worker container. */
+export type WorkerMetricsReport = WorkerMetrics & { workerId: string }
+
+const GIB = 1024 * MIB
+
+/**
+ * A node metrics report with every section, sampled now, with the given fields replaced (a section set to undefined is
+ * left out, as by a daemon that did not measure it). Its numbers survive the orchestrator's parsing unchanged: whole
+ * bytes, ratios within [0, 1].
+ */
+export function fakeMetricsReport(overrides: Partial<NodeMetricsReport> = {}): NodeMetricsReport {
+  return {
+    v: 1,
+    at: new Date().toISOString(),
+    windowMs: 10_000,
+    cpu: { cores: 8, usage: 0.25, user: 0.18, system: 0.05, iowait: 0.02, steal: 0 },
+    load: { load1: 1.5, load5: 1.25, load15: 1 },
+    memory: { totalBytes: 16 * GIB, availableBytes: 12 * GIB, usedBytes: 4 * GIB, swapTotalBytes: 2 * GIB, swapUsedBytes: 0 },
+    disk: { totalBytes: 200 * GIB, freeBytes: 120 * GIB, availBytes: 110 * GIB },
+    network: { rxBytesPerSec: 125_000, txBytesPerSec: 62_500, interfaces: [{ name: 'eth0', default: true, rxBytesPerSec: 125_000, txBytesPerSec: 62_500 }] },
+    // An idle node: the daemon sends no sum that is zero (the master reads them as 0 with count 0).
+    workers: { count: 0 },
+    helper: { state: 'ready' },
+    ...overrides,
+  }
+}
+
+/** `Node.metrics` of a stored report (docs/api.md §2): the report without its version, `receivedAt` added by the master. */
+export function representedMetrics(report: NodeMetricsReport): Omit<NodeMetrics, 'receivedAt'> {
+  const { v: _version, ...rest } = report
+  // With no worker sampled the master stores every sum of `workers` as 0 (docs/api.md §7.3).
+  const workers =
+    rest.workers?.count === 0
+      ? { cpuCores: 0, memoryBytes: 0, rxBytesPerSec: 0, txBytesPerSec: 0, ...rest.workers }
+      : rest.workers
+  return JSON.parse(JSON.stringify({ ...rest, workers, at: new Date(report.at).toISOString() })) as Omit<NodeMetrics, 'receivedAt'>
+}
+
+/** The usage of one worker container sampled now, with the given fields replaced. */
+export function fakeWorkerMetrics(workerId: string, overrides: Partial<WorkerMetrics> = {}): WorkerMetricsReport {
+  return {
+    workerId,
+    at: new Date().toISOString(),
+    cpuCores: 0.5,
+    memoryBytes: 128 * MIB,
+    memoryLimitBytes: 512 * MIB,
+    rxBytesPerSec: 2048,
+    txBytesPerSec: 1024,
+    pids: 12,
     ...overrides,
   }
 }

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Page } from '#shared/types/common'
 import type { Event } from '#shared/types/events'
-import type { Node } from '#shared/types/nodes'
+import type { Node, NodeOverview, NodeOverviewNode } from '#shared/types/nodes'
 import type { Worker } from '#shared/types/workers'
 import { ok, type ApiClient } from '../helpers/api-client'
 import { withPlatformScans, withPlatformTasks } from '../helpers/api-platform-cleanup'
@@ -16,7 +16,9 @@ import {
   type AssignmentsResponse,
 } from '../helpers/api-platform-nodes'
 import { stackEnv } from '../helpers/docker'
+import { fakeWorkerMetrics, representedMetrics, type WorkerMetricsReport } from '../helpers/fake-daemon'
 import { stackKeys } from '../helpers/keys'
+import { SMALL_SETTINGS } from '../helpers/scans'
 import { withLazyTenant, withPlatformAdmin, withWorkerTenant } from '../helpers/api-platform-tenant'
 import type { UploadedTask } from '../helpers/tasks'
 import { expect, test as base, unique } from '../fixtures'
@@ -70,6 +72,23 @@ async function nodeEvents(adminApi: ApiClient, nodeId: string, query: Record<str
 
 async function scanWorkers(api: ApiClient, scanId: string): Promise<Worker[]> {
   return ok(await api.listScanWorkers(scanId), 'listScanWorkers').items
+}
+
+async function nodeOverview(adminApi: ApiClient): Promise<NodeOverview> {
+  return ok(await adminApi.call<NodeOverview>('getNodeOverview'), 'getNodeOverview')
+}
+
+/** The overview entry of one node. */
+async function overviewOf(adminApi: ApiClient, nodeId: string): Promise<NodeOverviewNode> {
+  const entry = (await nodeOverview(adminApi)).nodes.find((candidate) => candidate.node.id === nodeId)
+  if (!entry) throw new Error(`node ${nodeId} is missing from the node overview`)
+  return entry
+}
+
+/** A worker's usage as the overview shows it: the reported sample without its worker id. */
+function shownUsage(sample: WorkerMetricsReport): Record<string, unknown> {
+  const { workerId: _workerId, ...usage } = sample
+  return usage
 }
 
 test.describe('hello', () => {
@@ -498,6 +517,92 @@ test.describe('node detail', () => {
       expect(missing.status).toBe(404)
       const denied = await api.call('listNodeEvents', { path: { nodeId: fake.id } })
       expect(denied.status).toBe(403)
+    },
+  )
+})
+
+test.describe('node overview', () => {
+  test(
+    'the overview lists a node’s workers by scan and role with the usage its daemon reported, and only its own',
+    { tag: ['@NODE-056'] },
+    async ({ adminApi, echo, nodes, scans }) => {
+      const owner = await nodes.fake({ metrics: {} })
+      const stranger = await nodes.fake()
+      await owner.online()
+      await stranger.online()
+      const scan = await scans.start({ name: unique('overview'), revision: echo.revision.id, settings: settingsOn(owner) })
+      const { scheduler, runners } = await owner.waitForScanWorkers(scan.id)
+      const runner = runners[0]!
+      owner.reportRunning(scheduler, runner)
+
+      // The stranger reports the owner's runner: ignored. The owner reports both of its workers.
+      ok(await stranger.daemon.status(stranger.reportedInfo, [], { workerMetrics: [fakeWorkerMetrics(runner.workerId, { cpuCores: 3 })] }), 'postNodeStatus')
+      const usage = new Map([
+        [runner.workerId, fakeWorkerMetrics(runner.workerId, { cpuCores: 0.75 })],
+        [scheduler.workerId, fakeWorkerMetrics(scheduler.workerId, { cpuCores: 0.05, memoryBytes: 32 * MIB, pids: 3 })],
+      ])
+      await owner.setWorkerMetrics([...usage.values()])
+
+      const entry = await overviewOf(adminApi, owner.id)
+      expect(entry.node.metrics).toEqual({ ...representedMetrics(owner.metrics!), receivedAt: expect.any(String) })
+      expect(entry.node.activeWorkers).toBe(2)
+      // By scan, then role (runners before schedulers), then creation.
+      expect(entry.workers.map((worker) => [worker.id, worker.scanId, worker.role])).toEqual([
+        [runner.workerId, scan.id, 'runner'],
+        [scheduler.workerId, scan.id, 'scheduler'],
+      ])
+      for (const worker of entry.workers) {
+        expect(worker.metrics, worker.role).toEqual(shownUsage(usage.get(worker.id)!))
+        expect(worker.processes.desired, worker.role).toBeGreaterThanOrEqual(1)
+      }
+      expect(entry.workersOmitted).toBe(0)
+      expect(entry.scans).toEqual([
+        { id: scan.id, name: scan.name, state: expect.stringMatching(/^(creating|running)$/), workers: 1, runners: 1, schedulers: 1, allocation: null },
+      ])
+      expect(await overviewOf(adminApi, stranger.id)).toMatchObject({ workers: [], workersOmitted: 0, scans: [] })
+
+      // An invalid list never fails the status; it drops the node's worker usage.
+      await owner.stopHeartbeat()
+      const invalid = await owner.daemon.status(owner.reportedInfo, [...owner.reports.values()], {
+        workerMetrics: [{ workerId: runner.workerId, cpuCores: -1 }],
+      })
+      expect(invalid.status, JSON.stringify(invalid.body)).toBe(200)
+      const dropped = await overviewOf(adminApi, owner.id)
+      expect(dropped.node.state).toBe('online')
+      expect(dropped.workers.map((worker) => [worker.id, worker.metrics])).toEqual([
+        [runner.workerId, null],
+        [scheduler.workerId, null],
+      ])
+    },
+  )
+
+  test(
+    'the overview counts the workers of active scans that wait for placement, per scan and pending reason',
+    { tag: ['@NODE-057'] },
+    async ({ adminApi, api, echo, scans }) => {
+      // No node is in this pool: the scheduler and the runner wait with selectorMismatch.
+      const scan = await scans.start({
+        name: unique('overview-pending'),
+        revision: echo.revision.id,
+        settings: { ...SMALL_SETTINGS, nodeSelector: { pool: unique('pool-nowhere'), labels: {} } },
+      })
+      const pendingOf = async () => (await nodeOverview(adminApi)).pending.scans.find((candidate) => candidate.id === scan.id) ?? null
+      await expect
+        .poll(pendingOf, { timeout: 60_000, intervals: [2000] })
+        .toEqual({ id: scan.id, name: scan.name, workers: 2, reasons: { selectorMismatch: 2 } })
+      const overview = await nodeOverview(adminApi)
+      expect(overview.pending.workers).toBe(overview.pending.scans.reduce((sum, candidate) => sum + candidate.workers, 0))
+      expect(overview.pending.workers).toBeGreaterThanOrEqual(2)
+      // Pending workers sit on no node.
+      for (const entry of overview.nodes)
+        expect(
+          entry.workers.map((worker) => worker.scanId),
+          entry.node.name,
+        ).not.toContain(scan.id)
+
+      // A cancelled scan's workers no longer wait.
+      ok(await api.cancelScan(scan.id), 'cancelScan')
+      await expect.poll(pendingOf, { timeout: 60_000, intervals: [2000] }).toBeNull()
     },
   )
 })

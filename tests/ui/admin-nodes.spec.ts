@@ -130,7 +130,7 @@ test.describe('nodes table', () => {
         ok(await adminApi.call('revokeNodeToken', { path: { nodeId: b.node.id } }), 'revokeNodeToken')
         const builtin = await builtinNode(adminApi)
 
-        await openPage(page, '/admin/nodes')
+        await openPage(page, '/admin/nodes?view=table')
         for (const header of ['Name', 'State', 'Pool', 'Labels', 'Arch', 'CPUs', 'Memory', 'Free disk', 'Workers', 'DinD', 'Version', 'Last seen']) {
           await expect(page.getByLabel('Nodes', { exact: true }).getByRole('columnheader', { name: header, exact: true })).toBeVisible()
         }
@@ -211,7 +211,7 @@ test.describe('nodes table', () => {
     async ({ page, adminApi }) => {
       const builtin = await builtinNode(adminApi)
       await patchBuiltinWarnings(page, builtin.id)
-      await openPage(page, '/admin/nodes')
+      await openPage(page, '/admin/nodes?view=table')
       const row = nodeRow(page, builtin.id)
       const egress = row.locator(`[aria-label="${builtin.name}: Egress deny list not applied"]`)
       const network = row.locator(`[aria-label="${builtin.name}: Network not isolated"]`)
@@ -239,7 +239,7 @@ test.describe('adding a node', () => {
       const name = unique('added')
       const pool = unique('pool')
       try {
-        await openPage(page, '/admin/nodes')
+        await openPage(page, '/admin/nodes?view=table')
         await page.getByRole('button', { name: 'Add node' }).click()
         const form = page.getByRole('dialog', { name: 'Add node' })
         await expect(form).toContainText('Add only machines you trust like the master.')
@@ -313,7 +313,7 @@ test.describe('adding a node', () => {
     const taken = unique('taken')
     try {
       await createNode(adminApi, { name: taken, pool: unique('pool') })
-      await openPage(page, '/admin/nodes')
+      await openPage(page, '/admin/nodes?view=table')
       await page.getByRole('button', { name: 'Add node' }).click()
       const form = page.getByRole('dialog', { name: 'Add node' })
       const nameInput = form.getByRole('textbox', { name: 'Name' })
@@ -358,7 +358,7 @@ test.describe('node actions', () => {
     const pool = unique('pool')
     try {
       const { node } = await createNode(adminApi, { name, pool, labels: { zone: 'a' } })
-      await openPage(page, '/admin/nodes')
+      await openPage(page, '/admin/nodes?view=table')
       await filterByPool(page, pool, 1)
       const row = nodeRow(page, node.id)
       await expect(row).toBeVisible()
@@ -419,7 +419,7 @@ test.describe('node actions', () => {
     try {
       const created = await createNode(adminApi, { name, pool })
       const nodeId = created.node.id
-      await openPage(page, '/admin/nodes')
+      await openPage(page, '/admin/nodes?view=table')
       await filterByPool(page, pool, 1)
       const row = nodeRow(page, nodeId)
       await expect(row.locator('[data-state="pending"]')).toBeVisible()
@@ -468,7 +468,7 @@ test.describe('node actions', () => {
 
   test('rotate, revoke and delete are disabled for the built-in node, and its menu says why', { tag: ['@UI-ADMIN-005'] }, async ({ page, adminApi }) => {
     const builtin = await builtinNode(adminApi)
-    await openPage(page, '/admin/nodes')
+    await openPage(page, '/admin/nodes?view=table')
     const menu = await openActions(page, builtin.name)
     // The explanation is a label above the actions (docs/ui.md §5.15): the button's tooltip is its name.
     await expect(menu.getByText(BUILTIN_HINT, { exact: true })).toBeVisible()
@@ -490,7 +490,7 @@ test.describe('node actions', () => {
       const { node } = await createNode(adminApi, { name, pool })
       // The list polls every 10 s; the fake clock runs the next poll at once.
       await page.clock.install()
-      await openPage(page, '/admin/nodes')
+      await openPage(page, '/admin/nodes?view=table')
       await filterByPool(page, pool, 1)
       await openActions(page, name)
       const other = await createNode(adminApi, { name: inserted, pool })
@@ -690,7 +690,7 @@ test.describe('node resolver and daemon configuration', () => {
         const failing = await nodes.fake({ resolver: { state: 'failed', error: 'bindInUse', upstreamOk: false, stats: null } })
         await failing.online()
         await waitForNode(adminApi, failing.id, 'a failed resolver', (node) => node.info?.resolver?.state === 'failed', 30_000)
-        await openPage(page, '/admin/nodes')
+        await openPage(page, '/admin/nodes?view=table')
         await filterByPool(page, failing.pool, 1)
         await expect(nodeRow(page, failing.id).locator(`[aria-label^="${failing.name}: Node resolver"]`)).toBeVisible()
       } finally {

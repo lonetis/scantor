@@ -3,7 +3,7 @@ import type { IncomingHttpHeaders } from 'node:http'
 import { join } from 'node:path'
 import type { JobRef, Page } from '#shared/types/common'
 import type { Disclaimer, DisclaimerPreview } from '#shared/types/disclaimer'
-import type { OptOut, OptOutBlocklist, OptOutCheck, OptOutRequest } from '#shared/types/opt-outs'
+import type { OptOut, OptOutBlocklist, OptOutCheck, OptOutExportFile, OptOutImportResult, OptOutRequest } from '#shared/types/opt-outs'
 import { ApiError, ok, type ApiClient, type ApiResponse, type QueryParams } from './api-client'
 import { rawRequest, stackValue, type RawRequestOptions, type RawResponse } from './api-auth'
 import { apiErrorOf, waitFor } from './api-scans'
@@ -77,6 +77,9 @@ export const deleteOptOut = (api: ApiClient, optOutId: string) => api.call('dele
 export const checkOptOut = (api: ApiClient, target: string) => api.call<OptOutCheck>('checkOptOut', { body: { target } })
 export const getOptOutBlocklist = (api: ApiClient, query: { prefixes?: boolean } = {}) => api.call<OptOutBlocklist>('getOptOutBlocklist', { query })
 export const refreshOptOuts = (api: ApiClient, body: { full?: boolean } = {}) => api.call<{ job: JobRef }>('refreshOptOuts', { body })
+/** exportOptOuts: the JSON export file (`body`), or with `format: 'text'` one value per line (`raw`). */
+export const exportOptOuts = (api: ApiClient, query: QueryParams = {}) => api.call<OptOutExportFile>('exportOptOuts', { query })
+export const importOptOuts = (api: ApiClient, body: unknown) => api.call<OptOutImportResult>('importOptOuts', { body })
 
 export const listOptOutRequests = (api: ApiClient, query: QueryParams = {}) => api.call<Page<OptOutRequest>>('listOptOutRequests', { query })
 export const getOptOutRequest = (api: ApiClient, optOutRequestId: string) => api.call<OptOutRequest>('getOptOutRequest', { path: { optOutRequestId } })
@@ -102,6 +105,14 @@ export async function mustCreateOptOut(api: ApiClient, cleanup: OptOutCleanup, b
   const response = await createOptOut(api, body)
   if (response.status === 201) cleanup.optOut(response.body.id)
   if (response.status !== 201) throw new ApiError(`createOptOut ${JSON.stringify(body)}`, response)
+  return response.body
+}
+
+/** Imports opt-outs that must be imported (200) and registers every opt-out of the answer with `cleanup`. */
+export async function mustImportOptOuts(api: ApiClient, cleanup: OptOutCleanup, body: Record<string, unknown>): Promise<OptOutImportResult> {
+  const response = await importOptOuts(api, body)
+  if (response.status !== 200) throw new ApiError(`importOptOuts ${JSON.stringify(body).slice(0, 500)}`, response)
+  cleanup.imported(response.body)
   return response.body
 }
 
@@ -220,6 +231,11 @@ export class OptOutCleanup {
   /** Registers the opt-outs an approval created or matched. */
   approved(request: Pick<OptOutRequest, 'optOutIds'>): void {
     for (const id of request.optOutIds) this.optOuts.add(id)
+  }
+
+  /** Registers the opt-outs an import created or matched (every item of its answer). */
+  imported(result: Pick<OptOutImportResult, 'items'>): void {
+    for (const item of result.items) this.optOuts.add(item.id)
   }
 
   /** Deletes everything registered: the opt-outs first, then the requests. Throws the first error after trying all. */

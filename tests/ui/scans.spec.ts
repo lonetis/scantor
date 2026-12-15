@@ -1,10 +1,11 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Locator, Page, Request } from '@playwright/test'
+import type { Node } from '#shared/types/nodes'
 import type { Revision } from '#shared/types/revisions'
 import type { Scan } from '#shared/types/scans'
 import { expect, test, unique } from '../fixtures'
-import { ok } from '../helpers/api-client'
+import { ok, type ApiClient } from '../helpers/api-client'
 import { exampleTaskDir, packTask, publishAndWait, waitForRevision } from '../helpers/tasks'
 import {
   PENDING_SETTINGS,
@@ -14,6 +15,7 @@ import {
   deleteOwnScans,
   expectAfterRefresh,
   failWithApiError,
+  fillNumber,
   formSection,
   formValue,
   gotoApp,
@@ -325,6 +327,149 @@ test.describe('new scan form for admins', () => {
   })
 })
 
+test.describe('node allocations for admins', () => {
+  test.use({ role: 'admin' })
+
+  /** Nodes that never join (no worker is ever placed on them), deleted after the test. */
+  async function unjoinedNode(adminApi: ApiClient, created: Node[], prefix: string, pool: string): Promise<Node> {
+    const node = ok(await adminApi.createNode({ name: unique(prefix), pool }), 'createNode').node
+    created.push(node)
+    return node
+  }
+
+  test(
+    'admins edit the node allocations of a scan in a dialog; the settings card, the scale dialog and the pending reasons follow',
+    { tag: ['@UI-SCAN-034', '@UI-SCAN-035'] },
+    async ({ page, adminApi, user, openapi }) => {
+      const throws = await sharedTask(user, openapi, 'throws')
+      const pool = unique('ui-alloc')
+      const created: Node[] = []
+      try {
+        const a = await unjoinedNode(adminApi, created, 'ui-alloc-a', pool)
+        const b = await unjoinedNode(adminApi, created, 'ui-alloc-b', pool)
+        const elsewhere = await unjoinedNode(adminApi, created, 'ui-alloc-other', unique('ui-alloc-other'))
+        // A scan of the tenant in the pool of the nodes: it runs, and its workers wait because no node is online.
+        const scan = await startOwnScan(user, openapi, {
+          revision: throws.revision.id,
+          name: unique('alloc-scan'),
+          settings: { workers: 2, processes: 1, resources: { cpus: 0.25, memoryMiB: 256 }, nodeSelector: { pool } },
+        })
+        await openScanPage(page, scan.id)
+        await control(page, 'Node allocations').click()
+        const dialog = page.getByRole('dialog', { name: `Node allocations of ${scan.name}` })
+        await expect(dialog.getByText('0 of 2 workers allocated; 2 floating', { exact: true })).toBeVisible()
+        await expect(dialog.getByRole('spinbutton', { name: 'Runner workers' })).toHaveValue('2')
+
+        // Two rows: two workers kept on one node, none on the other; a node of another pool cannot be chosen.
+        await dialog.getByRole('button', { name: 'Add node allocation' }).click()
+        await selectMenu(dialog, 'Node of node allocation 1').click()
+        await expect(page.getByRole('option').filter({ hasText: elsewhere.name })).toHaveAttribute('data-disabled', '')
+        await page.getByRole('option').filter({ hasText: a.name }).click()
+        await fillNumber(dialog.getByRole('spinbutton', { name: `Allocated workers on ${a.name}` }), '2', dialog)
+        await dialog.getByRole('button', { name: 'Add node allocation' }).click()
+        await selectMenu(dialog, 'Node of node allocation 2').click()
+        await expect(page.getByRole('option').filter({ hasText: a.name })).toHaveAttribute('data-disabled', '')
+        await page.getByRole('option').filter({ hasText: b.name }).click()
+        await fillNumber(dialog.getByRole('spinbutton', { name: `Scan node limit on ${b.name}` }), '0', dialog)
+        await expect(dialog.getByText('2 of 2 workers allocated; 0 floating', { exact: true })).toBeVisible()
+
+        const patch = page.waitForRequest(
+          (request) => request.method() === 'PATCH' && new URL(request.url()).pathname === `/api/scans/${scan.id}/node-allocations`,
+        )
+        await dialog.getByRole('button', { name: 'Save node allocations' }).click()
+        expect((await patch).postDataJSON()).toEqual({
+          nodes: [
+            { nodeId: a.id, workers: 2 },
+            { nodeId: b.id, maxWorkers: 0 },
+          ],
+          replace: true,
+        })
+        await expectToast(page, 'Node allocations saved')
+        await expect(dialog).toHaveCount(0)
+        const byId = [
+          { node: a, text: `${a.name}: 2 workers` },
+          { node: b, text: `${b.name}: limit 0` },
+        ].sort((x, y) => (x.node.id < y.node.id ? -1 : 1))
+        expect(ok(await adminApi.getScan(scan.id), 'getScan').nodeAllocations.map((entry) => entry.nodeId)).toEqual(byId.map((entry) => entry.node.id))
+
+        // The settings card lists them with the floating rest.
+        const settingsList = page
+          .locator('section', { has: page.getByRole('heading', { name: 'Settings and configuration' }) })
+          .locator('dl')
+          .first()
+        const value = (label: string) => settingsList.locator('dt', { hasText: label }).locator('xpath=following-sibling::dd[1]')
+        await expect(value('Node allocations')).toHaveText(byId.map((entry) => entry.text).join('; '))
+        await expect(value('Floating workers')).toHaveText('0')
+
+        // The allocated runners wait for their (offline) node with their own pending reason.
+        await expectAfterRefresh(page, async () => {
+          await expect(page.getByTestId('condition-workersPending').getByRole('table', { name: 'Pending reasons' })).toContainText(
+            'The nodes the runners are allocated to cannot take them now',
+            { timeout: 2000 },
+          )
+        })
+
+        // The scale dialog starts at the allocated sum.
+        await control(page, 'Scale scan').click()
+        const scale = page.getByRole('dialog', { name: 'Scale scan' })
+        await expect(scale.getByText(/^2–\d+$/)).toBeVisible()
+        await expect(scale.getByText('At least 2: the node allocations keep that many runners on their nodes.')).toBeVisible()
+        await scale.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+        // Removing every row clears them.
+        await control(page, 'Node allocations').click()
+        for (const name of [a.name, b.name]) await dialog.getByRole('button', { name: `Remove node allocation of ${name}` }).click()
+        await dialog.getByRole('button', { name: 'Save node allocations' }).click()
+        await expectToast(page, 'None: all 2 workers float')
+        await expect(value('Node allocations')).toHaveCount(0)
+        expect(ok(await adminApi.getScan(scan.id), 'getScan').nodeAllocations).toEqual([])
+      } finally {
+        for (const node of created) await adminApi.deleteNode(node.id)
+      }
+    },
+  )
+
+  test(
+    'the new-scan form offers admins node allocations in its advanced settings and sends them with the scan',
+    { tag: ['@UI-SCAN-036'] },
+    async ({ page, adminApi, tasks, scans }) => {
+      // Admins start scans only on revisions of their own spaces: the echo example of the admin.
+      test.setTimeout(240_000)
+      const { task } = await tasks.example('echo')
+      const pool = unique('ui-alloc')
+      const created: Node[] = []
+      try {
+        const node = await unjoinedNode(adminApi, created, 'ui-alloc-new', pool)
+        await gotoApp(page, `/scans/new?revision=${task.id}@latest`)
+        await page.getByRole('button', { name: 'Advanced settings' }).click()
+        // The node is in another pool than the scan's (shared) until the pool is changed.
+        await page.getByLabel('Node pool', { exact: true }).fill(pool)
+        await page.getByRole('button', { name: 'Add node allocation' }).click()
+        await selectMenu(page, 'Node of node allocation 1').click()
+        await page.getByRole('option').filter({ hasText: node.name }).click()
+        const allocated = page.getByRole('spinbutton', { name: `Allocated workers on ${node.name}` })
+        await allocated.fill('1')
+        await allocated.blur()
+        await expect(page.getByText('1 of 1 worker allocated; 0 floating', { exact: true })).toBeVisible()
+
+        const request = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/scans')
+        await page.getByRole('button', { name: 'Start scan' }).click()
+        expect((await request).postDataJSON()).toMatchObject({ nodeAllocations: [{ nodeId: node.id, workers: 1 }], settings: { nodeSelector: { pool } } })
+        await page.waitForURL(/\/scans\/[0-9a-f-]{36}$/)
+        const scanId = new URL(page.url()).pathname.split('/').at(-1)!
+        scans.track(scanId)
+        const settingsList = page
+          .locator('section', { has: page.getByRole('heading', { name: 'Settings and configuration' }) })
+          .locator('dl')
+          .first()
+        await expect(settingsList.locator('dt', { hasText: 'Node allocations' }).locator('xpath=following-sibling::dd[1]')).toHaveText(`${node.name}: 1 worker`)
+      } finally {
+        for (const node of created) await adminApi.deleteNode(node.id)
+      }
+    },
+  )
+})
+
 test.describe('new scan form', () => {
   test(
     'the revision picker explains unknown tasks, missing and non-ready revisions',
@@ -447,7 +592,7 @@ test.describe('new scan form', () => {
 
   test(
     'scaling, advanced settings and the estimate with its confirmation; only changed settings are sent',
-    { tag: ['@UI-SCAN-008', '@UI-SCAN-009', '@UI-SCAN-010', '@UI-SCAN-011', '@UI-SCAN-012'] },
+    { tag: ['@UI-SCAN-008', '@UI-SCAN-009', '@UI-SCAN-010', '@UI-SCAN-011', '@UI-SCAN-012', '@UI-SCAN-036'] },
     async ({ page, api, user, openapi }) => {
       const sleep = await sharedTask(user, openapi, 'sleep')
       const defaults = sleep.revision.settingsDefaults
@@ -518,6 +663,8 @@ test.describe('new scan form', () => {
       await expect(page.getByRole('switch', { name: 'Backoff jitter' })).toBeChecked()
       await expect(page.getByText('Randomize retry delays', { exact: true })).toBeVisible()
       await expect(page.getByText('Node labels', { exact: true })).toBeVisible()
+      // Node allocations are for admins only.
+      await expect(page.getByRole('button', { name: 'Add node allocation' })).toHaveCount(0)
       await expect(page.getByLabel('Timeout per analysis (seconds)')).toHaveValue(String(Math.round(defaults.timeoutMs / 1000)))
       await page.getByLabel('Attempts per analysis').fill('5')
       await page.getByLabel('Attempts per analysis').blur()

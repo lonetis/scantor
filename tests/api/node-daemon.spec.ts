@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs'
 import type { ItemList, Page } from '#shared/types/common'
 import type { Event } from '#shared/types/events'
-import type { Node, NodeResolverReport } from '#shared/types/nodes'
+import type { Node, NodeMetricsHistory, NodeOverview, NodeResolverReport } from '#shared/types/nodes'
 import { ok, type ApiClient, type ApiResponse } from '../helpers/api-client'
 import { NodeTracker, type FakeNode } from '../helpers/api-platform-nodes'
-import { ENVIRONMENT_ONLY_SERVER, FAKE_RESOLVER_STATS, fakeResolverReport } from '../helpers/fake-daemon'
+import { ENVIRONMENT_ONLY_SERVER, FAKE_RESOLVER_STATS, fakeMetricsReport, fakeResolverReport, representedMetrics } from '../helpers/fake-daemon'
 import { withPlatformAdmin, withWorkerTenant } from '../helpers/api-platform-tenant'
 import { temporaryApiKey } from '../helpers/api-platform-users'
 import { scantor } from '../helpers/cli'
@@ -13,8 +13,8 @@ import { stackKeys } from '../helpers/keys'
 import { daemonConfigOf, deleteDaemonOverrides, getNode, patchDaemonOverrides, waitForNode, waitForOverridesApplied } from '../helpers/node-resolver'
 import { expect, test as base, unique } from '../fixtures'
 
-// What node daemons report about their node resolver and their configuration, and the daemon overrides of the admin
-// (docs/nodes.md §6.11, §6.12; docs/api.md §4.17, §7.1, §7.3). Fake daemons (helpers/api-platform-nodes.ts with
+// What node daemons report about their node resolver, their configuration and their node metrics, and the daemon
+// overrides of the admin (docs/nodes.md §6.11, §6.12, §6.13, §7.2; docs/api.md §4.17, §7.1, §7.3). Fake daemons (helpers/api-platform-nodes.ts with
 // helpers/fake-daemon.ts) report what a test needs and apply overrides like the real daemon; the built-in node and
 // remote-1 are only read (docs/testing.md §9 rule 4). Throwaway nodes with real daemons cover the daemon's side in
 // e2e/node-resolver.spec.ts.
@@ -34,6 +34,15 @@ const test = base.extend<{ nodes: NodeTracker }>({
 })
 
 test.describe.configure({ timeout: 180_000 })
+
+const GIB = 1024 * 1024 * 1024
+
+/** `10s`, `2s`, `0` → milliseconds (the stack's .env values). */
+function durationMs(value: string): number {
+  const match = /^(\d+)(ms|s|m|h)?$/.exec(value.trim())
+  if (!match) throw new Error(`not a duration: ${value}`)
+  return Number(match[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[(match[2] ?? 'ms') as 'ms' | 's' | 'm' | 'h']
+}
 
 async function nodeEvents(adminApi: ApiClient, nodeId: string, type: string): Promise<Event[]> {
   return ok(await adminApi.call<Page<Event>>('listNodeEvents', { path: { nodeId }, query: { type, limit: 100 } }), 'listNodeEvents').items
@@ -608,6 +617,143 @@ test.describe('daemon overrides', () => {
         expect(response.status).toBe(403)
         expect(response.body).toMatchObject({ error: { code: 'adminRequired' } })
       }
+    },
+  )
+})
+
+test.describe('node metrics', () => {
+  test(
+    'the node metrics of a status are stored on the node; an absent report keeps them, an invalid one is stored as null, an unknown helper section is dropped alone',
+    { tag: ['@NODE-053'] },
+    async ({ adminApi, nodes }) => {
+      const fake = await nodes.fake({ metrics: {} })
+      await fake.online()
+      // Hello carries no node metrics: the first status stores them, with the time the master received them.
+      const stored = await waitForNode(adminApi, fake.id, 'node metrics', (node) => node.metrics !== null, 30_000)
+      const expected = (report = fake.metrics!) => ({ ...representedMetrics(report), receivedAt: expect.any(String) })
+      expect(stored.metrics).toEqual(expected())
+      expect(Number.isNaN(Date.parse(stored.metrics!.receivedAt))).toBe(false)
+      expect(ok(await adminApi.listNodes(), 'listNodes').items.find((node) => node.id === fake.id)?.metrics).toEqual(expected())
+
+      // A status without them (an older daemon) and the hello of a restarted daemon keep the stored report.
+      await fake.stopHeartbeat()
+      expect((await fake.daemon.status(fake.reportedInfo, [])).status).toBe(200)
+      fake.daemon.restart()
+      ok(await fake.daemon.hello(fake.reportedInfo), 'nodeHello')
+      expect((await getNode(adminApi, fake.id)).metrics).toEqual(expected())
+
+      // Keys of a later daemon version are dropped, and sections the daemon did not measure stay absent.
+      const partial = fakeMetricsReport({ load: undefined, network: undefined, workers: undefined, helper: { state: 'disabled' } })
+      const future = { ...partial, gpu: { usage: 0.5 }, cpu: { ...partial.cpu, guest: 0.1 } }
+      ok(await fake.daemon.status(fake.reportedInfo, [], { metrics: future }), 'postNodeStatus')
+      const reduced = (await getNode(adminApi, fake.id)).metrics
+      expect(reduced).toEqual(expected(partial))
+      expect(reduced).not.toHaveProperty('network')
+
+      // A helper section the master does not understand (a later state, an error that is no code) drops only itself.
+      for (const helper of [{ state: 'exploded' }, { state: 'failed', error: 'Error response from daemon: conflict' }]) {
+        const report = fakeMetricsReport()
+        ok(await fake.daemon.status(fake.reportedInfo, [], { metrics: { ...report, helper } }), 'postNodeStatus')
+        const kept = (await getNode(adminApi, fake.id)).metrics
+        expect(kept, JSON.stringify(helper)).toEqual(expected({ ...report, helper: undefined }))
+        expect(kept, JSON.stringify(helper)).not.toHaveProperty('helper')
+      }
+
+      // An invalid or oversized report never fails the heartbeat: it is stored as null, and the next valid one again.
+      const valid = fakeMetricsReport()
+      const invalid: [string, unknown][] = [
+        ['a ratio that is not a number', { ...valid, cpu: { cores: 8, usage: 'high' } }],
+        ['a negative byte count', { ...valid, memory: { totalBytes: -1 } }],
+        ['an interface name outside the pattern', { ...valid, network: { interfaces: [{ name: 'eth0; reboot', default: true }] } }],
+        ['17 interfaces', { ...valid, network: { interfaces: Array.from({ length: 17 }, (_, i) => ({ name: `eth${i}`, default: false })) } }],
+        ['more than 64 KiB', { ...valid, notes: 'x'.repeat(70 * 1024) }],
+        ['not an object', 'cpu=0.5'],
+        ['null', null],
+      ]
+      for (const [what, metrics] of invalid) {
+        await fake.setMetrics()
+        expect((await getNode(adminApi, fake.id)).metrics, what).toEqual(expected())
+        const answer = await fake.daemon.status(fake.reportedInfo, [], { metrics })
+        expect(answer.status, `${what}: ${JSON.stringify(answer.body)}`).toBe(200)
+        const node = await getNode(adminApi, fake.id)
+        expect(node.metrics, what).toBeNull()
+        expect(node.state, what).toBe('online')
+      }
+    },
+  )
+
+  test(
+    'while an admin reads node metrics, status responses ask for the next report after the live interval',
+    { tag: ['@NODE-054'] },
+    async ({ adminApi, nodes }) => {
+      const stack = stackEnv()
+      const normal = durationMs(stack.SCANTOR_NODE_STATUS_INTERVAL!)
+      const live = durationMs(stack.SCANTOR_NODE_LIVE_STATUS_INTERVAL!)
+      const expected = live > 0 ? Math.min(live, normal) : normal
+      const fake = await nodes.fake()
+      // Hello always names the status interval; only status responses switch to the live interval.
+      expect((await fake.online()).config.statusIntervalMs).toBe(normal)
+      await fake.stopHeartbeat()
+
+      // Each of the two reads keeps the live interval on for a minute (parallel tests may have turned it on already).
+      const reads: [string, () => Promise<ApiResponse<unknown>>][] = [
+        ['getNodeOverview', () => adminApi.call<NodeOverview>('getNodeOverview')],
+        ['getNodeMetrics', () => adminApi.call<NodeMetricsHistory>('getNodeMetrics', { path: { nodeId: fake.id }, query: { window: '15m' } })],
+      ]
+      for (const [what, read] of reads) {
+        ok(await read(), what)
+        for (let n = 0; n < 2; n++) expect(ok(await fake.daemon.status(fake.reportedInfo, []), 'postNodeStatus').nextStatusMs, what).toBe(expected)
+      }
+      expect(ok(await adminApi.call<NodeOverview>('getNodeOverview'), 'getNodeOverview').statusIntervalMs).toBe(expected)
+    },
+  )
+
+  test(
+    'every new sample enters the node metrics history once; deleting the node deletes its history',
+    { tag: ['@NODE-055'] },
+    async ({ adminApi, docker, nodes }) => {
+      const samples = async (nodeId: string) =>
+        Number(await docker.mongosh(`print(db.nodeMetrics.countDocuments({ nodeId: ${JSON.stringify(nodeId)} }))`, { as: 'root' }))
+      const history = async (nodeId: string) =>
+        ok(await adminApi.call<NodeMetricsHistory>('getNodeMetrics', { path: { nodeId }, query: { window: '15m' } }), 'getNodeMetrics')
+      // Without usedBytes, the used memory is total − available; the used disk is total − free.
+      const fake = await nodes.fake({ metrics: { cpu: { cores: 8, usage: 0.2 }, memory: { totalBytes: 8 * GIB, availableBytes: 6 * GIB } } })
+      await fake.online()
+      await waitForNode(adminApi, fake.id, 'node metrics', (node) => node.metrics !== null, 30_000)
+
+      // The heartbeat repeats the same sample: it enters the history once.
+      await fake.report()
+      await fake.report()
+      expect(await samples(fake.id)).toBe(1)
+      expect((await history(fake.id)).items).toEqual([
+        {
+          at: expect.any(String),
+          cpuUsage: 0.2,
+          load1: 1.5,
+          memoryUsedBytes: 2 * GIB,
+          memoryTotalBytes: 8 * GIB,
+          diskUsedBytes: 80 * GIB,
+          diskTotalBytes: 200 * GIB,
+          rxBytesPerSec: 125_000,
+          txBytesPerSec: 62_500,
+          workersCpuCores: 0,
+          workersMemoryBytes: 0,
+          activeWorkers: 0,
+        },
+      ])
+
+      // A newer sample adds one; a sample older than the stored one (a late report) adds none.
+      await fake.setMetrics({ cpu: { cores: 8, usage: 0.6 } })
+      expect(await samples(fake.id)).toBe(2)
+      await fake.setMetrics({ at: new Date(Date.now() - 60_000).toISOString(), cpu: { cores: 8, usage: 0.9 } })
+      expect(await samples(fake.id)).toBe(2)
+      // Two samples in one time step are averaged.
+      expect([[0.2, 0.6], [0.4]]).toContainEqual((await history(fake.id)).items.map((point) => point.cpuUsage))
+      const overview = ok(await adminApi.call<NodeOverview>('getNodeOverview'), 'getNodeOverview')
+      expect([[0.2, 0.6], [0.4]]).toContainEqual(overview.nodes.find((entry) => entry.node.id === fake.id)!.history.map((point) => point.cpuUsage))
+
+      await fake.dispose()
+      expect(await samples(fake.id)).toBe(0)
     },
   )
 })

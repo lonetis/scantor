@@ -23,6 +23,8 @@ export interface StartScanBody {
   confirm?: boolean
   /** the scan's space: omitted = the revision's task's space, null = the caller's personal space, else a group id or name */
   group?: string | null
+  /** node allocations and scan node limits (admins only, docs/nodes.md §12.9) */
+  nodeAllocations?: { nodeId: string; workers?: number | null; maxWorkers?: number | null }[]
 }
 
 export async function startScan(api: ApiClient, body: StartScanBody): Promise<Scan> {

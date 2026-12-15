@@ -383,7 +383,17 @@ export function uiPages(world: UiWorld, tenant: UiTenant, node: Node, uiGroup: U
     { name: 'account', path: '/account', viewer: 'user', ready: (p) => button(p, 'Stop editor') },
     { name: 'access', path: '/account/access', viewer: 'user', ready: (p) => button(p, 'Create key') },
     { name: 'credentials', path: '/account/credentials', viewer: 'user', ready: (p) => heading(p, 'Git credentials') },
-    { name: 'nodes', path: '/admin/nodes', viewer: 'admin', ready: (p) => row(p, node.id) },
+    { name: 'nodes', path: '/admin/nodes?view=table', viewer: 'admin', ready: (p) => row(p, node.id) },
+    {
+      name: 'node canvas',
+      path: '/admin/nodes',
+      viewer: 'admin',
+      // vue-flow hides a card until it has measured it: the built-in node's card shows once the canvas is laid out.
+      ready: async (p) => {
+        await testId(p, 'node-canvas')
+        await expect(p.locator(`[data-node-id="${node.id}"]`).first()).toBeVisible({ timeout: SLOW })
+      },
+    },
     { name: 'node', path: `/admin/nodes/${node.id}`, viewer: 'admin', ready: (p) => heading(p, node.name) },
     // Any user row: the list is shared by every concurrent spec, so the tenant's own row may be on a later page.
     { name: 'users', path: '/admin/users', viewer: 'admin', ready: (p) => expect(p.locator('tr[data-row-id]').first()).toBeVisible({ timeout: SLOW }) },

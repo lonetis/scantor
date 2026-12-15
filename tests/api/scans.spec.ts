@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { Node } from '#shared/types/nodes'
 import type { Revision } from '#shared/types/revisions'
 import type { Scan, ScanSummary } from '#shared/types/scans'
 import type { Upload } from '#shared/types/uploads'
@@ -800,4 +801,278 @@ test.describe('transitions', () => {
     expect(retry.status).toBe(202)
     expect(apiErrorOf(await ops.retryFailed(failing.id), 409, 'invalidState').details).toMatchObject({ state: 'running', schedulingState: 'retrying' })
   })
+})
+
+test.describe('node allocations', () => {
+  /**
+   * Nodes created by the admin that never join (state `pending`, no reported platform), in `pool`, sorted by id like
+   * the scan's node allocations. A scan in their pool runs, but its workers stay pending (noNodes or nodeAllocation).
+   */
+  async function unjoinedNodes(adminApi: ApiClient, pools: string[]): Promise<Node[]> {
+    const nodes: Node[] = []
+    for (const pool of pools) nodes.push(ok(await adminApi.createNode({ name: unique('alloc-node'), pool }), 'createNode').node)
+    return nodes.sort((a, b) => (a.id < b.id ? -1 : 1))
+  }
+
+  async function deleteNodes(adminApi: ApiClient, nodes: Node[]): Promise<void> {
+    for (const node of nodes) {
+      const response = await adminApi.deleteNode(node.id)
+      if (response.status !== 204 && response.status !== 404) throw new Error(`deleteNode answered ${response.status}`)
+    }
+  }
+
+  const allocate = (client: ApiClient, scanId: string, body: Record<string, unknown>) =>
+    client.call<Scan>('updateScanNodeAllocations', { path: { scanId }, body })
+  const entry = (node: Node, workers: number | null, maxWorkers: number | null) => ({ nodeId: node.id, nodeName: node.name, workers, maxWorkers })
+  const settingsIn = (pool: string, workers: number) => ({ ...SMALL_SETTINGS, workers, nodeSelector: { pool } })
+  const issuesOf = (response: ApiResponse) =>
+    ((apiErrorOf(response, 400, 'validationFailed').details?.issues ?? []) as { path: string; message: string }[]).map(
+      (issue) => `${issue.path}: ${issue.message}`,
+    )
+
+  test(
+    'updateScanNodeAllocations merges per node, replaces the list, sets workers and writes an event; members read the allocations',
+    { tag: ['@SCAN-043'] },
+    async ({ api, adminApi, shared, scans }) => {
+      const { revision } = await shared.get('sleep')
+      const pool = unique('alloc')
+      const nodes = await unjoinedNodes(adminApi, [pool, pool, pool])
+      const [a, b, c] = nodes as [Node, Node, Node]
+      try {
+        const scan = await scans.start({ revision: revision.ref, settings: settingsIn(pool, 2) })
+        expect(scan.nodeAllocations).toEqual([])
+
+        // Merged per node and sorted by node id.
+        const first = ok(
+          await allocate(adminApi, scan.id, {
+            nodes: [
+              { nodeId: b.id, workers: 1 },
+              { nodeId: a.id, maxWorkers: 0 },
+            ],
+          }),
+          'updateScanNodeAllocations',
+        )
+        expect(first.nodeAllocations).toEqual([entry(a, null, 0), entry(b, 1, null)])
+        // Another node and the workers in the same request; omitted values keep the stored ones.
+        const second = ok(
+          await allocate(adminApi, scan.id, {
+            nodes: [
+              { nodeId: c.id, workers: 2, maxWorkers: 3 },
+              { nodeId: b.id, maxWorkers: 1 },
+            ],
+            workers: 3,
+          }),
+          'updateScanNodeAllocations',
+        )
+        expect(second.settings.workers).toBe(3)
+        expect(second.nodeAllocations).toEqual([entry(a, null, 0), entry(b, 1, 1), entry(c, 2, 3)])
+        // null removes a value; a node left without values is removed.
+        const third = ok(
+          await allocate(adminApi, scan.id, {
+            nodes: [
+              { nodeId: a.id, maxWorkers: null },
+              { nodeId: b.id, maxWorkers: null },
+            ],
+          }),
+          'updateScanNodeAllocations',
+        )
+        expect(third.nodeAllocations).toEqual([entry(b, 1, null), entry(c, 2, 3)])
+        // An unchanged result changes nothing and writes no event.
+        expect(ok(await allocate(adminApi, scan.id, { nodes: [{ nodeId: b.id, workers: 1 }] }), 'updateScanNodeAllocations').nodeAllocations).toEqual(
+          third.nodeAllocations,
+        )
+
+        // The member reads them, with the node names.
+        expect((await getScan(api, scan.id)).nodeAllocations).toEqual(third.nodeAllocations)
+
+        // replace: the named nodes become the whole list; an empty list clears it.
+        const replaced = ok(await allocate(adminApi, scan.id, { nodes: [{ nodeId: a.id, workers: 1 }], replace: true }), 'updateScanNodeAllocations')
+        expect(replaced.nodeAllocations).toEqual([entry(a, 1, null)])
+        const cleared = ok(await allocate(adminApi, scan.id, { nodes: [], replace: true }), 'updateScanNodeAllocations')
+        expect(cleared).toMatchObject({ nodeAllocations: [], settings: { workers: 3 } })
+
+        // One event per change, newest first.
+        const events = ok(await scanOps(api).events(scan.id, { type: 'scan.nodeAllocationsChanged' }), 'listScanEvents').items
+        expect(events.map((event) => event.data)).toEqual([
+          expect.objectContaining({ nodes: [], workers: 3 }),
+          expect.objectContaining({ nodes: [{ nodeId: a.id, workers: 1, maxWorkers: null }], workers: 3 }),
+          expect.objectContaining({
+            nodes: [
+              { nodeId: b.id, workers: 1, maxWorkers: null },
+              { nodeId: c.id, workers: 2, maxWorkers: 3 },
+            ],
+            workers: 3,
+          }),
+          expect.objectContaining({ workers: 3 }),
+          expect.objectContaining({
+            nodes: [
+              { nodeId: a.id, workers: null, maxWorkers: 0 },
+              { nodeId: b.id, workers: 1, maxWorkers: null },
+            ],
+            workers: 2,
+          }),
+        ])
+        // The change of the workers also wrote scan.scaled, as scaleScan does.
+        const scaled = ok(await scanOps(api).events(scan.id, { type: 'scan.scaled' }), 'listScanEvents').items
+        expect(scaled.map((event) => event.data)).toEqual([{ workers: 3, processes: SMALL_SETTINGS.processes }])
+      } finally {
+        await deleteNodes(adminApi, nodes)
+      }
+    },
+  )
+
+  test(
+    'node allocations are validated against the scan and its nodes; removals are never checked; terminal scans are refused',
+    { tag: ['@SCAN-044'] },
+    async ({ api, adminApi, shared, scans }) => {
+      const { revision } = await shared.get('sleep')
+      const limits = scanLimits()
+      const pool = unique('alloc')
+      const nodes = await unjoinedNodes(adminApi, [pool, unique('alloc-other')])
+      const inPool = nodes.find((node) => node.pool === pool)!
+      const elsewhere = nodes.find((node) => node.pool !== pool)!
+      try {
+        const scan = await scans.start({ revision: revision.ref, settings: settingsIn(pool, 2) })
+        const invalid: [string, Record<string, unknown>, string | RegExp][] = [
+          ['an unknown node', { nodes: [{ nodeId: randomUUID(), workers: 1 }] }, 'nodes.0.nodeId: node not found'],
+          ['a node of another pool', { nodes: [{ nodeId: elsewhere.id, workers: 1 }] }, 'nodes.0.nodeId: the node does not match the scan’s node selector'],
+          ['an allocation above the limit', { nodes: [{ nodeId: inPool.id, workers: 2, maxWorkers: 1 }] }, 'nodes.0.workers: must be at most maxWorkers'],
+          [
+            'a node named twice',
+            {
+              nodes: [
+                { nodeId: inPool.id, workers: 1 },
+                { nodeId: inPool.id.toUpperCase(), maxWorkers: 1 },
+              ],
+            },
+            'nodes.1.nodeId: duplicate node',
+          ],
+          [
+            'allocations above the workers',
+            { nodes: [{ nodeId: inPool.id, workers: 3 }] },
+            'nodes: the node allocations sum to 3 workers, more than the scan’s 2; raise workers in the same request',
+          ],
+          [
+            'workers below the allocations',
+            { nodes: [{ nodeId: inPool.id, workers: 2 }], workers: 1 },
+            'workers: must be at least the sum of the node allocations (2)',
+          ],
+          ['workers above the instance limit', { workers: limits.maxWorkersPerScan + 1 }, `workers: must be between 1 and ${limits.maxWorkersPerScan}`],
+          ['65 nodes', { nodes: Array.from({ length: 65 }, () => ({ nodeId: randomUUID(), maxWorkers: 0 })) }, /^nodes: .*64/],
+          ['an empty body', {}, ': nodes or workers is required'],
+          ['replace without nodes', { replace: true }, 'nodes: replace needs nodes (an empty list clears them)'],
+        ]
+        for (const [label, body, issue] of invalid) {
+          const issues = issuesOf(await allocate(adminApi, scan.id, body))
+          expect(
+            issues.some((text) => (typeof issue === 'string' ? text === issue : issue.test(text))),
+            `${label}: ${JSON.stringify(issues)}`,
+          ).toBe(true)
+        }
+        // Nothing changed and no event was written.
+        expect(await getScan(api, scan.id)).toMatchObject({ nodeAllocations: [], settings: { workers: 2 } })
+        expect(await eventTypes(api, scan.id, 'scan.nodeAllocationsChanged')).toEqual([])
+
+        // A node that left the scan's pool can still be removed: a removal is never checked.
+        ok(await allocate(adminApi, scan.id, { nodes: [{ nodeId: inPool.id, workers: 1 }] }), 'updateScanNodeAllocations')
+        ok(await adminApi.call<Node>('updateNode', { path: { nodeId: inPool.id }, body: { pool: unique('alloc-moved') } }), 'updateNode')
+        expect(issuesOf(await allocate(adminApi, scan.id, { nodes: [{ nodeId: inPool.id, maxWorkers: 1 }] }))).toContain(
+          'nodes.0.nodeId: the node does not match the scan’s node selector',
+        )
+        const removed = ok(await allocate(adminApi, scan.id, { nodes: [{ nodeId: inPool.id, workers: null }] }), 'updateScanNodeAllocations')
+        expect(removed.nodeAllocations).toEqual([])
+
+        // Only creating, running and paused scans have node allocations.
+        ok(await api.cancelScan(scan.id), 'cancelScan')
+        expect(apiErrorOf(await allocate(adminApi, scan.id, { workers: 3 }), 409, 'invalidState').details).toMatchObject({ state: 'cancelled' })
+      } finally {
+        await deleteNodes(adminApi, nodes)
+      }
+    },
+  )
+
+  test(
+    'members cannot set node allocations; scaleScan keeps the allocated sum and restartScan does not copy them',
+    { tag: ['@SCAN-045'] },
+    async ({ api, adminApi, shared, scans }) => {
+      const { revision } = await shared.get('sleep')
+      const pool = unique('alloc')
+      const nodes = await unjoinedNodes(adminApi, [pool])
+      const node = nodes[0]!
+      try {
+        // A member's start with node allocations: 403 before anything else, and no scan.
+        const name = unique('alloc-denied')
+        const denied = await tryStartScan(api, scans.track, {
+          revision: revision.ref,
+          name,
+          settings: settingsIn(pool, 2),
+          nodeAllocations: [{ nodeId: node.id, workers: 1 }],
+        })
+        apiErrorOf(denied, 403, 'adminRequired')
+        expect(ok(await api.listScans({ q: name }), 'listScans').items).toEqual([])
+
+        const scan = await scans.start({ revision: revision.ref, settings: settingsIn(pool, 2) })
+        apiErrorOf(await allocate(api, scan.id, { nodes: [{ nodeId: node.id, maxWorkers: 0 }] }), 403, 'adminRequired')
+        expect((await getScan(api, scan.id)).nodeAllocations).toEqual([])
+
+        // An admin allocates both workers; the member cannot scale below them, only above.
+        ok(await allocate(adminApi, scan.id, { nodes: [{ nodeId: node.id, workers: 2 }] }), 'updateScanNodeAllocations')
+        const ops = scanOps(api)
+        expect(issuesOf(await ops.scale(scan.id, { workers: 1 }))).toEqual(['workers: must be at least 2, the sum of the scan’s node allocations'])
+        expect(ok(await ops.scale(scan.id, { workers: 3 }), 'scaleScan').settings.workers).toBe(3)
+        expect(ok(await ops.scale(scan.id, { processes: 2 }), 'scaleScan')).toMatchObject({ settings: { workers: 3, processes: 2 } })
+
+        // A restart clones the scan without its node allocations.
+        const clone = ok(await ops.restart(scan.id, {}), 'restartScan')
+        scans.track(clone.id)
+        expect(clone).toMatchObject({ clonedFrom: scan.id, nodeAllocations: [] })
+        expect((await getScan(api, scan.id)).nodeAllocations).toEqual([entry(node, 2, null)])
+      } finally {
+        await deleteNodes(adminApi, nodes)
+      }
+    },
+  )
+
+  test(
+    'deleteNode removes the node from the node allocations of every scan, terminal ones included',
+    { tag: ['@SCAN-046'] },
+    async ({ api, adminApi, shared, scans }) => {
+      const { revision } = await shared.get('sleep')
+      const pool = unique('alloc')
+      const nodes = await unjoinedNodes(adminApi, [pool, pool])
+      const [gone, kept] = nodes as [Node, Node]
+      try {
+        const [active, finished] = await Promise.all([
+          scans.start({ revision: revision.ref, settings: settingsIn(pool, 2) }),
+          scans.start({ revision: revision.ref, settings: settingsIn(pool, 2) }),
+        ])
+        for (const scan of [active, finished]) {
+          ok(
+            await allocate(adminApi, scan.id, {
+              nodes: [
+                { nodeId: gone.id, workers: 1 },
+                { nodeId: kept.id, maxWorkers: 1 },
+              ],
+            }),
+            'updateScanNodeAllocations',
+          )
+        }
+        ok(await api.cancelScan(finished.id), 'cancelScan')
+
+        expect((await adminApi.deleteNode(gone.id)).status).toBe(204)
+        // A terminal scan loses the entry too: a retry of its failed analyses runs it again.
+        for (const scan of [active, finished]) {
+          expect((await getScan(api, scan.id)).nodeAllocations).toEqual([entry(kept, null, 1)])
+          const events = ok(await scanOps(api).events(scan.id, { type: 'scan.nodeAllocationsChanged' }), 'listScanEvents').items
+          expect(events).toHaveLength(2)
+          expect(events[0]).toMatchObject({
+            nodeId: gone.id,
+            data: { nodes: [{ nodeId: kept.id, workers: null, maxWorkers: 1 }], workers: 2, reason: 'nodeDeleted' },
+          })
+        }
+      } finally {
+        await deleteNodes(adminApi, nodes)
+      }
+    },
+  )
 })

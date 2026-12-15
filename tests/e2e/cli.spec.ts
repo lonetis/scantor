@@ -10,6 +10,8 @@ import { parse as parseYaml } from 'yaml'
 import type { Bundle } from '#shared/types/bundles'
 import type { Page as ListPage } from '#shared/types/common'
 import type { Group } from '#shared/types/groups'
+import type { OptOutExportFile, OptOutImportResult } from '#shared/types/opt-outs'
+import type { Node } from '#shared/types/nodes'
 import type { Scan, ScanSummary } from '#shared/types/scans'
 import type { Script, ScriptRun } from '#shared/types/scripts'
 import type { Task } from '#shared/types/tasks'
@@ -421,6 +423,88 @@ test.describe('scans and results', () => {
 
       await Promise.all([controls(), retryAndDelete()])
     })
+
+    test(
+      'scans allocate sets node allocations and scan node limits for admins, scans get shows them, and members are refused',
+      { tag: ['@CLI-026', '@CLI-027'] },
+      async ({ user, api, scans, shared, adminApi, openapi }) => {
+        const throws = await shared.example('throws')
+        const admin = await createAdminWithKey(adminApi, openapi, 'cli-alloc')
+        const pool = unique('cli-alloc')
+        // Nodes that never join: the scan runs, but its workers stay pending, so nothing is placed anywhere.
+        const nodes: Node[] = []
+        try {
+          for (const prefix of ['cli-alloc-a', 'cli-alloc-b']) nodes.push(ok(await adminApi.createNode({ name: unique(prefix), pool }), 'createNode').node)
+          const [a, b] = nodes as [Node, Node]
+          const settings = JSON.stringify({ resources: { cpus: 0.25, memoryMiB: 256 }, nodeSelector: { pool } })
+          const asAdmin = (args: string[]) => scantor(args, { token: admin.apiKey })
+          const asUser = (args: string[]) => scantor(args, { token: user.apiKey })
+
+          // A member's start with a node allocation is refused by the server: exit 2 and no scan.
+          const name = unique('cli-alloc-denied')
+          const denied = await asUser([
+            'scans',
+            'start',
+            throws.revision.ref,
+            '--name',
+            name,
+            '--settings',
+            settings,
+            '--node-allocation',
+            `${a.id}=1`,
+            '-o',
+            'json',
+          ])
+          expect(denied.exitCode, describeRun(denied)).toBe(2)
+          expect(errorJson(denied)).toMatchObject({ error: { code: 'adminRequired', exitCode: 2 } })
+          expect(ok(await api.listScans({ q: name }), 'listScans').items).toEqual([])
+
+          const scan = await startScanCli(user.apiKey, scans, [throws.revision.ref, '--settings', settings, '--workers', '2', '--scan-config', '{"end": 2}'])
+
+          // By node name and id, with the workers in the same change; the JSON output is the scan.
+          const set = await asAdmin(['scans', 'allocate', scan.id, '--node', `${a.name}=1`, '--limit', `${b.id}=0`, '--workers', '3', '-o', 'json'])
+          expect(set.exitCode, describeRun(set)).toBe(0)
+          const allocated = set.json as Scan
+          expect(allocated.settings.workers).toBe(3)
+          expect(allocated.nodeAllocations).toEqual(
+            [
+              { nodeId: a.id, nodeName: a.name, workers: 1, maxWorkers: null },
+              { nodeId: b.id, nodeName: b.name, workers: null, maxWorkers: 0 },
+            ].sort((x, y) => (x.nodeId < y.nodeId ? -1 : 1)),
+          )
+          // The human output and `scans get` (also for the member) name the nodes and the floating rest.
+          const human = await asAdmin(['scans', 'allocate', scan.id, '--limit', `${a.name}=2`])
+          expect(human.exitCode, describeRun(human)).toBe(0)
+          expect(human.stdout).toContain(`scan ${scan.id}: 3 workers; node allocations: `)
+          expect(human.stdout).toContain(`${a.name}: 1 worker, limit 2`)
+          expect(human.stdout).toContain(`${b.name}: limit 0`)
+          expect(human.stdout).toContain('(2 of 3 workers floating)')
+          const shown = await asUser(['scans', 'get', scan.id])
+          expect(shown.exitCode, describeRun(shown)).toBe(0)
+          expect(shown.stdout).toMatch(/node allocations\s+.*: 1 worker, limit 2/)
+
+          // none removes one value, --remove both, --replace makes the named nodes the whole list.
+          const removed = await asAdmin(['scans', 'allocate', scan.id, '--node', `${a.name}=none`, '--remove', b.name, '-o', 'json'])
+          expect(removed.exitCode, describeRun(removed)).toBe(0)
+          expect((removed.json as Scan).nodeAllocations).toEqual([{ nodeId: a.id, nodeName: a.name, workers: null, maxWorkers: 2 }])
+          const replaced = await asAdmin(['scans', 'allocate', scan.id, '--replace', '--node', `${b.name}=2`, '-o', 'json'])
+          expect(replaced.exitCode, describeRun(replaced)).toBe(0)
+          expect((replaced.json as Scan).nodeAllocations).toEqual([{ nodeId: b.id, nodeName: b.name, workers: 2, maxWorkers: null }])
+          const cleared = await asAdmin(['scans', 'allocate', scan.id, '--replace', '-o', 'json'])
+          expect(cleared.exitCode, describeRun(cleared)).toBe(0)
+          expect((cleared.json as Scan).nodeAllocations).toEqual([])
+
+          // Without a change it is a usage error; a member is refused by the server.
+          expect((await asAdmin(['scans', 'allocate', scan.id])).exitCode).toBe(2)
+          const refused = await asUser(['scans', 'allocate', scan.id, '--limit', `${a.id}=0`, '-o', 'json'])
+          expect(refused.exitCode, describeRun(refused)).toBe(2)
+          expect(errorJson(refused)).toMatchObject({ error: { code: 'adminRequired', exitCode: 2 } })
+        } finally {
+          for (const node of nodes) await adminApi.deleteNode(node.id)
+          await deleteUser(adminApi, admin.id)
+        }
+      },
+    )
   })
 
   test.describe('result commands', () => {
@@ -2214,6 +2298,87 @@ test.describe('task, revision and node commands', () => {
         if (optOutId) await adminApi.call('deleteOptOut', { path: { optOutId } })
         if (optOutRequestId) await adminApi.call('deleteOptOutRequest', { path: { optOutRequestId } })
         await deleteUser(adminApi, admin.id)
+      }
+    },
+  )
+
+  domainListTest(
+    'opt-outs export writes the list to stdout or a file and opt-outs import adds the targets of a file, which a second import leaves unchanged',
+    { tag: ['@CLI-024', '@CLI-025', '@OPTOUT-009', '@OPTOUT-010'] },
+    async ({ adminApi, openapi }) => {
+      const admin = await createAdminWithKey(adminApi, openapi, 'cli-opt-out-files')
+      const root = await tempDir('opt-out-files')
+      const cli = (args: string[], input?: string) => scantor(args, { token: admin.apiKey, cwd: root, input })
+      // Domains below .example: no address coverage, so placement never waits for these.
+      const name = unique('cli-transfer')
+      const [first, second, third] = [`a.${name}.example`, `b.${name}.example`, `c.${name}.example`]
+      const optOutIds = new Set<string>()
+      try {
+        // Lines of text: comments and blank lines skipped, the values canonicalized, --block-addresses and --note for each.
+        await writeFile(join(root, 'targets.txt'), `# mail from the operator\r\n${first}\n\n${second.toUpperCase()}.\n`)
+        const imported = await cli(['opt-outs', 'import', 'targets.txt', '--block-addresses=false', '--note', 'from a file', '-o', 'json'])
+        expect(imported.exitCode, describeRun(imported)).toBe(0)
+        const result = imported.json as OptOutImportResult
+        for (const item of result.items) optOutIds.add(item.id)
+        expect(result).toMatchObject({ created: 2, updated: 0, unchanged: 0 })
+        expect(result.items.map((item) => [item.kind, item.value, item.outcome])).toEqual([
+          ['domain', first, 'created'],
+          ['domain', second, 'created'],
+        ])
+
+        // The export: stdout by default (JSON), a file with -f that is only overwritten with --force, or text.
+        const exported = await cli(['opt-outs', 'export'])
+        expect(exported.exitCode, describeRun(exported)).toBe(0)
+        const file = exported.json as OptOutExportFile
+        expect(file).toMatchObject({ format: 'scantor-opt-outs', version: 1 })
+        // The list is shared by every spec: only this test's opt-outs.
+        const mine = file.optOuts.filter((entry) => entry.value.endsWith(`.${name}.example`))
+        expect(mine.map((entry) => [entry.kind, entry.value, entry.blockAddresses, entry.note])).toEqual([
+          ['domain', first, false, 'from a file'],
+          ['domain', second, false, 'from a file'],
+        ])
+        const saved = await cli(['opt-outs', 'export', '-f', 'opt-outs.json'])
+        expect(saved.exitCode, describeRun(saved)).toBe(0)
+        expect(saved.stdout).toMatch(/^saved \S*opt-outs\.json \(/)
+        expect((JSON.parse(await readFile(join(root, 'opt-outs.json'), 'utf8')) as OptOutExportFile).format).toBe('scantor-opt-outs')
+        const exists = await cli(['opt-outs', 'export', '-f', 'opt-outs.json'])
+        expect(exists.exitCode, describeRun(exists)).toBe(2)
+        expect(exists.stderr).toContain('--force')
+        const forced = await cli(['opt-outs', 'export', '-f', 'opt-outs.json', '--force'])
+        expect(forced.exitCode, describeRun(forced)).toBe(0)
+        const text = await cli(['opt-outs', 'export', '--format', 'text'])
+        expect(text.exitCode, describeRun(text)).toBe(0)
+        expect(text.stdout.split('\n')).toEqual(expect.arrayContaining([first, second]))
+
+        // An export file of these opt-outs, imported again: nothing changes. JSON strings from stdin are plain targets.
+        await writeFile(join(root, 'mine.json'), JSON.stringify({ ...file, count: mine.length, optOuts: mine }, null, 2))
+        const again = await cli(['opt-outs', 'import', 'mine.json'])
+        expect(again.exitCode, describeRun(again)).toBe(0)
+        expect(again.stdout).toBe('created 0, updated 0, unchanged 2\n')
+        const piped = await cli(['opt-outs', 'import', '-', '--block-addresses=false', '-o', 'json'], JSON.stringify([third, first]))
+        expect(piped.exitCode, describeRun(piped)).toBe(0)
+        for (const item of (piped.json as OptOutImportResult).items) optOutIds.add(item.id)
+        expect(piped.json).toMatchObject({ created: 1, updated: 0, unchanged: 1 })
+
+        // Refusals exit 2 and add nothing: a refused line named by its line, a broad selection without --yes, the
+        // settings of plain targets for a file of export entries only.
+        await writeFile(join(root, 'refused.txt'), `# from the operator\n${unique('cli-refused')}.example\n10.0.0.1\n`)
+        const refused = await cli(['opt-outs', 'import', 'refused.txt'])
+        expect(refused.exitCode, describeRun(refused)).toBe(2)
+        expect(refused.stderr).toContain('line 3: private, local and other special-purpose addresses cannot be opted out')
+        const broad = await cli(['opt-outs', 'import', '-'], `${unique('cli-broad')}.example\nAS64511\n`)
+        expect(broad.exitCode, describeRun(broad)).toBe(2)
+        expect(broad.stderr).toContain('--yes')
+        const settings = await cli(['opt-outs', 'import', 'mine.json', '--note', 'ignored'])
+        expect(settings.exitCode, describeRun(settings)).toBe(2)
+        const empty = await cli(['opt-outs', 'import', '-'], '# nothing\n')
+        expect(empty.exitCode, describeRun(empty)).toBe(2)
+        const listed = ok(await adminApi.call<ListPage<{ id: string }>>('listOptOuts', { query: { q: name } }), 'listOptOuts').items
+        expect(listed.map((optOut) => optOut.id).sort()).toEqual([...optOutIds].sort())
+      } finally {
+        for (const optOutId of optOutIds) await adminApi.call('deleteOptOut', { path: { optOutId } })
+        await deleteUser(adminApi, admin.id)
+        await removeTree(root)
       }
     },
   )

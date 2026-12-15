@@ -332,6 +332,9 @@ export const REQUESTS: Record<string, OperationRequests> = {
   cancelScan: { valid: none },
   restartScan: { valid: () => ({ body: { name: 'authz-matrix-restart' } }), safe: () => ({ body: { settings: { workers: 0 } } }) },
   scaleScan: { valid: () => ({ body: { workers: 1 } }) },
+  // Admin only, on A's completed scan (409 invalidState); a scan node limit of 0 only keeps runners away from the node,
+  // so even a wrongly accepted request places no work anywhere. `safe` fails validation.
+  updateScanNodeAllocations: { valid: (ids) => ({ body: { nodes: [{ nodeId: ids.nodeId, maxWorkers: 0 }] } }), safe: () => ({ body: {} }) },
   retryFailedAnalyses: { valid: none },
   moveScan: { valid: () => into(null), safe: stay, intoGroup: (ids) => into(ids.group) },
   listScanConditions: { valid: none },
@@ -395,6 +398,9 @@ export const REQUESTS: Record<string, OperationRequests> = {
   deleteNode: { valid: none },
   listNodeWorkers: { valid: none },
   listNodeEvents: { valid: none },
+  // Reads; an admin's read turns the live interval on for a minute (docs/nodes.md §7.2), which changes nothing stored.
+  getNodeMetrics: { valid: () => ({ query: { window: '15m' } }) },
+  getNodeOverview: { valid: none },
   // On the admin's throwaway target, a node without a daemon instance, a valid patch ends in 409
   // daemonOverridesUnavailable (an allowed answer); `safe` fails validation.
   updateNodeDaemonOverrides: { valid: () => ({ body: { maxWorkers: 4 } }), safe: () => ({ body: {} }) },
@@ -427,6 +433,12 @@ export const REQUESTS: Record<string, OperationRequests> = {
   // A full refresh re-resolves every domain and AS number of the list; `safe` fails validation.
   refreshOptOuts: { valid: () => ({ body: { full: false } }), safe: () => ({ body: { full: 'yes' } }) },
   checkOptOut: { valid: () => ({ body: { target: '192.0.2.1' } }) },
+  exportOptOuts: { valid: none },
+  // DNS-only below .example like createOptOut; the admin's `safe` import has no entry (400), so it never adds one.
+  importOptOuts: {
+    valid: () => ({ body: { optOuts: [{ value: 'authz-matrix-import.example', blockAddresses: false, note: 'authz matrix' }] } }),
+    safe: () => ({ body: { optOuts: [] } }),
+  },
 
   // ── node API ──────────────────────────────────────────────────────────────────────────────────────
   nodeHello: {
