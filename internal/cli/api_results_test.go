@@ -373,3 +373,105 @@ func TestAPISafeFileName(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIExportParquet(t *testing.T) {
+	f := newAPIFake(t)
+	const id = "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+	create := "/api/scans/" + apiScanID + "/exports"
+	f.reply("POST", create, 201, apiParquetExportFixture(id, "queued"))
+	f.sequence("GET", "/api/exports/"+id, apiParquetExportFixture(id, "running"), apiParquetExportFixture(id, "ready"))
+
+	// --format parquet implies --background; with --wait the download commands follow on stderr.
+	code, out, errOut := f.exec("export", apiScanID, "--format", "parquet", "--status", "succeeded", "--wait")
+	if code != 0 || !strings.Contains(out, "parts            2") || !strings.Contains(out, "files            4 (4.1 KiB), 1 unlisted") ||
+		!strings.Contains(out, "complete         yes") || !strings.Contains(out, "manifest sha256  "+strings.Repeat("4f", 32)) {
+		t.Fatalf("exit %d, out %q, err %q", code, out, errOut)
+	}
+	for _, want := range []string{"scantor exports download " + id + " --files", "scantor exports links " + id} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("stderr lacks %q: %q", want, errOut)
+		}
+	}
+	apiJSONEqual(t, f.last("POST", create).Body, `{"format":"parquet","filter":{"status":{"$in":["succeeded"]}}}`)
+	if len(f.calls("GET", "/api/scans/"+apiScanID+"/export")) != 0 {
+		t.Fatal("a parquet export was requested inline")
+	}
+	code, out, errOut = f.exec("export", apiScanID, "--format", "parquet", "-o", "json")
+	if code != 0 || apiDecode[api.Export](t, []byte(out)).Parquet == nil || errOut != "" {
+		t.Fatalf("json: exit %d, out %q, err %q", code, out, errOut)
+	}
+
+	before := len(f.calls("POST", create))
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--fields", "id"}, "--fields applies to jsonl and csv exports"},
+		{[]string{"--file", "x.parquet"}, "scantor exports download"},
+		{[]string{"--format", "xml"}, "jsonl, csv or parquet"},
+	} {
+		args := append([]string{"export", apiScanID, "--format", "parquet"}, tc.args...)
+		if code, _, errOut := f.exec(args...); code != ExitValidation || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%v: exit %d, err %q", tc.args, code, errOut)
+		}
+	}
+	if len(f.calls("POST", create)) != before {
+		t.Fatal("invalid flags reached the API")
+	}
+	f.fail("POST", create, 409, "exportLimitReached", "the scan already has 3 parquet exports", map[string]any{"limit": 3})
+	if code, _, errOut := f.exec("export", apiScanID, "--format", "parquet"); code != ExitValidation || !strings.Contains(errOut, "scantor exports list --scan "+apiScanID) {
+		t.Fatalf("limit: exit %d, err %q", code, errOut)
+	}
+
+	// exports get refuses --file for a parquet export before it waits; the list shows the files.
+	f.reply("GET", "/api/exports/"+id, 200, apiParquetExportFixture(id, "running"))
+	if code, _, errOut := f.exec("exports", "get", id, "--file", "x"); code != ExitValidation || !strings.Contains(errOut, "scantor exports download "+id) {
+		t.Fatalf("get --file: exit %d, err %q", code, errOut)
+	}
+	if code, out, _ := f.exec("exports", "get", id); code != 0 || !strings.Contains(out, "progress         100% (3 rows)") || !strings.Contains(out, "complete") {
+		t.Fatalf("get running: exit %d, out %q", code, out)
+	}
+	jsonl := apiParquetExportFixture("e1", "ready")
+	jsonl["format"], jsonl["parquet"] = "jsonl", nil
+	f.reply("GET", "/api/exports", 200, map[string]any{"items": []any{apiParquetExportFixture(id, "ready"), jsonl}, "nextCursor": nil})
+	code, out, _ = f.exec("exports", "list")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if code != 0 || len(lines) != 3 || !strings.Contains(lines[0], "FILES") || !strings.Contains(lines[1], "4 (4.1 KiB)") || !strings.Contains(lines[2], " - ") {
+		t.Fatalf("list: exit %d, out %q", code, out)
+	}
+}
+
+func TestAPIExportLinks(t *testing.T) {
+	fx := newDLFixture(t)
+	f := fx.f
+	code, out, errOut := f.exec("exports", "links", dlExportID)
+	base := fx.base(dlToken1)
+	if code != 0 || !strings.Contains(out, "link        "+base) || !strings.Contains(out, "Tables and files with aria2c:\n  aria2c "+base) ||
+		!strings.Contains(out, "With the scantor CLI:\n  scantor exports download "+dlExportID+" --files") ||
+		!strings.Contains(errOut, "these links are secret") || strings.Contains(errOut, "reachable") {
+		t.Fatalf("exit %d, out %q, err %q", code, out, errOut)
+	}
+	code, out, _ = f.exec("exports", "links", dlExportID, "-o", "json")
+	if links := apiDecode[api.ExportLinks](t, []byte(out)); code != 0 || links.Base != base || links.Commands.Wget != "wget "+base {
+		t.Fatalf("json: exit %d, out %q", code, out)
+	}
+	// Through the tunnel the links work only at the public URL.
+	f.reply("GET", "/api/info", 200, map[string]any{"origin": "tunnel", "publicUrl": "https://scantor.example.org"})
+	if code, _, errOut := f.exec("exports", "links", dlExportID); code != 0 || !strings.Contains(errOut, "the links work only where https://scantor.example.org is reachable") {
+		t.Fatalf("tunnel: exit %d, err %q", code, errOut)
+	}
+	f.fail("GET", "/api/exports/e1/links", 409, "invalidState", "download links exist only for a ready parquet export that has not expired", map[string]any{"format": "jsonl", "state": "ready"})
+	if code, _, errOut := f.exec("exports", "links", "e1"); code != ExitValidation || !strings.Contains(errOut, "ready parquet export") {
+		t.Fatalf("jsonl: exit %d, err %q", code, errOut)
+	}
+
+	f.on("DELETE", "/api/exports/"+dlExportID+"/links", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	code, out, _ = f.exec("exports", "revoke-links", dlExportID, "-o", "json")
+	if code != 0 || len(f.calls("DELETE", "/api/exports/"+dlExportID+"/links")) != 1 {
+		t.Fatalf("revoke: exit %d, out %q", code, out)
+	}
+	apiJSONEqual(t, []byte(out), `{"export":"`+dlExportID+`","revoked":true}`)
+	if code, out, _ := f.exec("exports", "revoke-links", dlExportID); code != 0 || out != "revoked the download links of export "+dlExportID+"\n" {
+		t.Fatalf("revoke human: exit %d, out %q", code, out)
+	}
+}

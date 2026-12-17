@@ -115,6 +115,17 @@ func apiIsTerminal(w io.Writer) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
+// apiThroughTunnel reports whether SCANTOR_URL is the master's tunnel URL, where presigned downloads and export links
+// do not work (getInstanceInfo.origin, docs/deployment.md §10.2), and the public URL to use instead. An orchestrator
+// without the field, or a failed lookup, counts as the public URL: the downloads are tried as before.
+func apiThroughTunnel(ctx context.Context, client *api.Client) (bool, string) {
+	info, err := client.GetInstanceInfo(ctx)
+	if err != nil {
+		return false, ""
+	}
+	return info.Origin == "tunnel", info.PublicURL
+}
+
 // apiWithHint appends a CLI hint to the message of an API error with the given code; other errors pass
 // through unchanged.
 func apiWithHint(err error, code, hint string) error {

@@ -1906,5 +1906,102 @@
         "outcome": "updated"
       }
     ]
+  },
+  "Export": {
+    "id": "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "groupId": null,
+    "group": null,
+    "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+    "scanId": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
+    "format": "parquet",
+    "filter": {},
+    "fields": null,
+    "afterSeq": null,
+    "state": "ready",
+    "bytes": 48213977,
+    "rows": 1000000,
+    "error": null,
+    "jobId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    "parquet": {
+      "parts": 41,
+      "untilSeq": 999999,
+      "progress": {
+        "done": 1000000,
+        "total": 1000000
+      },
+      "tables": {
+        "analyses": {
+          "rows": 1000000,
+          "bytes": 40123456
+        },
+        "files": {
+          "rows": 4012345,
+          "bytes": 6123456
+        }
+      },
+      "files": {
+        "count": 4012345,
+        "bytes": 201234567890,
+        "listed": 4012345,
+        "listedBytes": 201234567890,
+        "unlisted": 0
+      },
+      "lists": {
+        "bytes": 1967065
+      },
+      "schemaSource": "revision",
+      "columns": {
+        "config": "typed",
+        "result": "typed"
+      },
+      "complete": true,
+      "manifest": {
+        "bytes": 81234,
+        "sha256": "4f1c…a9",
+        "download": {
+          "url": "https://s3.example.org/scantor/exports/5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/manifest.json?X-Amz-Algorithm=AWS4-HMAC-SHA256&…",
+          "expiresAt": "2026-12-17T10:52:00.000Z"
+        }
+      }
+    },
+    "createdAt": "2026-12-17T10:00:00.000Z",
+    "finishedAt": "2026-12-17T10:41:12.000Z",
+    "updatedAt": "2026-12-17T10:41:12.000Z",
+    "expiresAt": "2026-12-24T10:00:00.000Z"
+  },
+  "ExportLinks": {
+    "exportId": "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "base": "https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/",
+    "index": "https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.txt",
+    "indexAria2": "https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.aria2",
+    "manifest": {
+      "path": "manifest.json",
+      "bytes": 81234,
+      "sha256": "4f1c…a9"
+    },
+    "sums": {
+      "path": "SHA256SUMS",
+      "bytes": 21877,
+      "sha256": "b7e2…04"
+    },
+    "expiresAt": "2026-12-24T10:00:00.000Z",
+    "cutDirs": 4,
+    "directory": "scantor-export-0f6c1a2b",
+    "filesOrigin": "https://s3.example.org",
+    "parts": 41,
+    "files": {
+      "listed": 4012345,
+      "bytes": 201234567890
+    },
+    "commands": {
+      "wgetTables": "(mkdir -p 'scantor-export-0f6c1a2b' && cd 'scantor-export-0f6c1a2b' && wget -nv -c -x -nH --cut-dirs=4 -B 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/' -i 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.txt')",
+      "wget": "(mkdir -p 'scantor-export-0f6c1a2b' && cd 'scantor-export-0f6c1a2b' && wget -nv -c -x -nH --cut-dirs=4 -B 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/' -i 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.txt' || exit 1; rc=0; for l in lists/files-*.txt; do [ -e \"$l\" ] || continue; wget -nv -c -x -nH --cut-dirs=4 -B 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/' -i \"$l\" || rc=1; done; exit $rc)",
+      "aria2c": "(mkdir -p 'scantor-export-0f6c1a2b' && cd 'scantor-export-0f6c1a2b' && curl -fsSL 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.aria2' | sed 's|^[^[:space:]]|https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/&|' | aria2c -i - -d . -c -j 8 --auto-file-renaming=false --allow-overwrite=true --check-integrity=true || exit 1; rc=0; for l in lists/files-*.aria2; do [ -e \"$l\" ] || continue; sed 's|^[^[:space:]]|https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/&|' \"$l\" | aria2c -i - -d . -c -j 16 --auto-file-renaming=false --allow-overwrite=true --check-integrity=true --max-tries=5 || rc=1; done; exit $rc)",
+      "cli": "scantor exports download 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b --files",
+      "verify": "(cd 'scantor-export-0f6c1a2b' && sha256sum -c --quiet SHA256SUMS && cat lists/files-*.sha256 | sha256sum -c --quiet -)",
+      "verifyTables": "(cd 'scantor-export-0f6c1a2b' && sha256sum -c --quiet SHA256SUMS)",
+      "duckdb": "duckdb -c \"SELECT status, count(*) AS analyses FROM 'scantor-export-0f6c1a2b/tables/analyses/*.parquet' GROUP BY ALL ORDER BY ALL\""
+    }
   }
 }

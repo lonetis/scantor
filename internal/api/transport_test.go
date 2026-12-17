@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -124,6 +125,70 @@ func TestCustomCA(t *testing.T) {
 
 	if _, err := (Policy{CACertPEM: "not a certificate"}).TLSConfig(); err == nil {
 		t.Fatal("invalid PEM accepted")
+	}
+}
+
+// MaxConnsPerHost bounds the connections per host of both transports (the parallel downloads of
+// `scantor exports download`); 0 keeps the defaults.
+func TestHTTPTransportMaxConnsPerHost(t *testing.T) {
+	for _, tc := range []struct{ limit, wantConns, wantIdle, wantIdleTotal int }{
+		{0, 0, 0, 32},
+		{8, 8, 8, 32},
+		{64, 64, 64, 64},
+	} {
+		rt, err := Policy{MaxConnsPerHost: tc.limit}.HTTPTransport()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pt := rt.(*policyTransport)
+		for name, tr := range map[string]*http.Transport{"secure": pt.secure, "plain": pt.plain} {
+			if tr.MaxConnsPerHost != tc.wantConns || tr.MaxIdleConnsPerHost != tc.wantIdle || tr.MaxIdleConns != tc.wantIdleTotal {
+				t.Errorf("limit %d, %s: MaxConnsPerHost %d, MaxIdleConnsPerHost %d, MaxIdleConns %d", tc.limit, name,
+					tr.MaxConnsPerHost, tr.MaxIdleConnsPerHost, tr.MaxIdleConns)
+			}
+		}
+	}
+
+	// The limit holds: with one connection per host, a second request waits until the first one ended.
+	var active, peak atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := active.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		<-release
+		active.Add(-1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	client, err := Policy{MaxConnsPerHost: 1}.HTTPClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			resp, err := client.Get(srv.URL)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+			done <- err
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if peak.Load() != 1 {
+		t.Fatalf("%d requests ran at once with MaxConnsPerHost 1", peak.Load())
 	}
 }
 

@@ -489,10 +489,12 @@ type AggregateResult struct {
 	Truncated bool              `json:"truncated"`
 }
 
-// Export formats.
+// Export formats: jsonl and csv render one file (exportScanInline or a background export); parquet is a
+// background export only (docs/api.md §4.15).
 const (
-	ExportJSONL = "jsonl"
-	ExportCSV   = "csv"
+	ExportJSONL   = "jsonl"
+	ExportCSV     = "csv"
+	ExportParquet = "parquet"
 )
 
 // Export states.
@@ -503,30 +505,156 @@ const (
 	ExportFailed  = "failed"
 )
 
-// Export is the API representation of a background export; it lives in the space of its scan.
+// Export is the API representation of a background export; it lives in the space of its scan. A jsonl or
+// csv export carries Download when ready; a parquet export carries Parquet instead and never a download
+// or an export link (those come only from getExportLinks).
 type Export struct {
 	ID     string `json:"id"`
 	UserID string `json:"userId"`
 	SpaceFields
-	ScanID     string          `json:"scanId"`
-	Format     string          `json:"format"`
-	Filter     json.RawMessage `json:"filter"`
-	Fields     []string        `json:"fields"`
-	AfterSeq   *int64          `json:"afterSeq"`
-	State      string          `json:"state"`
-	Bytes      int64           `json:"bytes"`
-	Rows       int64           `json:"rows"`
-	Error      *CodeMessage    `json:"error"`
-	JobID      string          `json:"jobId"`
-	Download   *DownloadURL    `json:"download,omitempty"`
-	CreatedAt  Time            `json:"createdAt"`
-	FinishedAt *Time           `json:"finishedAt"`
-	UpdatedAt  Time            `json:"updatedAt"`
-	ExpiresAt  Time            `json:"expiresAt"`
+	ScanID   string          `json:"scanId"`
+	Format   string          `json:"format"`
+	Filter   json.RawMessage `json:"filter"`
+	Fields   []string        `json:"fields"`
+	AfterSeq *int64          `json:"afterSeq"`
+	State    string          `json:"state"`
+	Bytes    int64           `json:"bytes"`
+	Rows     int64           `json:"rows"`
+	Error    *CodeMessage    `json:"error"`
+	JobID    string          `json:"jobId"`
+	Download *DownloadURL    `json:"download,omitempty"`
+	// Parquet is the summary of a parquet export (format parquet only).
+	Parquet    *ExportParquetSummary `json:"parquet,omitempty"`
+	CreatedAt  Time                  `json:"createdAt"`
+	FinishedAt *Time                 `json:"finishedAt"`
+	UpdatedAt  Time                  `json:"updatedAt"`
+	ExpiresAt  Time                  `json:"expiresAt"`
 }
 
 // Settled reports whether the export reached ready or failed.
 func (e Export) Settled() bool { return e.State == ExportReady || e.State == ExportFailed }
+
+// ExportParquetSummary is the summary of a parquet export (docs/api.md §2). It holds no link and no
+// task-derived text.
+type ExportParquetSummary struct {
+	// Parts is the number of parts committed so far.
+	Parts int `json:"parts"`
+	// UntilSeq is the scan's highest seq at the export's first start: nil before it, -1 when the scan had
+	// no analyses.
+	UntilSeq *int64 `json:"untilSeq"`
+	// Progress counts the seqs covered (running and ready); nil before the first start.
+	Progress *ExportProgress     `json:"progress"`
+	Tables   ExportParquetTables `json:"tables"`
+	// Files are the scan's files of the selected analyses; they are linked, never copied.
+	Files ExportParquetFiles `json:"files"`
+	// Lists are the download lists.
+	Lists ExportBytes `json:"lists"`
+	// SchemaSource is "revision" or "none" (the revision was gone); nil before the first start.
+	SchemaSource *string            `json:"schemaSource"`
+	Columns      *ExportColumnModes `json:"columns"`
+	// Complete reports whether the export holds every analysis of a terminal scan; nil until ready.
+	Complete *bool `json:"complete"`
+	// Manifest is the export manifest of a ready export: its hash and a presigned download.
+	Manifest *ExportManifestDownload `json:"manifest"`
+}
+
+// ExportProgress is the progress of a parquet export in seqs.
+type ExportProgress struct {
+	Done  int64 `json:"done"`
+	Total int64 `json:"total"`
+}
+
+// ExportParquetTables are the sizes of both export tables of a parquet export.
+type ExportParquetTables struct {
+	Analyses ExportTableSize `json:"analyses"`
+	Files    ExportTableSize `json:"files"`
+}
+
+// ExportTableSize is the size of one export table across its parts.
+type ExportTableSize struct {
+	Rows  int64 `json:"rows"`
+	Bytes int64 `json:"bytes"`
+}
+
+// ExportParquetFiles counts the scan's files of a parquet export: Bytes are those of all Count files,
+// ListedBytes those of the Listed files (in the download lists); Unlisted ones are only in the files table.
+type ExportParquetFiles struct {
+	Count       int64 `json:"count"`
+	Bytes       int64 `json:"bytes"`
+	Listed      int64 `json:"listed"`
+	ListedBytes int64 `json:"listedBytes"`
+	Unlisted    int64 `json:"unlisted"`
+}
+
+// ExportBytes is a byte count.
+type ExportBytes struct {
+	Bytes int64 `json:"bytes"`
+}
+
+// ExportColumnModes say how the config and result columns of a parquet export are typed: "typed" (from
+// the revision's schemas, with an overflow column) or "json".
+type ExportColumnModes struct {
+	Config string `json:"config"`
+	Result string `json:"result"`
+}
+
+// ExportManifestDownload is the export manifest of a ready parquet export: its size and SHA-256 and a
+// presigned download (attachment, 10 minutes).
+type ExportManifestDownload struct {
+	Bytes    int64       `json:"bytes"`
+	SHA256   string      `json:"sha256"`
+	Download DownloadURL `json:"download"`
+}
+
+// ExportObjectRef is one object of a parquet export by its path below the export.
+type ExportObjectRef struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+// ExportLinks is the response of getExportLinks: the caller's export link of a ready parquet export
+// (docs/api.md §2, §9). Base and every command but CLI are a secret bound to the caller: anyone holding
+// them can download the export and every file it lists until it expires, its links are revoked or the
+// caller loses access to its scan. Never print or log them where the user did not ask for them.
+type ExportLinks struct {
+	ExportID string `json:"exportId"`
+	// Base is the export link `<public URL>/dl/<exportId>/sdl_…/`.
+	Base string `json:"base"`
+	// Index and IndexAria2 are Base + "o/index.txt" and Base + "o/index.aria2".
+	Index      string          `json:"index"`
+	IndexAria2 string          `json:"indexAria2"`
+	Manifest   ExportObjectRef `json:"manifest"`
+	// Sums is SHA256SUMS, the trust anchor of every other object of the export.
+	Sums      ExportObjectRef `json:"sums"`
+	ExpiresAt Time            `json:"expiresAt"`
+	// CutDirs is wget's --cut-dirs for `dl/<exportId>/<token>/<seal>`.
+	CutDirs int `json:"cutDirs"`
+	// Directory is the local directory of the commands, `scantor-export-<first 8 of exportId>`.
+	Directory string `json:"directory"`
+	// FilesOrigin is the origin of SCANTOR_S3_PUBLIC_URL, where every link redirects to.
+	FilesOrigin string             `json:"filesOrigin"`
+	Parts       int                `json:"parts"`
+	Files       ExportLinkFiles    `json:"files"`
+	Commands    ExportLinkCommands `json:"commands"`
+}
+
+// ExportLinkFiles are the listed files of a parquet export: their number and total size.
+type ExportLinkFiles struct {
+	Listed int64 `json:"listed"`
+	Bytes  int64 `json:"bytes"`
+}
+
+// ExportLinkCommands are the copyable shell commands of ExportLinks; all but CLI embed the link.
+type ExportLinkCommands struct {
+	WgetTables   string `json:"wgetTables"`
+	Wget         string `json:"wget"`
+	Aria2c       string `json:"aria2c"`
+	CLI          string `json:"cli"`
+	Verify       string `json:"verify"`
+	VerifyTables string `json:"verifyTables"`
+	DuckDB       string `json:"duckdb"`
+}
 
 // ExportScan is the body of exportScan.
 type ExportScan struct {

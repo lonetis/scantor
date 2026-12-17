@@ -36,6 +36,8 @@ const (
 	CodeBundleUnsupported          = "bundleUnsupported"
 	CodeNothingToRetry             = "nothingToRetry"
 	CodeExportTooLarge             = "exportTooLarge"
+	CodeExportLimitReached         = "exportLimitReached"
+	CodeExportGone                 = "exportGone"
 	CodeStaleEpoch                 = "staleEpoch"
 	CodeNodeInstanceConflict       = "nodeInstanceConflict"
 	CodeBuiltInNode                = "builtInNode"

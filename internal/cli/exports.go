@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -36,20 +38,37 @@ func newExportCommand(app *App) *cobra.Command {
 	var o apiExportOptions
 	cmd := &cobra.Command{
 		Use:   "export <scan>",
-		Short: "Export the analyses of a scan as JSONL or CSV",
+		Short: "Export the analyses of a scan as JSONL, CSV or Parquet",
 		Long: "Export the analyses of a scan, sorted by seq, as JSON Lines (whole analysis documents or the --fields " +
-			"projection) or CSV. Secret config values are masked.\n\n" +
-			"By default the export streams directly to --file or stdout; this works up to the instance's inline " +
-			"limit. Larger exports run in the background with --background: the command prints the export, or " +
+			"projection), CSV or Parquet. Secret config values are masked.\n\n" +
+			"By default a JSONL or CSV export streams directly to --file or stdout; this works up to the instance's " +
+			"inline limit. Larger exports run in the background with --background: the command prints the export, or " +
 			"with --wait (implied by --file) waits until it is ready and downloads it. Background exports are kept " +
-			"for a limited time; see 'scantor exports'.",
+			"for a limited time; see 'scantor exports'.\n\n" +
+			"--format parquet always runs in the background (--background is implied). It writes typed Parquet tables " +
+			"of the analyses and of their files, an export manifest and download lists; the scan's files are linked, " +
+			"not copied. With --wait the command waits until it is ready and prints how to download it: 'scantor " +
+			"exports download <export> --files', or the wget and aria2c commands of 'scantor exports links <export>'. " +
+			"--fields and --file apply to JSONL and CSV only, and a scan keeps a few parquet exports at a time: " +
+			"delete an older one to make room.",
 		Example: `  scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f > results.jsonl
   scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --format csv --status succeeded --fields seq,config,result --file results.csv
-  scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --background --file results.jsonl`,
+  scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --background --file results.jsonl
+  scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --format parquet --wait`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if o.format != api.ExportJSONL && o.format != api.ExportCSV {
-				return UsageError(fmt.Errorf("--format must be %s or %s", api.ExportJSONL, api.ExportCSV))
+			switch o.format {
+			case api.ExportJSONL, api.ExportCSV:
+			case api.ExportParquet:
+				if len(o.fields) > 0 {
+					return UsageError(errors.New("--fields applies to jsonl and csv exports"))
+				}
+				if o.target.path != "" {
+					return UsageError(errors.New(apiParquetFileHint))
+				}
+				o.background = true
+			default:
+				return UsageError(fmt.Errorf("--format must be %s, %s or %s", api.ExportJSONL, api.ExportCSV, api.ExportParquet))
 			}
 			if err := o.wait.validate(); err != nil {
 				return err
@@ -77,12 +96,12 @@ func newExportCommand(app *App) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&o.format, "format", api.ExportJSONL, "jsonl or csv")
+	f.StringVar(&o.format, "format", api.ExportJSONL, "jsonl, csv or parquet")
 	f.StringSliceVar(&o.statuses, "status", nil, "only analyses with these statuses (comma-separated)")
 	f.StringVar(&o.filter, "filter", "", "MongoDB filter (JSON object, @file or -)")
-	f.StringSliceVar(&o.fields, "fields", nil, "fields to export (dot paths, comma-separated; CSV columns)")
+	f.StringSliceVar(&o.fields, "fields", nil, "fields to export (dot paths, comma-separated; CSV columns; not for parquet)")
 	f.Int64Var(&o.afterSeq, "after-seq", 0, "start after this seq")
-	f.BoolVar(&o.background, "background", false, "run the export as a background job (for large scans)")
+	f.BoolVar(&o.background, "background", false, "run the export as a background job (for large scans; implied by --format parquet)")
 	apiWaitFlags(cmd, &o.wait, "the background export is ready (implied by --file)")
 	apiOutputFlags(cmd, &o.target, "the export")
 	return cmd
@@ -130,15 +149,22 @@ func (o *apiExportOptions) runBackground(ctx context.Context, app *App, client *
 	}
 	export, err := client.ExportScan(ctx, scanID, api.ExportScan{Format: o.format, Filter: filter, Fields: o.fields, AfterSeq: afterSeq}, 0)
 	if err != nil {
-		return err
+		return apiWithHint(err, api.CodeExportLimitReached, "delete an older parquet export of this scan (scantor exports list --scan "+scanID+")")
 	}
 	return apiFinishExport(ctx, app, client, export, o.wait.wait || o.target.path != "", o.wait.timeout, o.target)
 }
 
+// apiParquetFileHint refuses --file for a parquet export, which consists of many files.
+const apiParquetFileHint = "a parquet export has many files: use scantor exports download <id>"
+
 // apiFinishExport prints an export, or waits until it is ready, downloads it to target (when set) and
-// prints the result. A failed export is a platform error.
+// prints the result. A failed export is a platform error. A ready parquet export is never downloaded here
+// (--file is refused); its download commands are printed instead.
 func apiFinishExport(ctx context.Context, app *App, client *api.Client, export *api.Export, wait bool, timeout time.Duration, target apiOutputTarget) error {
 	out := app.Output()
+	if export.Format == api.ExportParquet && target.path != "" {
+		return UsageError(errors.New(strings.Replace(apiParquetFileHint, "<id>", export.ID, 1)))
+	}
 	if wait && !export.Settled() {
 		if !out.JSON() {
 			out.Infof("export %s is %s; waiting…", export.ID, export.State)
@@ -166,7 +192,11 @@ func apiFinishExport(ctx context.Context, app *App, client *api.Client, export *
 		return PlatformError(errors.New(msg))
 	}
 	if target.path == "" || export.State != api.ExportReady {
-		return out.Print(export, func(w io.Writer) error { return apiWriteExport(w, export) })
+		if err := out.Print(export, func(w io.Writer) error { return apiWriteExport(w, export) }); err != nil {
+			return err
+		}
+		apiPrintParquetDownloadHints(app, export)
+		return nil
 	}
 	if export.Download == nil || export.Download.URL == "" {
 		return PlatformError(fmt.Errorf("export %s is ready but has no download URL", export.ID))
@@ -189,6 +219,19 @@ func apiPrintSaved(app *App, saved *apiSavedFile) error {
 	})
 }
 
+// apiPrintParquetDownloadHints prints how to download a ready parquet export on stderr (human output only), so
+// stdout keeps the export.
+func apiPrintParquetDownloadHints(app *App, e *api.Export) {
+	out := app.Output()
+	if out.JSON() || e.Format != api.ExportParquet || e.State != api.ExportReady {
+		return
+	}
+	out.Infof("download the export and its files:")
+	out.Infof("  scantor exports download %s --files", e.ID)
+	out.Infof("or get its wget and aria2c commands:")
+	out.Infof("  scantor exports links %s", e.ID)
+}
+
 func apiWriteExport(w io.Writer, e *api.Export) error {
 	var kv apiKV
 	kv.add("export", e.ID)
@@ -197,6 +240,23 @@ func apiWriteExport(w io.Writer, e *api.Export) error {
 	kv.add("state", e.State)
 	if e.State == api.ExportReady {
 		kv.add("size", fmt.Sprintf("%d rows, %s", e.Rows, HumanBytes(e.Bytes)))
+	}
+	if p := e.Parquet; p != nil {
+		if e.State == api.ExportRunning && p.Progress != nil && p.Progress.Total > 0 {
+			kv.add("progress", fmt.Sprintf("%d%% (%d rows)", min(100, p.Progress.Done*100/p.Progress.Total), e.Rows))
+		}
+		kv.add("parts", strconv.Itoa(p.Parts))
+		files := fmt.Sprintf("%d (%s)", p.Files.Count, HumanBytes(p.Files.Bytes))
+		if p.Files.Unlisted > 0 {
+			files += fmt.Sprintf(", %d unlisted", p.Files.Unlisted)
+		}
+		kv.add("files", files)
+		if p.Complete != nil {
+			kv.add("complete", apiYesNo(*p.Complete))
+		}
+		if p.Manifest != nil {
+			kv.add("manifest sha256", p.Manifest.SHA256)
+		}
 	}
 	if e.Error != nil {
 		kv.add("error", fmt.Sprintf("%s (%s)", e.Error.Message, e.Error.Code))
@@ -236,9 +296,13 @@ func newExportsListCommand(app *App) *cobra.Command {
 				return err
 			}
 			err = app.Output().Print(list, func(w io.Writer) error {
-				t := Table{Headers: []string{"EXPORT", "SCAN", "FORMAT", "STATE", "ROWS", "SIZE", "CREATED"}}
+				t := Table{Headers: []string{"EXPORT", "SCAN", "FORMAT", "STATE", "ROWS", "SIZE", "FILES", "CREATED"}}
 				for _, e := range list.Items {
-					t.Add(e.ID, apiShortID(e.ScanID), e.Format, e.State, fmt.Sprintf("%d", e.Rows), HumanBytes(e.Bytes), apiTimeValue(e.CreatedAt))
+					files := "-"
+					if e.Parquet != nil {
+						files = fmt.Sprintf("%d (%s)", e.Parquet.Files.Count, HumanBytes(e.Parquet.Files.Bytes))
+					}
+					t.Add(e.ID, apiShortID(e.ScanID), e.Format, e.State, fmt.Sprintf("%d", e.Rows), HumanBytes(e.Bytes), files, apiTimeValue(e.CreatedAt))
 				}
 				return t.Write(w)
 			})
@@ -261,7 +325,8 @@ func newExportsGetCommand(app *App) *cobra.Command {
 		Use:   "get <export>",
 		Short: "Show or download a background export",
 		Long: "Show a background export. With --wait the command waits until it is ready or failed; with --file " +
-			"it also downloads the export (implies --wait).",
+			"it also downloads a JSONL or CSV export (implies --wait). A parquet export has many files: download it " +
+			"with 'scantor exports download'.",
 		Example: "  scantor exports get 8c1f6d0e-2a3b-4c5d-8e9f-0a1b2c3d4e5f --file results.jsonl",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -289,8 +354,10 @@ func newExportsDeleteCommand(app *App) *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <export>",
 		Short: "Delete a background export",
-		Long:  "Delete a background export and its file before it expires.",
-		Args:  cobra.ExactArgs(1),
+		Long: "Delete a background export and its file before it expires. Deleting a parquet export removes its " +
+			"tables and download lists, and its download links stop working; the scan's files and files already " +
+			"downloaded stay.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := app.APIClient()
 			if err != nil {

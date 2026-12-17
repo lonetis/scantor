@@ -51,7 +51,7 @@ scantor [flags]
 * [scantor credentials](#scantor-credentials)	 - Manage git credentials for private repositories
 * [scantor dev](#scantor-dev)	 - Run and debug a task folder
 * [scantor disclaimer](#scantor-disclaimer)	 - Show and edit the public disclaimer page (admins)
-* [scantor export](#scantor-export)	 - Export the analyses of a scan as JSONL or CSV
+* [scantor export](#scantor-export)	 - Export the analyses of a scan as JSONL, CSV or Parquet
 * [scantor exports](#scantor-exports)	 - Manage background exports of scan results
 * [scantor files](#scantor-files)	 - Download the files attached to analyses
 * [scantor groups](#scantor-groups)	 - List your groups; admins manage groups and their members
@@ -918,13 +918,15 @@ scantor disclaimer set [flags]
 
 ## scantor export
 
-Export the analyses of a scan as JSONL or CSV
+Export the analyses of a scan as JSONL, CSV or Parquet
 
 ### Synopsis
 
-Export the analyses of a scan, sorted by seq, as JSON Lines (whole analysis documents or the --fields projection) or CSV. Secret config values are masked.
+Export the analyses of a scan, sorted by seq, as JSON Lines (whole analysis documents or the --fields projection), CSV or Parquet. Secret config values are masked.
 
-By default the export streams directly to --file or stdout; this works up to the instance's inline limit. Larger exports run in the background with --background: the command prints the export, or with --wait (implied by --file) waits until it is ready and downloads it. Background exports are kept for a limited time; see 'scantor exports'.
+By default a JSONL or CSV export streams directly to --file or stdout; this works up to the instance's inline limit. Larger exports run in the background with --background: the command prints the export, or with --wait (implied by --file) waits until it is ready and downloads it. Background exports are kept for a limited time; see 'scantor exports'.
+
+--format parquet always runs in the background (--background is implied). It writes typed Parquet tables of the analyses and of their files, an export manifest and download lists; the scan's files are linked, not copied. With --wait the command waits until it is ready and prints how to download it: 'scantor exports download &lt;export&gt; --files', or the wget and aria2c commands of 'scantor exports links &lt;export&gt;'. --fields and --file apply to JSONL and CSV only, and a scan keeps a few parquet exports at a time: delete an older one to make room.
 
 ```
 scantor export <scan> [flags]
@@ -936,18 +938,19 @@ scantor export <scan> [flags]
   scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f > results.jsonl
   scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --format csv --status succeeded --fields seq,config,result --file results.csv
   scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --background --file results.jsonl
+  scantor export 5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f --format parquet --wait
 ```
 
 ### Options
 
 ```
       --after-seq int      start after this seq
-      --background         run the export as a background job (for large scans)
-      --fields strings     fields to export (dot paths, comma-separated; CSV columns)
+      --background         run the export as a background job (for large scans; implied by --format parquet)
+      --fields strings     fields to export (dot paths, comma-separated; CSV columns; not for parquet)
   -f, --file string        write the export to this file (- = stdout)
       --filter string      MongoDB filter (JSON object, @file or -)
       --force              overwrite an existing file
-      --format string      jsonl or csv (default "jsonl")
+      --format string      jsonl, csv or parquet (default "jsonl")
   -h, --help               help for export
       --status strings     only analyses with these statuses (comma-separated)
       --timeout duration   give up waiting after this duration (0 = no limit)
@@ -989,8 +992,11 @@ scantor exports [flags]
 
 * [scantor](#scantor)	 - Run scanning tasks at scale
 * [scantor exports delete](#scantor-exports-delete)	 - Delete a background export
+* [scantor exports download](#scantor-exports-download)	 - Download a parquet export and its files
 * [scantor exports get](#scantor-exports-get)	 - Show or download a background export
+* [scantor exports links](#scantor-exports-links)	 - Show the download links of a parquet export
 * [scantor exports list](#scantor-exports-list)	 - List background exports
+* [scantor exports revoke-links](#scantor-exports-revoke-links)	 - Revoke the download links of a parquet export
 
 
 ## scantor exports delete
@@ -999,7 +1005,7 @@ Delete a background export
 
 ### Synopsis
 
-Delete a background export and its file before it expires.
+Delete a background export and its file before it expires. Deleting a parquet export removes its tables and download lists, and its download links stop working; the scan's files and files already downloaded stay.
 
 ```
 scantor exports delete <export> [flags]
@@ -1022,13 +1028,63 @@ scantor exports delete <export> [flags]
 * [scantor exports](#scantor-exports)	 - Manage background exports of scan results
 
 
+## scantor exports download
+
+Download a parquet export and its files
+
+### Synopsis
+
+Download a parquet export into a directory: the export manifest, SHA256SUMS, the analyses and files tables and the download lists, each verified against SHA256SUMS, whose own hash comes from the API. With --files the command also downloads every file the download lists name to files/&lt;seq&gt;/&lt;fileId&gt;/&lt;safeName&gt;, each verified by its size and SHA-256 (the files table keeps the original names). It waits until the export is ready (--timeout).
+
+The directory (--dir; by default scantor-export-&lt;first 8 characters of the export id&gt; in the current directory, which the docker shim mounts) must be empty or hold an earlier download of the same export, unless --force. Running the command again resumes: a file present with its recorded size is skipped and partial files continue where they stopped. A file next to an aria2c control file (&lt;file&gt;.aria2) is unfinished and downloaded again. --verify re-hashes the files it would skip and downloads those that differ; use it after another tool wrote into the directory. --parts limits the download to some parts, such as 0,3-5; --parallel sets the number of parallel downloads.
+
+The command gets your export link itself and never prints it. Export links use the public URL of the instance and do not work through its tunnel URL. -o json prints the counts of downloaded, skipped and failed tables and files and the first failures.
+
+Exit status: 0 when everything is downloaded and verified; 3 when a download failed or was corrupt (run the command again to retry it), when the export's links stopped working or on interrupt; 2 for invalid flags, a directory with other content and an export that is not a parquet export.
+
+```
+scantor exports download <export> [flags]
+```
+
+### Examples
+
+```
+  scantor exports download 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b --files
+  scantor exports download 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b --dir results --parts 0,3-5 --parallel 16
+  scantor exports download 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b --files --verify -o json
+```
+
+### Options
+
+```
+      --dir string         download into this directory (default scantor-export-<first 8 characters of the export id>)
+      --files              also download every file the download lists name
+      --force              download into a directory that holds other content
+  -h, --help               help for download
+      --parallel int       number of parallel downloads (1–64) (default 8)
+      --parts string       only these parts: part numbers and ranges, comma-separated (0,3-5)
+      --timeout duration   give up waiting for the export to be ready after this duration (0 = no limit) (default 24h0m0s)
+      --verify             re-hash files that are already complete and download those that differ
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor exports](#scantor-exports)	 - Manage background exports of scan results
+
+
 ## scantor exports get
 
 Show or download a background export
 
 ### Synopsis
 
-Show a background export. With --wait the command waits until it is ready or failed; with --file it also downloads the export (implies --wait).
+Show a background export. With --wait the command waits until it is ready or failed; with --file it also downloads a JSONL or CSV export (implies --wait). A parquet export has many files: download it with 'scantor exports download'.
 
 ```
 scantor exports get <export> [flags]
@@ -1048,6 +1104,44 @@ scantor exports get <export> [flags]
   -h, --help               help for get
       --timeout duration   give up waiting after this duration (0 = no limit)
       --wait               wait until the export is ready or failed
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor exports](#scantor-exports)	 - Manage background exports of scan results
+
+
+## scantor exports links
+
+Show the download links of a parquet export
+
+### Synopsis
+
+Show your export link of a ready parquet export and copyable commands that download it with wget or aria2c, verify it with sha256sum and query it with DuckDB.
+
+The link is a secret bound to you: anyone holding it can download the export and every file it lists until the export expires, its links are revoked ('scantor exports revoke-links') or you lose access to its scan. Links always use the public URL of the instance and do not work through its tunnel URL. 'scantor exports download' needs no link: it fetches one itself.
+
+```
+scantor exports links <export> [flags]
+```
+
+### Examples
+
+```
+  scantor exports links 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b
+  scantor exports links 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b -o json | jq -r .commands.wget | sh
+```
+
+### Options
+
+```
+  -h, --help   help for links
 ```
 
 ### Options inherited from parent commands
@@ -1090,6 +1184,41 @@ scantor exports list [flags]
       --mine            only exports of your personal space and your groups (for admins, who otherwise see every space)
       --scan string     only exports of this scan
       --user string     only exports of this user's personal space (a user id; others than admins only their own)
+```
+
+### Options inherited from parent commands
+
+```
+  -o, --output format   output format: human or json (default human)
+```
+
+### SEE ALSO
+
+* [scantor exports](#scantor-exports)	 - Manage background exports of scan results
+
+
+## scantor exports revoke-links
+
+Revoke the download links of a parquet export
+
+### Synopsis
+
+Revoke every export link of a parquet export at once, including links you shared: wget, aria2c and other downloads that use them stop working. Get new links with 'scantor exports links'; 'scantor exports download' fetches a new one by itself.
+
+```
+scantor exports revoke-links <export> [flags]
+```
+
+### Examples
+
+```
+  scantor exports revoke-links 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b
+```
+
+### Options
+
+```
+  -h, --help   help for revoke-links
 ```
 
 ### Options inherited from parent commands

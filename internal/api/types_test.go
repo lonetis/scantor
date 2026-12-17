@@ -64,6 +64,8 @@ func TestDocExamplesRoundTrip(t *testing.T) {
 		"ScriptRunConfirmationDetails": func() any { return &ScriptRunConfirmationDetails{} },
 		"FileContent":                  func() any { return &FileContent{} },
 		"Bundle":                       func() any { return &Bundle{} },
+		"Export":                       func() any { return &Export{} },
+		"ExportLinks":                  func() any { return &ExportLinks{} },
 		"NodeOptOutList":               func() any { return &NodeOptOutList{} },
 		"Disclaimer":                   func() any { return &Disclaimer{} },
 		"OptOut":                       func() any { return &OptOut{} },

@@ -371,7 +371,7 @@ func devRemote(ctx context.Context, app *App, cfg Config, dir string, opts devOp
 		return interruptedOr(ctx, err)
 	}
 	if n := devTestRunFileCount(full); n > 0 {
-		if tunnel, publicURL := devThroughTunnel(ctx, client); tunnel {
+		if tunnel, publicURL := apiThroughTunnel(ctx, client); tunnel {
 			app.Output().Warnf("%d test-run file(s) not downloaded: downloads are not available through the tunnel URL; "+
 				"set SCANTOR_URL=%s to download them", n, publicURL)
 		} else {
@@ -446,8 +446,6 @@ func devCancelTestRun(ctx context.Context, app *App, client *api.Client, id stri
 	app.Output().Infof("cancelled test run %s", id)
 }
 
-// devDownloadTestRunFiles downloads the files of every analysis to <outDir>/files/<seq>/<fileId>/<name>,
-// the layout of local runs.
 // devTestRunFileCount counts the files of a test run's analyses.
 func devTestRunFileCount(run *api.TestRun) int {
 	n := 0
@@ -457,17 +455,8 @@ func devTestRunFileCount(run *api.TestRun) int {
 	return n
 }
 
-// devThroughTunnel reports whether SCANTOR_URL is the master's tunnel URL, where presigned downloads do not work
-// (getInstanceInfo.origin, docs/deployment.md §10.2), and the public URL to use instead. An orchestrator without the
-// field, or a failed lookup, counts as the public URL: the downloads are tried as before.
-func devThroughTunnel(ctx context.Context, client *api.Client) (bool, string) {
-	info, err := client.GetInstanceInfo(ctx)
-	if err != nil {
-		return false, ""
-	}
-	return info.Origin == "tunnel", info.PublicURL
-}
-
+// devDownloadTestRunFiles downloads the files of every analysis to <outDir>/files/<seq>/<fileId>/<name>,
+// the layout of local runs.
 func devDownloadTestRunFiles(ctx context.Context, app *App, client *api.Client, run *api.TestRun, outDir string) (int, error) {
 	n := 0
 	for _, a := range run.Analyses {

@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +59,41 @@ func TestScanNodeAllocationRequests(t *testing.T) {
 	b, _ = json.Marshal(UpdateScanNodeAllocations{Workers: &two})
 	if string(b) != `{"workers":2}` {
 		t.Fatalf("workers only: %s", b)
+	}
+}
+
+// getExportLinks and revokeExportLinks address the links of one export; exportScanInline refuses the
+// parquet format before any request.
+func TestExportLinksRequests(t *testing.T) {
+	const exportID = "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"exportId":"`+exportID+`","base":"https://scantor.example.org/dl/`+exportID+`/sdl_x/","cutDirs":4,`+
+			`"sums":{"path":"SHA256SUMS","bytes":12,"sha256":"ab"},"files":{"listed":3,"bytes":30},"commands":{"cli":"scantor exports download `+exportID+` --files"}}`)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv, Credential{Kind: PrincipalUser, Token: "sk_scantor_test"})
+	ctx := context.Background()
+
+	links, err := c.GetExportLinks(ctx, exportID)
+	if err != nil || links.ExportID != exportID || links.CutDirs != 4 || links.Sums.Path != "SHA256SUMS" || links.Files.Listed != 3 ||
+		links.Commands.CLI != "scantor exports download "+exportID+" --files" {
+		t.Fatalf("links: %+v %v", links, err)
+	}
+	if err := c.RevokeExportLinks(ctx, exportID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExportScanInline(ctx, "s", ExportInlineQuery{Format: ExportParquet}); !errors.Is(err, ErrInlineParquet) {
+		t.Fatalf("inline parquet: %v", err)
+	}
+	want := []string{"GET /api/exports/" + exportID + "/links", "DELETE /api/exports/" + exportID + "/links"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("requests = %v", got)
 	}
 }

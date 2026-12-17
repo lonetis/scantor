@@ -59,6 +59,9 @@ type Policy struct {
 	EnforcePlaintext bool
 	// Resolver resolves host names for the plaintext check; nil uses net.DefaultResolver.
 	Resolver *net.Resolver
+	// MaxConnsPerHost, when > 0, bounds the connections per host of both transports and keeps as many idle
+	// (parallel downloads of `scantor exports download`); 0 keeps the defaults.
+	MaxConnsPerHost int
 }
 
 // TLSConfig returns a client TLS configuration with the system roots plus CACertPEM. Certificate
@@ -214,6 +217,13 @@ func (p Policy) HTTPTransport() (http.RoundTripper, error) {
 		DialContext:     p.PlaintextDialer(dialer),
 		MaxIdleConns:    32,
 		IdleConnTimeout: 90 * time.Second,
+	}
+	if p.MaxConnsPerHost > 0 {
+		for _, t := range []*http.Transport{secure, plain} {
+			t.MaxConnsPerHost = p.MaxConnsPerHost
+			t.MaxIdleConnsPerHost = p.MaxConnsPerHost
+			t.MaxIdleConns = max(t.MaxIdleConns, p.MaxConnsPerHost)
+		}
 	}
 	return &policyTransport{secure: secure, plain: plain}, nil
 }

@@ -552,8 +552,16 @@ func (c *Client) GetFileDownload(ctx context.Context, analysisID, fileID string)
 
 // ── exports and jobs ─────────────────────────────────────────────────────────
 
-// ExportScanInline calls exportScanInline and returns the streamed JSONL or CSV body.
+// ErrInlineParquet is returned by ExportScanInline for the parquet format, which runs only in the
+// background (ExportScan).
+var ErrInlineParquet = errors.New("parquet exports run only in the background: use exportScan")
+
+// ExportScanInline calls exportScanInline and returns the streamed JSONL or CSV body. The parquet format
+// is refused before any request (ErrInlineParquet).
 func (c *Client) ExportScanInline(ctx context.Context, scanID string, query ExportInlineQuery) (io.ReadCloser, error) {
+	if query.Format == ExportParquet {
+		return nil, ErrInlineParquet
+	}
 	q := url.Values{}
 	setIf(q, "format", query.Format)
 	setList(q, "status", query.Statuses)
@@ -603,6 +611,18 @@ func (c *Client) GetExport(ctx context.Context, exportID string, wait int) (*Exp
 // DeleteExport calls deleteExport.
 func (c *Client) DeleteExport(ctx context.Context, exportID string) error {
 	return c.userCall(ctx, http.MethodDelete, "/api/exports/"+PathSegment(exportID), nil, nil, nil, 0)
+}
+
+// GetExportLinks calls getExportLinks: the caller's export link of a ready parquet export, minted anew on
+// every call. The base and every command but CLI are a secret bound to the caller.
+func (c *Client) GetExportLinks(ctx context.Context, exportID string) (*ExportLinks, error) {
+	var out ExportLinks
+	return &out, c.getJSON(ctx, "/api/exports/"+PathSegment(exportID)+"/links", nil, &out)
+}
+
+// RevokeExportLinks calls revokeExportLinks: every export link of the parquet export stops working.
+func (c *Client) RevokeExportLinks(ctx context.Context, exportID string) error {
+	return c.userCall(ctx, http.MethodDelete, "/api/exports/"+PathSegment(exportID)+"/links", nil, nil, nil, 0)
 }
 
 // ListJobsQuery holds the parameters of listJobs; the space selector keeps the jobs of one space (Group,
