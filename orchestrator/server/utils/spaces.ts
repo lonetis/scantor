@@ -1,3 +1,4 @@
+import { isLiveGroup } from './groups'
 import { useCollections } from './mongo'
 import { getCachedUser, isUserBanned } from './user-cache'
 
@@ -31,4 +32,18 @@ export async function spacePolicy(space: { spaceId: string; groupId: string | nu
   const group = await useCollections().groups.findOne({ _id: space.groupId }, { projection: { _id: 1, canRunPrivileged: 1, maxWorkers: 1, deletingAt: 1 } })
   if (!group || group.deletingAt) return { ...MISSING }
   return { canRunPrivileged: group.canRunPrivileged === true, maxWorkers: group.maxWorkers ?? 0, exists: true }
+}
+
+/**
+ * True while a space may still be used: a personal space while its owner exists and is not banned, a group space while
+ * the group exists and is not being deleted. A document without a space (`spaceId` missing) or with an inconsistent
+ * `groupId` never is. Script-run tokens (utils/script-run-tokens.ts) and export links (services/exports/link-access.ts)
+ * check it on every request; the owner comes through the 30 s user cache, a group is read fresh.
+ */
+export async function isSpaceActive(space: { spaceId?: string | null; groupId?: string | null }): Promise<boolean> {
+  if (!space.spaceId) return false
+  const groupId = space.groupId ?? null
+  if (groupId !== null) return groupId === space.spaceId && (await isLiveGroup(groupId))
+  const owner = await getCachedUser(space.spaceId)
+  return owner !== null && !isUserBanned(owner)
 }

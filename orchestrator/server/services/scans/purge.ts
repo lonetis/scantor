@@ -2,16 +2,17 @@ import { cancelActiveJobs } from '../../utils/jobs'
 import { useCollections } from '../../utils/mongo'
 import { deletePrefix } from '../../utils/s3'
 import type { UserPurgeContext, UserPurgeStep } from '../../utils/user-purge'
+import { EXPORT_SCAN_DELETED, stopExportWrites } from '../exports/objects'
 import { deleteOrphanedUploads } from '../uploads/orphans'
 import { deleteScanAnalyses, deleteScanBrokerObjects, deleteScanExports, deleteScanWorkers, settleDelayMs } from './delete'
 import { cancelScansOfUser } from './lifecycle'
 
 // The scans steps of the userPurge job (docs/data-model.md §5; server/utils/user-purge.ts): step 10 cancels the
-// scans of the user's personal space, step 40 deletes them with the scan-delete logic (broker objects first, one
-// settle delay for all scans, a final analyses sweep, the uploads of deleted users that only these scans still
-// referenced) and then removes the scan documents themselves: the space is gone, so no tombstone is kept (the ingestor
-// drops results of unknown scans just like those of deleted ones). Scans of group spaces stay, also those the user
-// started (their `userId` keeps naming the creator). Both steps are idempotent.
+// scans of the user's personal space, step 40 deletes them with the scan-delete logic (their exports stop writing and
+// the broker objects go first, one settle delay for all scans, a final analyses sweep, the uploads of deleted users
+// that only these scans still referenced) and then removes the scan documents themselves: the space is gone, so no
+// tombstone is kept (the ingestor drops results of unknown scans just like those of deleted ones). Scans of group
+// spaces stay, also those the user started (their `userId` keeps naming the creator). Both steps are idempotent.
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -38,6 +39,7 @@ export async function purgeUserScans({ userId, config, signal, log }: UserPurgeC
     signal.throwIfAborted()
     await cancelActiveJobs('scanRetryFailed', scanId)
     await cancelActiveJobs('scanDelete', scanId)
+    await stopExportWrites({ scanId }, EXPORT_SCAN_DELETED)
     await deleteScanBrokerObjects(scanId)
   }
   const settleUntil = Date.now() + settleDelayMs(config)

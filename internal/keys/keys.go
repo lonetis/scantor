@@ -13,6 +13,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -41,20 +42,22 @@ const (
 	LabelBuiltinNode     = "builtin-node"
 	LabelMongoQuery      = "mongo-query"
 	LabelScriptRunToken  = "script-run-token"
+	LabelExportLink      = "export-link"
 )
 
 // Labels lists every HKDF label in the order of docs/architecture.md §9.
 var Labels = []string{
 	LabelBetterAuth, LabelRegistrySigning, LabelRegistryPush, LabelRegistryHTTP, LabelWorkerToken,
 	LabelAMQP, LabelCredentials, LabelConfigSecrets, LabelToolsCookie, LabelEditorCookie,
-	LabelBuiltinNode, LabelMongoQuery, LabelScriptRunToken,
+	LabelBuiltinNode, LabelMongoQuery, LabelScriptRunToken, LabelExportLink,
 }
 
 // Token prefixes.
 const (
-	NodeTokenPrefix      = "snt_"
-	WorkerTokenPrefix    = "swt_"
-	ScriptRunTokenPrefix = "ssr_"
+	NodeTokenPrefix       = "snt_"
+	WorkerTokenPrefix     = "swt_"
+	ScriptRunTokenPrefix  = "ssr_"
+	ExportLinkTokenPrefix = "sdl_"
 )
 
 // ErrEmptySecret is returned when SCANTOR_SECRET is empty: deriving from an empty secret would produce
@@ -191,6 +194,76 @@ func ParseScriptRunToken(token string) (scriptRunID, mac string, ok bool) {
 		return "", "", false
 	}
 	return m[1], m[2], true
+}
+
+// exportMACBytes is the length of the truncated MACs of export link tokens and file seals.
+const exportMACBytes = 16
+
+var lowercaseUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// uuidBytes returns the 16 bytes of a lowercase uuid with dashes.
+func uuidBytes(id, what string) ([]byte, error) {
+	if !lowercaseUUIDPattern.MatchString(id) {
+		return nil, fmt.Errorf("%s is not a lowercase uuid", what)
+	}
+	b, err := hex.DecodeString(id[0:8] + id[9:13] + id[14:18] + id[19:23] + id[24:36])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return b, nil
+}
+
+// ExportLinkToken returns the export link token of userID for one parquet export and link epoch:
+// "sdl_" + base64url(userId (16 bytes) || epoch (uint32 big endian) || mac16) with
+// mac16 = HMAC-SHA256(key("export-link"), "export-link/v1\n" exportId "\n" userId "\n" epoch)[0:16].
+// A token minted with admin power (by a principal with effective admin power) MACs the domain
+// "export-link-admin/v1" instead, with the same grammar. The orchestrator mints and checks it
+// (server/utils/export-links.ts); the Go side implements it for the shared vectors.
+func ExportLinkToken(secret, exportID, userID string, epoch uint32, adminPower bool) (string, error) {
+	if _, err := uuidBytes(exportID, "the export id"); err != nil {
+		return "", err
+	}
+	user, err := uuidBytes(userID, "the user id")
+	if err != nil {
+		return "", err
+	}
+	k, err := Derive(secret, LabelExportLink)
+	if err != nil {
+		return "", err
+	}
+	domain := "export-link/v1"
+	if adminPower {
+		domain = "export-link-admin/v1"
+	}
+	mac := hmacSHA256(k, domain+"\n"+exportID+"\n"+userID+"\n"+strconv.FormatUint(uint64(epoch), 10))
+	payload := make([]byte, 0, 16+4+exportMACBytes)
+	payload = append(payload, user...)
+	payload = binary.BigEndian.AppendUint32(payload, epoch)
+	payload = append(payload, mac[:exportMACBytes]...)
+	return ExportLinkTokenPrefix + b64url(payload), nil
+}
+
+// ExportFileSeal returns the seal of one listed file of a parquet export:
+// base64url(executionId (16 bytes)) + base64url(mac16) with mac16 = HMAC-SHA256(key("export-link"),
+// "export-file/v1\n" exportId "\n" seq "\n" executionId "\n" fileId "\n" safeName)[0:16] and seq in
+// canonical decimal. Like ExportLinkToken it exists here for the shared vectors.
+func ExportFileSeal(secret, exportID string, seq int64, executionID, fileID, safeName string) (string, error) {
+	if _, err := uuidBytes(exportID, "the export id"); err != nil {
+		return "", err
+	}
+	if seq < 0 {
+		return "", fmt.Errorf("invalid seq %d", seq)
+	}
+	execution, err := uuidBytes(executionID, "the execution id")
+	if err != nil {
+		return "", err
+	}
+	k, err := Derive(secret, LabelExportLink)
+	if err != nil {
+		return "", err
+	}
+	mac := hmacSHA256(k, "export-file/v1\n"+exportID+"\n"+strconv.FormatInt(seq, 10)+"\n"+executionID+"\n"+fileID+"\n"+safeName)
+	return b64url(execution) + b64url(mac[:exportMACBytes]), nil
 }
 
 // AMQPPassword returns the password of the per-scan RabbitMQ user scan-<scanId>:

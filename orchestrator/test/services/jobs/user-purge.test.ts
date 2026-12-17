@@ -8,7 +8,8 @@ import { FakeCollection } from '../../helpers/fake-collection'
 
 // The userPurge job (docs/data-model.md §5): registered steps run in order and a restarted job resumes at the step
 // recorded in its cursor. The foundation steps delete the user's personal space only, S3 objects per document by key,
-// never documents of a group space the user created.
+// never documents of a group space the user created. A parquet export's stored key is its own prefix, the only prefix
+// a purge deletes, and only when it is exactly `exports/<scanId>/<exportId>/`.
 
 const store = {
   exports: new FakeCollection<ExportDoc>('exports'),
@@ -18,15 +19,16 @@ const store = {
   jobs: new FakeCollection<JobDoc>('jobs'),
   scans: new FakeCollection<ScanDoc>('scans'),
 }
-const s3 = { deleted: [] as string[] }
+const s3 = { deleted: [] as string[], missing: new Set<string>() }
 
 vi.mock('../../../server/utils/users', () => ({ deleteAuthUser: vi.fn() }))
 vi.mock('../../../server/utils/s3', () => ({
   deleteObject: async (key: string) => {
+    if (s3.missing.has(key)) throw Object.assign(new Error('gone'), { name: 'NoSuchKey' })
     s3.deleted.push(key)
   },
-  deletePrefix: vi.fn(),
-  isS3NotFound: () => false,
+  deletePrefix: vi.fn(async () => 0),
+  isS3NotFound: (error: unknown) => (error as { name?: string } | null)?.name === 'NoSuchKey',
 }))
 vi.mock('../../../server/utils/mongo', () => ({
   useCollections: () => Object.fromEntries(Object.entries(store).map(([name, collection]) => [name, collection.asCollection()])),
@@ -132,6 +134,8 @@ describe('foundation purge steps', () => {
     registerFoundationPurgeSteps()
     for (const collection of Object.values(store)) collection.docs.length = 0
     s3.deleted.length = 0
+    s3.missing.clear()
+    vi.mocked(deletePrefix).mockClear()
   })
 
   it('registers its steps in the documented order', () => {
@@ -153,6 +157,61 @@ describe('foundation purge steps', () => {
     expect(s3.deleted).toEqual(['exports/user-1/x1.jsonl'])
     expect(store.jobs.docs[0]).toMatchObject({ state: 'cancelled', active: false })
     expect(deletePrefix).not.toHaveBeenCalled()
+  })
+
+  it('deletes a personal parquet export by its own prefix and legacy exports by key, quietly when already gone', async () => {
+    const scanId = '5e1f0c4b-2a19-4f8e-8d7c-6b5a4f3e2d1d'
+    const parquetId = '0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b'
+    const teamParquetId = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d'
+    store.exports.docs.push(
+      { _id: parquetId, ...personal, format: 'parquet', key: `exports/${scanId}/${parquetId}/` },
+      { _id: 'x-legacy', ...personal, format: 'csv', key: 'exports/user-1/x-legacy.csv' },
+      { _id: 'x-gone', ...personal, format: 'jsonl', key: `exports/${scanId}/x-gone.jsonl` },
+      { _id: teamParquetId, ...inGroup, format: 'parquet', key: `exports/${scanId}/${teamParquetId}/` },
+    )
+    s3.missing.add(`exports/${scanId}/x-gone.jsonl`)
+    await purgeUserExports(stepContext())
+    expect(ids(store.exports)).toEqual([teamParquetId])
+    expect(deletePrefix).toHaveBeenCalledTimes(1)
+    expect(deletePrefix).toHaveBeenCalledWith(`exports/${scanId}/${parquetId}/`)
+    expect(s3.deleted).toEqual(['exports/user-1/x-legacy.csv'])
+  })
+
+  it('stops the writes of every personal export before the first objects go', async () => {
+    const scanId = '5e1f0c4b-2a19-4f8e-8d7c-6b5a4f3e2d1d'
+    const parquetId = '0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b'
+    const teamParquetId = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d'
+    store.exports.docs.push(
+      { _id: parquetId, ...personal, format: 'parquet', state: 'running', key: `exports/${scanId}/${parquetId}/` },
+      { _id: 'x-queued', ...personal, format: 'jsonl', state: 'queued', key: `exports/${scanId}/x-queued.jsonl` },
+      { _id: teamParquetId, ...inGroup, format: 'parquet', state: 'running', key: `exports/${scanId}/${teamParquetId}/` },
+    )
+    store.jobs.docs.push({ _id: 'j-team', kind: 'export', subject: { kind: 'export', id: teamParquetId }, active: true, state: 'running', ...inGroup })
+    const seen: unknown[] = []
+    vi.mocked(deletePrefix).mockImplementationOnce(async () => {
+      seen.push(store.exports.docs.map((doc) => [doc._id, doc.state, (doc.error as { code?: string } | undefined)?.code]))
+      return 0
+    })
+    await purgeUserExports(stepContext())
+    // when the parquet prefix was listed, both personal exports had stopped; the group's export never did
+    expect(seen).toEqual([
+      [
+        [parquetId, 'failed', 'exportDeleted'],
+        ['x-queued', 'failed', 'exportDeleted'],
+        [teamParquetId, 'running', undefined],
+      ],
+    ])
+    expect(ids(store.exports)).toEqual([teamParquetId])
+    expect(store.jobs.docs.find((doc) => doc._id === 'j-team')).toMatchObject({ state: 'running', active: true })
+  })
+
+  it('refuses a parquet export whose stored prefix is not exactly its own and keeps its document', async () => {
+    const scanId = '5e1f0c4b-2a19-4f8e-8d7c-6b5a4f3e2d1d'
+    const parquetId = '0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b'
+    store.exports.docs.push({ _id: parquetId, ...personal, format: 'parquet', key: `exports/${scanId}/` })
+    await expect(purgeUserExports(stepContext())).rejects.toThrow(/refusing to delete prefix/)
+    expect(deletePrefix).not.toHaveBeenCalled()
+    expect(ids(store.exports)).toEqual([parquetId])
   })
 
   it('deletes the personal uploads by key, keeps group ones and keeps one a live scan of another space references in place', async () => {

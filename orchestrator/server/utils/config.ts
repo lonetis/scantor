@@ -114,6 +114,17 @@ export interface Config {
   queryMaxDocs: number
   userMaxConcurrentQueries: number
   exportInlineMax: number
+  // parquet exports
+  /** parquet writer subprocesses running at once in this process (export writer slots) */
+  exportParquetWriters: number
+  /** soft memory limit (GOMEMLIMIT) of each parquet writer subprocess */
+  exportParquetWriterMemoryBytes: number
+  /** queued, running or ready parquet exports one scan may have */
+  exportParquetMaxPerScan: number
+  /** most analyses in one part of a parquet export */
+  exportParquetPartRows: number
+  /** most listed files in one part of a parquet export (its download lists take up to about 1 KiB per file in memory) */
+  exportParquetPartFiles: number
   // scans, results and files
   maxAnalysesPerScan: number
   maxWorkersPerScan: number
@@ -522,6 +533,12 @@ const VARIABLES = {
   queryMaxDocs: v('SCANTOR_QUERY_MAX_DOCS', '10000', integer(1, 10_000_000)),
   userMaxConcurrentQueries: v('SCANTOR_USER_MAX_CONCURRENT_QUERIES', '4', integer(1, 1000)),
   exportInlineMax: v('SCANTOR_EXPORT_INLINE_MAX', '50000', integer(0)),
+
+  exportParquetWriters: v('SCANTOR_EXPORT_PARQUET_WRITERS', '1', integer(1, 16)),
+  exportParquetWriterMemoryBytes: v('SCANTOR_EXPORT_PARQUET_WRITER_MEMORY', '512MiB', byteSize(64 * 1024 ** 2)),
+  exportParquetMaxPerScan: v('SCANTOR_EXPORT_PARQUET_MAX_PER_SCAN', '3', integer(1, 100)),
+  exportParquetPartRows: v('SCANTOR_EXPORT_PARQUET_PART_ROWS', '1000000', integer(1, 10_000_000)),
+  exportParquetPartFiles: v('SCANTOR_EXPORT_PARQUET_PART_FILES', '100000', integer(1, 200_000)),
 
   maxAnalysesPerScan: v('SCANTOR_MAX_ANALYSES_PER_SCAN', '20000000', integer(1)),
   maxWorkersPerScan: v('SCANTOR_MAX_WORKERS_PER_SCAN', '100', integer(1, 100_000)),

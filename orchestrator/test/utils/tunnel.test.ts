@@ -83,7 +83,7 @@ describe('constants', () => {
     expect(TUNNEL_PROXY_HOST).toBe('cloudflared')
     expect(TUNNEL_PROFILE).toBe('cloudflare-tunnel')
     expect(TUNNEL_WAIT_MAX_SECONDS).toBe(90)
-    expect(TUNNEL_REFUSED_PREFIXES).toEqual(['/api/node', '/api/runtime', '/api/script-runtime', '/api/tools', '/api/registry', '/api/editor'])
+    expect(TUNNEL_REFUSED_PREFIXES).toEqual(['/api/node', '/api/runtime', '/api/script-runtime', '/api/tools', '/api/registry', '/api/editor', '/dl'])
   })
 })
 
@@ -101,6 +101,8 @@ describe('isTunnelRefusedPath', () => {
     '/api/registry/token',
     '/api/editor',
     '/api/editor/session',
+    '/dl',
+    '/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_x/o/index.txt',
   ])('refuses %s', (path) => {
     expect(isTunnelRefusedPath(path)).toBe(true)
   })
@@ -123,6 +125,9 @@ describe('isTunnelRefusedPath', () => {
     '/',
     '/API/node/assignments',
     '/x/api/node',
+    '/dlx',
+    '/downloads',
+    '/api/dl',
   ])('lets %s through', (path) => {
     expect(isTunnelRefusedPath(path)).toBe(false)
   })

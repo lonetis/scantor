@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { defineEventHandler, getRequestHeader, setResponseHeader, setResponseStatus } from 'h3'
 import { isDisclaimerHostHeader } from '../services/disclaimer/headers'
+import type { ExportLinkContext } from '../services/exports/link-route'
 import { CLIENT_IP_HEADER, computeClientIp, normalizeHost } from '../utils/client-ip'
 import { useConfig } from '../utils/config'
 import { useLogger } from '../utils/logger'
@@ -12,7 +13,10 @@ import { classifyRequest, isTunnelHost } from '../utils/tunnel'
 // listener for the editor host, for the disclaimer host name (any port, from every peer: a proxy or tunnel route that
 // sends it here never serves the dashboard, /api or /mcp there; security.md DSC-1) and for a mismatched tunnel request
 // (the tunnel URL's host from another peer, cloudflared with another host, or, without a tunnel URL, any request from
-// the tunnel side, TUN-9; utils/tunnel.ts), and the access log line of every API, MCP and discovery request.
+// the tunnel side, TUN-9; utils/tunnel.ts), and the access log line of every API, MCP, discovery and export link (`/dl`)
+// request. An export link's line carries the export and the link's user once its token verified
+// (services/exports/link-route.ts), and its path with the token redacted by the logger; a download sends one request
+// per file, so the lines of successful (and rate-limited) /dl requests are debug.
 
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/
 const log = useLogger('http')
@@ -33,8 +37,10 @@ function isEditorHost(host: string | undefined): boolean {
   }
 }
 
-function logged(path: string): boolean {
-  return path.startsWith('/api/') || path === '/mcp' || path.startsWith('/.well-known/')
+/** The level of a request's access log line, or null for a request without one (pages). */
+function accessLogLevel(path: string, status: number): 'info' | 'debug' | null {
+  if (path === '/dl' || path.startsWith('/dl/')) return status < 400 || status === 429 ? 'debug' : 'info'
+  return path.startsWith('/api/') || path === '/mcp' || path.startsWith('/.well-known/') ? 'info' : null
 }
 
 /**
@@ -95,22 +101,27 @@ export default defineEventHandler((event) => {
       : 'Misdirected Request: the tunnel URL is served only through the Cloudflare Tunnel, which serves nothing else.\n'
   }
 
-  if (logged(path)) {
-    event.node.res.once('finish', () => {
-      const principal = event.context.principal as Principal | null | undefined
-      log.info('request', {
-        requestId,
-        method: event.method,
-        path,
-        origin,
-        status: event.node.res.statusCode,
-        durationMs: Math.round(performance.now() - started),
-        clientIp,
-        principal: principal?.kind,
-        userId: principal?.kind === 'user' ? principal.user.id : principal?.kind === 'scriptRun' ? principal.scriptRun.userId : undefined,
-        operationId: (event.context.operation as { operationId?: string } | undefined)?.operationId,
-        code: typeof event.context.errorCode === 'string' ? event.context.errorCode : undefined,
-      })
+  // The level depends on the status, known only once the response finished; pages get no line.
+  event.node.res.once('finish', () => {
+    const status = event.node.res.statusCode
+    const level = accessLogLevel(path, status)
+    if (level === null) return
+    const principal = event.context.principal as Principal | null | undefined
+    const exportLink = event.context.exportLink as ExportLinkContext | undefined
+    log[level]('request', {
+      requestId,
+      method: event.method,
+      path,
+      origin,
+      status,
+      durationMs: Math.round(performance.now() - started),
+      clientIp,
+      principal: principal?.kind,
+      userId: principal?.kind === 'user' ? principal.user.id : principal?.kind === 'scriptRun' ? principal.scriptRun.userId : undefined,
+      operationId: (event.context.operation as { operationId?: string } | undefined)?.operationId,
+      code: typeof event.context.errorCode === 'string' ? event.context.errorCode : undefined,
+      exportId: exportLink?.exportId,
+      linkUserId: exportLink?.userId,
     })
-  }
+  })
 })

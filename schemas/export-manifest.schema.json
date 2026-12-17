@@ -1,0 +1,1111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scantor.dev/schemas/export-manifest.schema.json",
+  "title": "scantor export manifest (manifest.json of a parquet export)",
+  "description": "The export manifest `manifest.json` of a ready parquet export (prefix exports/<scanId>/<exportId>/): what was selected and how complete it is, a masked snapshot of the scan, the schema snapshot the columns come from, the layout and column tree of the export tables, and every part and download list with its size and SHA-256 (also in SHA256SUMS). Built by the orchestrator (services/exports/manifest.ts) when the export becomes ready. Deterministic for a given export document: what it takes from the scan, the build and the configuration is frozen into the document by the first finalize step, and it holds no time of the finalize step, so every finalize of the export writes the same bytes. It never holds a URL, an export link, a file seal or a secret. Strict: unknown keys are rejected at every level this schema defines; configs, filters and the task schemas stay opaque objects. A breaking change bumps formatVersion. $defs/columnNode is identical to the one of schemas/export-writer.schema.json. See docs/data-model.md §4.14.3 and docs/guide/exports.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "formatVersion",
+    "kind",
+    "scantorVersion",
+    "export",
+    "scan",
+    "schemas",
+    "layout",
+    "columns",
+    "tables",
+    "statuses",
+    "files",
+    "lists",
+    "downloads"
+  ],
+  "properties": {
+    "formatVersion": {
+      "description": "Format version of the parquet export (manifest, tables and lists). Always 1 for this schema.",
+      "const": 1
+    },
+    "kind": {
+      "const": "scantor-parquet-export"
+    },
+    "scantorVersion": {
+      "description": "Build version of the orchestrator that wrote the export.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "export": {
+      "description": "The export: its selection, the snapshot taken at its first start and whether it holds every analysis of the scan.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "createdAt",
+        "expiresAt",
+        "snapshotAt",
+        "filter",
+        "afterSeq",
+        "untilSeq",
+        "complete",
+        "completeness"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/isoDate"
+        },
+        "expiresAt": {
+          "description": "When the export and its download links expire (createdAt plus SCANTOR_EXPORT_RETENTION_DAYS).",
+          "$ref": "#/$defs/isoDate"
+        },
+        "snapshotAt": {
+          "description": "The export's first start, when the schema snapshot and untilSeq were taken.",
+          "$ref": "#/$defs/isoDate"
+        },
+        "filter": {
+          "description": "The export's analysis filter (the allowlist of queryAnalyses); {} selects every analysis.",
+          "type": "object"
+        },
+        "afterSeq": {
+          "description": "The export starts after this seq; null starts at the first analysis.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "untilSeq": {
+          "description": "The scan's highest seq at the first start, the last seq the export may hold; -1 when the scan had no analyses.",
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 9007199254740991
+        },
+        "complete": {
+          "description": "Whether the export holds every analysis of the scan: completeness.selection is all, completeness.scanTerminal, completeness.rows equals completeness.confirmed and completeness.seqDense.",
+          "type": "boolean"
+        },
+        "completeness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "selection",
+            "scanStateAtStart",
+            "scanTerminal",
+            "confirmed",
+            "rows",
+            "seqDense"
+          ],
+          "properties": {
+            "selection": {
+              "description": "all: filter {} and afterSeq null; filtered: the filter or afterSeq narrowed the selection.",
+              "enum": [
+                "all",
+                "filtered"
+              ]
+            },
+            "scanStateAtStart": {
+              "description": "The scan's state at the export's first start.",
+              "$ref": "#/$defs/scanState"
+            },
+            "scanTerminal": {
+              "description": "Whether scanStateAtStart is completed, failed or cancelled.",
+              "type": "boolean"
+            },
+            "confirmed": {
+              "description": "The scan's scheduling.confirmed: analyses its schedule produced.",
+              "$ref": "#/$defs/count"
+            },
+            "rows": {
+              "description": "Rows of the analyses table.",
+              "$ref": "#/$defs/count"
+            },
+            "seqDense": {
+              "description": "Whether the rows are exactly seq 0 to rows - 1: rows is 0, or the first part starts at seq 0 and the last part ends at seq rows - 1.",
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "scan": {
+      "description": "A snapshot of the scan picked from its getScan representation when the export's final objects were first written (just before it became ready), masked like it. Omitted: taskConfig, nodeAllocations, conditions, user ids, space fields and node data.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "state",
+        "round",
+        "createdAt",
+        "startedAt",
+        "completedAt",
+        "task",
+        "revision",
+        "scanConfig",
+        "settings",
+        "scheduling",
+        "stats"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "name": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/scanState"
+        },
+        "round": {
+          "description": "Retry-failed generation of the scan (starts at 1).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "createdAt": {
+          "$ref": "#/$defs/isoDate"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/isoDateOrNull"
+        },
+        "completedAt": {
+          "$ref": "#/$defs/isoDateOrNull"
+        },
+        "task": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "name": {
+              "$ref": "#/$defs/taskName"
+            }
+          }
+        },
+        "revision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "number",
+            "ref",
+            "language"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "number": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "ref": {
+              "description": "Revision reference <task>@<number>, always without the group.",
+              "type": "string",
+              "maxLength": 75,
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?@[1-9][0-9]{0,9}$"
+            },
+            "language": {
+              "description": "Task language: a key of schemas/languages.json.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          }
+        },
+        "scanConfig": {
+          "description": "The scan config, secrets masked as in getScan.",
+          "type": "object"
+        },
+        "settings": {
+          "description": "The scan settings as in getScan (workers, processes, timeoutMs, maxAttempts, backoff, resources, …).",
+          "type": "object",
+          "required": [
+            "workers",
+            "processes",
+            "timeoutMs",
+            "maxAttempts"
+          ],
+          "properties": {
+            "workers": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "processes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "scheduling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "confirmed",
+            "resolved"
+          ],
+          "properties": {
+            "confirmed": {
+              "description": "Analyses the schedule produced and confirmed.",
+              "$ref": "#/$defs/count"
+            },
+            "resolved": {
+              "description": "Template resolutions by call key (`call:<n>`) as in getScan, secrets masked.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "template"
+                ],
+                "properties": {
+                  "template": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9]{0,31}$"
+                  },
+                  "scanConfig": {
+                    "type": "object"
+                  },
+                  "provenance": {
+                    "type": "object"
+                  },
+                  "expectedTotal": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/count"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "at": {
+                    "$ref": "#/$defs/isoDate"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "stats": {
+          "description": "The scan's analysis counters when the export's final objects were first written.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pending",
+            "retrying",
+            "succeeded",
+            "failed",
+            "lost",
+            "cancelled",
+            "recountedAt"
+          ],
+          "properties": {
+            "pending": {
+              "$ref": "#/$defs/count"
+            },
+            "retrying": {
+              "$ref": "#/$defs/count"
+            },
+            "succeeded": {
+              "$ref": "#/$defs/count"
+            },
+            "failed": {
+              "$ref": "#/$defs/count"
+            },
+            "lost": {
+              "$ref": "#/$defs/count"
+            },
+            "cancelled": {
+              "$ref": "#/$defs/count"
+            },
+            "recountedAt": {
+              "$ref": "#/$defs/isoDateOrNull"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "description": "The schema snapshot (the internal object source-<id>.json, taken at the first start) the config and result columns were typed from.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "analysisConfig",
+        "result",
+        "fileRefPaths",
+        "secretPaths"
+      ],
+      "properties": {
+        "source": {
+          "description": "revision: the schemas of the scan's revision; none: the revision or its description was gone at the first start, so config and result are JSON columns.",
+          "enum": [
+            "revision",
+            "none"
+          ]
+        },
+        "analysisConfig": {
+          "$ref": "#/$defs/taskSchema"
+        },
+        "result": {
+          "$ref": "#/$defs/taskSchema"
+        },
+        "fileRefPaths": {
+          "description": "Paths of the FileRef objects of the result (`x-scantor: file`).",
+          "$ref": "#/$defs/pointers"
+        },
+        "secretPaths": {
+          "description": "The scan's secret pointers; the values at these paths are \"***\" in every table.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "analysisConfig",
+            "result"
+          ],
+          "properties": {
+            "analysisConfig": {
+              "$ref": "#/$defs/pointers"
+            },
+            "result": {
+              "$ref": "#/$defs/pointers"
+            }
+          }
+        }
+      }
+    },
+    "layout": {
+      "description": "How the export tables are laid out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sortedBy",
+        "compression",
+        "structFieldOrder",
+        "rowGroup",
+        "part",
+        "filePath",
+        "omittedColumns"
+      ],
+      "properties": {
+        "sortedBy": {
+          "description": "Rows are sorted by seq within and across parts; part n of both tables covers the same seq range.",
+          "const": [
+            "seq"
+          ]
+        },
+        "compression": {
+          "const": "zstd"
+        },
+        "structFieldOrder": {
+          "$ref": "#/$defs/structFieldOrder"
+        },
+        "rowGroup": {
+          "description": "Row group bounds: the analyses table closes one at analysesMaxRows rows or analysesMaxInputBytes of input JSON, the files table at filesMaxRows rows.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "analysesMaxRows",
+            "analysesMaxInputBytes",
+            "filesMaxRows"
+          ],
+          "properties": {
+            "analysesMaxRows": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "analysesMaxInputBytes": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "filesMaxRows": {
+              "$ref": "#/$defs/positiveInteger"
+            }
+          }
+        },
+        "part": {
+          "description": "Part bounds: a part closes after the analysis at which maxRows analyses, maxFiles files or maxInputBytes of input JSON are reached.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "maxRows",
+            "maxFiles",
+            "maxInputBytes"
+          ],
+          "properties": {
+            "maxRows": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "maxFiles": {
+              "$ref": "#/$defs/positiveInteger"
+            },
+            "maxInputBytes": {
+              "$ref": "#/$defs/positiveInteger"
+            }
+          }
+        },
+        "filePath": {
+          "description": "Where a listed file lands below the download directory: the `path` column of the files table.",
+          "const": "files/{seq}/{fileId}/{safeName}"
+        },
+        "omittedColumns": {
+          "description": "Fields of the analysis representation that the analyses table leaves out.",
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
+      }
+    },
+    "columns": {
+      "description": "The columns of both tables, identical in every part.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config",
+        "result",
+        "analyses",
+        "files"
+      ],
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/rootColumn"
+        },
+        "result": {
+          "$ref": "#/$defs/rootColumn"
+        },
+        "analyses": {
+          "description": "Top-level columns of the analyses table, in table order.",
+          "$ref": "#/$defs/columnNodes"
+        },
+        "files": {
+          "description": "Top-level columns of the files table, in table order.",
+          "$ref": "#/$defs/columnNodes"
+        }
+      }
+    },
+    "tables": {
+      "description": "The parts of both tables, in part order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "analyses",
+        "files"
+      ],
+      "properties": {
+        "analyses": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rows",
+            "bytes",
+            "nonconforming",
+            "parts"
+          ],
+          "properties": {
+            "rows": {
+              "$ref": "#/$defs/count"
+            },
+            "bytes": {
+              "$ref": "#/$defs/count"
+            },
+            "nonconforming": {
+              "description": "Rows whose config or result did not fit its typed column and is kept whole in configJson or resultJson.",
+              "$ref": "#/$defs/nonconforming"
+            },
+            "parts": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10000,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "part",
+                  "path",
+                  "rows",
+                  "bytes",
+                  "sha256",
+                  "firstSeq",
+                  "lastSeq",
+                  "statuses",
+                  "nonconforming"
+                ],
+                "properties": {
+                  "part": {
+                    "$ref": "#/$defs/partNumber"
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^tables/analyses/part-[0-9]{5}-[0-9a-f]{8}\\.parquet$"
+                  },
+                  "rows": {
+                    "$ref": "#/$defs/count"
+                  },
+                  "bytes": {
+                    "$ref": "#/$defs/count"
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "firstSeq": {
+                    "$ref": "#/$defs/seqOrNull"
+                  },
+                  "lastSeq": {
+                    "$ref": "#/$defs/seqOrNull"
+                  },
+                  "statuses": {
+                    "$ref": "#/$defs/statuses"
+                  },
+                  "nonconforming": {
+                    "$ref": "#/$defs/nonconforming"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rows",
+            "bytes",
+            "parts"
+          ],
+          "properties": {
+            "rows": {
+              "$ref": "#/$defs/count"
+            },
+            "bytes": {
+              "$ref": "#/$defs/count"
+            },
+            "parts": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10000,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "part",
+                  "path",
+                  "rows",
+                  "bytes",
+                  "sha256",
+                  "firstSeq",
+                  "lastSeq",
+                  "fileBytes",
+                  "listed",
+                  "unlisted",
+                  "unverifiable"
+                ],
+                "properties": {
+                  "part": {
+                    "$ref": "#/$defs/partNumber"
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^tables/files/part-[0-9]{5}-[0-9a-f]{8}\\.parquet$"
+                  },
+                  "rows": {
+                    "$ref": "#/$defs/count"
+                  },
+                  "bytes": {
+                    "$ref": "#/$defs/count"
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "firstSeq": {
+                    "$ref": "#/$defs/seqOrNull"
+                  },
+                  "lastSeq": {
+                    "$ref": "#/$defs/seqOrNull"
+                  },
+                  "fileBytes": {
+                    "description": "Bytes of the scan files of the part's rows (linked, not copied).",
+                    "$ref": "#/$defs/count"
+                  },
+                  "listed": {
+                    "$ref": "#/$defs/count"
+                  },
+                  "unlisted": {
+                    "$ref": "#/$defs/count"
+                  },
+                  "unverifiable": {
+                    "$ref": "#/$defs/count"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "statuses": {
+      "description": "Rows of the analyses table by status.",
+      "$ref": "#/$defs/statuses"
+    },
+    "files": {
+      "description": "The scan files of the selected analyses. listed: in the download lists (path set); unlisted: not downloadable through the export (path null); unverifiable: listed without a valid SHA-256, so without a checksum line.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "bytes",
+        "listed",
+        "listedBytes",
+        "unlisted",
+        "unverifiable"
+      ],
+      "properties": {
+        "count": {
+          "$ref": "#/$defs/count"
+        },
+        "bytes": {
+          "$ref": "#/$defs/count"
+        },
+        "listed": {
+          "$ref": "#/$defs/count"
+        },
+        "listedBytes": {
+          "$ref": "#/$defs/count"
+        },
+        "unlisted": {
+          "$ref": "#/$defs/count"
+        },
+        "unverifiable": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "lists": {
+      "description": "The download lists of the parts with listed files: per part a wget list (txt), an aria2c list (aria2) and a sha256sum list (sha256). They are relative and hold no secret.",
+      "type": "array",
+      "maxItems": 30000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "part",
+          "kind",
+          "path",
+          "lines",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "part": {
+            "$ref": "#/$defs/partNumber"
+          },
+          "kind": {
+            "enum": [
+              "txt",
+              "aria2",
+              "sha256"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^lists/files-[0-9]{5}-[0-9a-f]{8}\\.(txt|aria2|sha256)$"
+          },
+          "lines": {
+            "$ref": "#/$defs/count"
+          },
+          "bytes": {
+            "$ref": "#/$defs/count"
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha256"
+          }
+        }
+      }
+    },
+    "downloads": {
+      "description": "What download tools need besides an export link, which the manifest never holds.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "filesOrigin",
+        "cutDirs",
+        "index",
+        "indexAria2"
+      ],
+      "properties": {
+        "filesOrigin": {
+          "description": "Origin of SCANTOR_S3_PUBLIC_URL, where export links redirect to.",
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https?://[^/?#@\\s]+$"
+        },
+        "cutDirs": {
+          "description": "Path segments of an export link that wget's --cut-dirs drops (dl, exportId, link token, seal).",
+          "const": 4
+        },
+        "index": {
+          "description": "The wget index list of the export's own objects.",
+          "const": "index.txt"
+        },
+        "indexAria2": {
+          "description": "The aria2c index list of the export's own objects.",
+          "const": "index.aria2"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "scanState": {
+      "enum": [
+        "creating",
+        "running",
+        "paused",
+        "completed",
+        "failed",
+        "cancelled",
+        "deleting",
+        "deleted"
+      ]
+    },
+    "statuses": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pending": {
+          "$ref": "#/$defs/count"
+        },
+        "retrying": {
+          "$ref": "#/$defs/count"
+        },
+        "succeeded": {
+          "$ref": "#/$defs/count"
+        },
+        "failed": {
+          "$ref": "#/$defs/count"
+        },
+        "lost": {
+          "$ref": "#/$defs/count"
+        },
+        "cancelled": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "rootColumn": {
+      "description": "How a config or result root maps: `typed` (a tree of typed columns plus the overflow column configJson or resultJson) or `json` (one JSON column, no overflow column).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "jsonPaths"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "typed",
+            "json"
+          ]
+        },
+        "jsonPaths": {
+          "description": "Every path inside a typed root that became JSON, sorted; empty in json mode.",
+          "type": "array",
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/pointer"
+          }
+        }
+      }
+    },
+    "structFieldOrder": {
+      "description": "Order of the fields of schema-derived structs: their declaration order in the schema, or alphabetical where the Parquet library cannot keep it.",
+      "enum": [
+        "schema",
+        "alphabetical"
+      ]
+    },
+    "columnNodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/columnNode"
+      }
+    },
+    "columnNode": {
+      "description": "One column of an export table (docs/data-model.md §4.14.2). Its kind follows `type`: a scalar, a JSON column (with `reason` when a schema node became JSON), a struct (`fields`; `fileRef` marks the fixed FileRef struct), a list (`element`) or a map (`value`; map keys are always strings).",
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "nullable",
+        "source"
+      ],
+      "properties": {
+        "name": {
+          "description": "Column or field name: scantor's camelCase key for envelope columns, the property name for schema-derived fields; `element` and `value` for the nodes of a list and a map.",
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "description": "Logical type: int32 and timestamp (TIMESTAMP(MILLIS, UTC)) occur only in envelope columns; json is a BYTE_ARRAY with the Parquet JSON logical type.",
+          "enum": [
+            "string",
+            "int32",
+            "int64",
+            "double",
+            "boolean",
+            "timestamp",
+            "json",
+            "struct",
+            "list",
+            "map"
+          ]
+        },
+        "nullable": {
+          "description": "Whether the column is OPTIONAL. Every schema-derived node is.",
+          "type": "boolean"
+        },
+        "source": {
+          "description": "envelope: a platform column of the analyses or files table (also the overflow columns configJson and resultJson); schema: mapped from the revision's schema; secret: a node at a secret pointer (rule R0); fallback: a node that became JSON (see `reason`).",
+          "enum": [
+            "envelope",
+            "schema",
+            "secret",
+            "fallback"
+          ]
+        },
+        "pointer": {
+          "description": "For nodes of the config and result columns: the path relative to the root, `*` for array items and map values.",
+          "$ref": "#/$defs/pointer"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A scalar column.",
+          "properties": {
+            "type": {
+              "enum": [
+                "string",
+                "int32",
+                "int64",
+                "double",
+                "boolean",
+                "timestamp"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A JSON column.",
+          "properties": {
+            "type": {
+              "const": "json"
+            },
+            "reason": {
+              "description": "For a JSON node derived from a schema: the rule that made it JSON.",
+              "$ref": "#/$defs/jsonReason"
+            }
+          }
+        },
+        {
+          "description": "A struct.",
+          "required": [
+            "fields"
+          ],
+          "properties": {
+            "type": {
+              "const": "struct"
+            },
+            "fields": {
+              "description": "Fields of the struct, in table order (see structFieldOrder).",
+              "$ref": "#/$defs/columnNodes"
+            },
+            "fileRef": {
+              "description": "Set on the fixed FileRef struct (rule R1); its `id` joins `fileId` of the files table.",
+              "const": true
+            }
+          }
+        },
+        {
+          "description": "A list (3-level LIST).",
+          "required": [
+            "element"
+          ],
+          "properties": {
+            "type": {
+              "const": "list"
+            },
+            "element": {
+              "$ref": "#/$defs/columnNode"
+            }
+          }
+        },
+        {
+          "description": "A map (3-level MAP with string keys).",
+          "required": [
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "map"
+            },
+            "value": {
+              "$ref": "#/$defs/columnNode"
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "jsonReason": {
+      "description": "Why a schema node became JSON: secretRoot (R0, secret pointer \"\"), nullOnly (R2), mixedEnum (R4), openObject (R6, R8), tuple (R9), mixedUnion (R10), unsupported (R11, R13), recursive and remoteRef (R12), tooDeep, tooManyLeaves, emptyStruct, caseCollision and emptyName (R14), noSchema (no schema in the snapshot).",
+      "enum": [
+        "secretRoot",
+        "nullOnly",
+        "mixedEnum",
+        "openObject",
+        "tuple",
+        "mixedUnion",
+        "unsupported",
+        "recursive",
+        "remoteRef",
+        "tooDeep",
+        "tooManyLeaves",
+        "emptyStruct",
+        "caseCollision",
+        "emptyName",
+        "noSchema"
+      ]
+    },
+    "nonconforming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config",
+        "result"
+      ],
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/count"
+        },
+        "result": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "taskSchema": {
+      "description": "A JSON Schema of the revision's description (schemas/describe.schema.json), or null.",
+      "oneOf": [
+        {
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pointer": {
+      "description": "Instance JSON pointer (RFC 6901, `~0`/`~1` escaping) relative to a config or result root. The segment `*` matches any array index or any property name of a map-like object. The empty string is the root.",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^(/([^/~]|~[01])*)*$"
+    },
+    "pointers": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/pointer"
+      }
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "taskName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$"
+    },
+    "isoDate": {
+      "description": "UTC time as JavaScript's toISOString writes it.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "isoDateOrNull": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/isoDate"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "seqOrNull": {
+      "description": "A seq; null only for the bounds of an empty part 0.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "partNumber": {
+      "description": "0-based part number, below EXPORT_MAX_PARTS (10000).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9999
+    },
+    "sha256": {
+      "description": "SHA-256 in lowercase hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positiveInteger": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  }
+}

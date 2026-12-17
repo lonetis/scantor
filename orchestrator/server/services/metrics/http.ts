@@ -2,14 +2,14 @@ import type { H3Event } from 'h3'
 import { httpRequestDuration, httpRequests } from './catalogue'
 
 // HTTP request metrics (docs/deployment.md §13.1): `scantor_http_requests_total{method, route, status}` and
-// `scantor_http_request_duration_seconds{method, route}` for the API, MCP and discovery traffic. The route label
-// is the matched operation's path template (set by the auth middleware), never the raw path, so label
-// cardinality stays bounded.
+// `scantor_http_request_duration_seconds{method, route}` for the API, MCP, discovery and export link traffic. The route
+// label is the matched operation's path template (set by the auth middleware), never the raw path, so label
+// cardinality stays bounded (and no export link token reaches a label: every /dl request is `/dl/*`).
 
 const KNOWN_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
 
 export function isMeasuredPath(path: string): boolean {
-  return path.startsWith('/api/') || path === '/mcp' || path.startsWith('/.well-known/')
+  return path.startsWith('/api/') || path === '/mcp' || path.startsWith('/.well-known/') || path.startsWith('/dl/')
 }
 
 /** The route label of a request: the operation's path template, or a fixed label for unrouted traffic. */
@@ -19,6 +19,7 @@ export function routeLabel(path: string, pathTemplate: string | undefined): stri
   if (path.startsWith('/api/auth/')) return '/api/auth/*'
   if (path.startsWith('/api/docs')) return '/api/docs'
   if (path.startsWith('/.well-known/')) return '/.well-known/*'
+  if (path.startsWith('/dl/')) return '/dl/*'
   return 'unmatched'
 }
 

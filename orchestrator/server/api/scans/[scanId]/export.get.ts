@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'exportScanInline',
     summary: 'Stream the analyses of a scan',
     description:
-      'Streams the analyses of one scan in seq order as a download: format jsonl (application/x-ndjson, one masked analysis document per line, or only fields) or csv (text/csv; columns = fields, default id, seq, status, attempt, round, error.type, error.message, timings.durationMs, config, result; nested values JSON-encoded; cells that could be read as spreadsheet formulas are prefixed with an apostrophe). Narrow it with status (comma-separated), filter (URL-encoded JSON, queryAnalyses rules) and afterSeq (resume after the last seq you received). At most SCANTOR_EXPORT_INLINE_MAX analyses: above that 409 exportTooLarge, use exportScan for a background export.',
+      'Streams the analyses of one scan in seq order as a download: format jsonl (application/x-ndjson, one masked analysis document per line, or only fields) or csv (text/csv; columns = fields, default id, seq, status, attempt, round, error.type, error.message, timings.durationMs, config, result; nested values JSON-encoded; cells that could be read as spreadsheet formulas are prefixed with an apostrophe). Narrow it with status (comma-separated), filter (URL-encoded JSON, queryAnalyses rules) and afterSeq (resume after the last seq you received). At most SCANTOR_EXPORT_INLINE_MAX analyses: above that 409 exportTooLarge, use exportScan for a background export. Parquet exists only as a background export (exportScan).',
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [

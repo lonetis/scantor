@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared key-derivation test vectors (docs/architecture.md §9, docs/auth.md §3). key(label) = HKDF-SHA256(ikm = UTF-8(secret), salt = UTF-8(salt), info = UTF-8(label), L = 32). Read by internal/keys (Go) and orchestrator/server/utils/keys.ts (vitest). Base64url values are unpadded. registrySigningKey: d = (int(key('registry-signing')) mod (n-1)) + 1 on P-256, d/x/y as JWK base64url, kid = 'scantor-' + hex(sha256(0x04||X||Y))[:16]. encryption: enc:v1:<base64url(iv)>:<base64url(ciphertext||tag)>, AES-256-GCM with key(label) and AAD. scriptRunToken: 'ssr_' + scriptRunId + '.' + base64url(HMAC-SHA256(key('script-run-token'), scriptRunId + '\\n' + scriptId + '\\n' + userId)). Regenerate with: go test ./internal/keys -run TestVectors -update",
+  "$comment": "Shared key-derivation test vectors (docs/architecture.md §9, docs/auth.md §3). key(label) = HKDF-SHA256(ikm = UTF-8(secret), salt = UTF-8(salt), info = UTF-8(label), L = 32). Read by internal/keys (Go) and orchestrator/server/utils/keys.ts (vitest). Base64url values are unpadded. registrySigningKey: d = (int(key('registry-signing')) mod (n-1)) + 1 on P-256, d/x/y as JWK base64url, kid = 'scantor-' + hex(sha256(0x04||X||Y))[:16]. encryption: enc:v1:<base64url(iv)>:<base64url(ciphertext||tag)>, AES-256-GCM with key(label) and AAD. scriptRunToken: 'ssr_' + scriptRunId + '.' + base64url(HMAC-SHA256(key('script-run-token'), scriptRunId + '\\n' + scriptId + '\\n' + userId)). exportLinkToken: 'sdl_' + base64url(userId bytes (16) || uint32be(epoch) || HMAC-SHA256(key('export-link'), domain + '\\n' + exportId + '\\n' + userId + '\\n' + epoch)[0:16]) with domain 'export-link/v1', or 'export-link-admin/v1' for a token minted with admin power (adminPower). exportFileSeal: base64url(executionId bytes (16)) + base64url(HMAC-SHA256(key('export-link'), 'export-file/v1\\n' + exportId + '\\n' + seq + '\\n' + executionId + '\\n' + fileId + '\\n' + safeName)[0:16]). Regenerate with: go test ./internal/keys -run TestVectors -update",
   "version": 1,
   "salt": "scantor-v1",
   "hkdf": [
@@ -69,6 +69,11 @@
       "hex": "e58cdf97e50968ff0402758f4019dcd9bc1c8116238afe7e9cf12bb328f1d6a0"
     },
     {
+      "secret": "correct horse battery staple",
+      "label": "export-link",
+      "hex": "17930826d130a283b3cb87d0d679489ac8f7258545d9d5601408d29d0d3f42f8"
+    },
+    {
       "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
       "label": "better-auth",
       "hex": "3085ee07fbaf9f627f1e8826d8b6ca9c032520a22c6fd27ab4cf6e686c2776bf"
@@ -134,6 +139,11 @@
       "hex": "981058b5ae32ce82580990b375f86adf190e4c27c20d55b27acb3e89cf25fd23"
     },
     {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "label": "export-link",
+      "hex": "27dea820d56eab576c221638dd360a6dbce5c0e6e739f46a358e0c1554c39e29"
+    },
+    {
       "secret": "ünïcødé sëcret 🔑 with spaces",
       "label": "better-auth",
       "hex": "66933684ee26b4676150cba218377986313e6a3d4bbb24ecef6010fdea7630d4"
@@ -197,6 +207,11 @@
       "secret": "ünïcødé sëcret 🔑 with spaces",
       "label": "script-run-token",
       "hex": "20ae6f8988a3cae1a2bf9d727c704218be0beb92d4263aa3dd44c9518dad1085"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "label": "export-link",
+      "hex": "edd475d0043cd069c7b9aef23b12000eaead14928d3a9a0f37fd7c803fbe2d49"
     }
   ],
   "betterAuthSecret": [
@@ -349,6 +364,208 @@
       "scriptId": "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d",
       "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
       "value": "ssr_3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f.i5tg9Yy6jeiqwy5rJHDdUsyasKxuECnkh7E5lwD4ICk"
+    }
+  ],
+  "exportLinkToken": [
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 0,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAABhNXyq_274ui6_WdwWExFz"
+    },
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 7,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAAfmZYA3tr7GO5NkwTiR4TaS"
+    },
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 4294967295,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8Ef____8B-ZvKL7dvcNnJbrK5ZgJr"
+    },
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 0,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAADi392_rViaEZ4VNr6k7arp"
+    },
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 7,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAAcxkg8v7uKnBFx_K4JSEw9_"
+    },
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 4294967295,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8Ef____9QLsb8Vbb-tRyLXd8nXLCQ"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 0,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAADTYrd6LtnOuk4alICGkql-"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 7,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAAc__bcpt9K9LknGZJlivs7u"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 4294967295,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8Ef_____4C6y_1YEdOIyS7VCv1bJ7"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 0,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAADAmo4R6AOKbyeEwi9RMiYU"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 7,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAAf1nP6gxNvEJ4aAmHb8b9Sq"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 4294967295,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8Ef____9LcQ4VTeh_YoYZExnU9YJR"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 0,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAAAX6EA8Wl9Pgrs37Wc7tvWZ"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 7,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAAdMNCPmzFYvO0CwDj7LGFTn"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 4294967295,
+      "adminPower": false,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8Ef_____L7XEEiPTYNCdbiyIaySDW"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 0,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAADHu7KN3goDdgXJwzo0MnGF"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 7,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8EQAAAAdpOR2cWFuhTCTozfw5IMJw"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+      "epoch": 4294967295,
+      "adminPower": true,
+      "value": "sdl_C29vDjwOSm6fDl0fiwp8Ef____92-2p1rNCRGRmekWZbr6ui"
+    }
+  ],
+  "exportFileSeal": [
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "seq": 0,
+      "executionId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "fileId": "e0c4b2a1-9f8e-4d7c-8b6a-5f4e3d2c1b0a",
+      "safeName": "report.json",
+      "value": "m4p8bV5PSjuMLR4Pmot8bQncPSdRzzvVaijRnqtklt_w"
+    },
+    {
+      "secret": "correct horse battery staple",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "seq": 9007199254740991,
+      "executionId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "fileId": "b2f1c0d9-8e7a-4b6c-9d5e-4f3a2b1c0d9e",
+      "safeName": "screen_shot__1_.png",
+      "value": "m4p8bV5PSjuMLR4Pmot8bQMQohnrngRFhP_NR9_XKa7g"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "seq": 0,
+      "executionId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "fileId": "e0c4b2a1-9f8e-4d7c-8b6a-5f4e3d2c1b0a",
+      "safeName": "report.json",
+      "value": "m4p8bV5PSjuMLR4Pmot8bQt3IpdDkAQuUD9fzEgekeLQ"
+    },
+    {
+      "secret": "3f9c1e0b7a2d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "seq": 9007199254740991,
+      "executionId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "fileId": "b2f1c0d9-8e7a-4b6c-9d5e-4f3a2b1c0d9e",
+      "safeName": "screen_shot__1_.png",
+      "value": "m4p8bV5PSjuMLR4Pmot8bQNxjndVcJJn9Nq1SpEPLygA"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "seq": 0,
+      "executionId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "fileId": "e0c4b2a1-9f8e-4d7c-8b6a-5f4e3d2c1b0a",
+      "safeName": "report.json",
+      "value": "m4p8bV5PSjuMLR4Pmot8bQnSlGB6P6UwEKdZ7apfszPA"
+    },
+    {
+      "secret": "ünïcødé sëcret 🔑 with spaces",
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "seq": 9007199254740991,
+      "executionId": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "fileId": "b2f1c0d9-8e7a-4b6c-9d5e-4f3a2b1c0d9e",
+      "safeName": "screen_shot__1_.png",
+      "value": "m4p8bV5PSjuMLR4Pmot8bQ0HxB_bwz-lbeityOJkt-iQ"
     }
   ],
   "amqpPassword": [

@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto'
-import { pipeline, type Readable, Transform, type TransformCallback } from 'node:stream'
+import { pipeline, type Readable } from 'node:stream'
 import type { BundleInfo } from '#shared/types/bundles'
 import type { JobDoc, RevisionDoc } from '../../types/documents'
 import type { Config } from '../../utils/config'
@@ -9,6 +8,7 @@ import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { uploadStream } from '../../utils/s3'
 import { pipelineEnv } from '../pipeline/binary'
+import { ArchiveCounter } from '../pipeline/counter'
 import type { BundleArchive, PipelineEvent } from '../pipeline/events'
 import { useBuildSlots } from '../pipeline/slots'
 import { runTaskBundle, type TaskBundleOutcome } from '../pipeline/task-bundle'
@@ -40,29 +40,6 @@ export function bundleTimeoutMs(config: Pick<Config, 'buildTimeoutMs'>): number 
 export function revisionPullRef(config: Pick<Config, 'registryPort'>, revision: Pick<RevisionDoc, 'taskId' | 'image'>): string {
   if (!revision.image?.digest) throw new Error('the revision has no image digest')
   return `localhost:${config.registryPort}/tasks/${revision.taskId}@${revision.image.digest}`
-}
-
-/** Counts and hashes the bytes passing through; `result()` is set once the stream ended. */
-export class ArchiveCounter extends Transform {
-  private readonly hash = createHash('sha256')
-  private bytes = 0
-  private sha256: string | null = null
-
-  override _transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
-    this.hash.update(chunk)
-    this.bytes += chunk.length
-    callback(null, chunk)
-  }
-
-  override _flush(callback: TransformCallback): void {
-    this.sha256 = this.hash.digest('hex')
-    callback()
-  }
-
-  /** The byte count and SHA-256 of a complete stream, or null while (or when) it did not end. */
-  result(): { bytes: number; sha256: string } | null {
-    return this.sha256 === null ? null : { bytes: this.bytes, sha256: this.sha256 }
-  }
 }
 
 export type BundleVerdict = { state: 'ready'; archive: BundleArchive } | { state: 'failed'; message: string } | { state: 'retry'; message: string }

@@ -4,7 +4,7 @@ defineRouteMeta({
     operationId: 'getExport',
     summary: 'Get an export',
     description:
-      'Returns one background export: state (queued, running, ready, failed), row and byte counts, the error when failed and, when ready, download.url, a presigned link valid 10 minutes (created anew on every call). With wait (seconds) the call returns once the export is ready or failed (header Scantor-Wait: settled|timeout).',
+      'Returns one background export: state (queued, running, ready, failed), row and byte counts, the error when failed and, when a jsonl or csv export is ready, download.url, a presigned link valid 10 minutes (created anew on every call). A parquet export carries the parquet summary (parts, progress, tables, files, column modes, complete); a ready parquet export carries parquet.manifest instead of download: the export manifest with its size, SHA-256 and a presigned link valid 10 minutes. Its export links come only from getExportLinks (web UI or CLI). With wait (seconds) the call returns once the export is ready or failed (header Scantor-Wait: settled|timeout).',
     'x-scantor-scope': 'owner',
     'x-mcp': true,
     parameters: [
@@ -28,17 +28,20 @@ defineRouteMeta({
 
 import { defineEventHandler } from 'h3'
 import { exportIdParams, getExportQuery } from '#shared/schemas/analyses'
-import { exportSettled, loadExportForWait, toApiExport } from '../../services/exports/service'
-import { loadOwned, requireUser } from '../../utils/authz'
-import { useCollections } from '../../utils/mongo'
-import { loadWithWait } from '../../utils/wait'
-import { validateParams, validateQuery } from '../../utils/zod'
+import { EXPORT_REPRESENTATION_PROJECTION, exportSettled, loadExportForWait, toApiExport } from '../../../services/exports/service'
+import { loadOwned, requireUser } from '../../../utils/authz'
+import { useCollections } from '../../../utils/mongo'
+import { loadWithWait } from '../../../utils/wait'
+import { validateParams, validateQuery } from '../../../utils/zod'
 
 export default defineEventHandler(async (event) => {
   const principal = requireUser(event)
   const { exportId } = validateParams(event, exportIdParams)
   const { wait } = validateQuery(event, getExportQuery)
-  const owned = await loadOwned(useCollections().exports, exportId.toLowerCase(), principal, { what: 'export' })
+  const owned = await loadOwned(useCollections().exports, exportId.toLowerCase(), principal, {
+    what: 'export',
+    projection: EXPORT_REPRESENTATION_PROJECTION,
+  })
   const doc = await loadWithWait(event, {
     waitSeconds: wait,
     userId: principal.user.id,

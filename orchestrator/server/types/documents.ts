@@ -10,6 +10,7 @@ import type {
   EndpointProfile,
   EventLevel,
   ExportFormat,
+  ExportJsonReason,
   ExportState,
   JobKind,
   JobState,
@@ -43,6 +44,7 @@ import type {
 } from '#shared/utils/enums'
 import type { NotificationTrigger } from '#shared/utils/notifications'
 import type { DaemonConfigReport, NodeMetricsReportInput, NodeOptOutReportInput, NodeResolverReportInput } from '#shared/schemas/nodes'
+import type { ExportColumnMode, ExportSchemaSource } from '#shared/types/exports'
 import type { DaemonOverrideValues, ResolverState } from '#shared/types/nodes'
 
 // MongoDB document types of every scantor collection, including internal fields (docs/data-model.md §4).
@@ -746,6 +748,120 @@ export interface LockDoc {
 
 // ── exports (§4.14) ─────────────────────────────────────────────────────────
 
+/** One object of a parquet export: its path relative to the export's prefix, size and SHA-256 (hex). */
+export interface ObjectRefDoc {
+  path: string
+  bytes: number
+  sha256: string
+}
+
+/**
+ * One column of an export table (docs/data-model.md §4.14.2), as the writer reports it: stored once per export
+ * (`parquet.columnTree`), copied into the export manifest and the tables' footers (schemas/export-manifest.schema.json).
+ */
+export interface ColumnNode {
+  name: string
+  type: 'string' | 'int32' | 'int64' | 'double' | 'boolean' | 'timestamp' | 'json' | 'struct' | 'list' | 'map'
+  nullable: boolean
+  source: 'envelope' | 'schema' | 'secret' | 'fallback'
+  /** config and result nodes: their path, `*` for array items and map values */
+  pointer?: string
+  /** a JSON node mapped from a schema: why (`openObject`, `mixedUnion`, `recursive`, …) */
+  reason?: ExportJsonReason
+  fileRef?: true
+  fields?: ColumnNode[]
+  element?: ColumnNode
+  /** the value of a map; its keys are always strings */
+  value?: ColumnNode
+}
+
+/** One committed part of a parquet export: the same seq range of both tables, plus its download lists. */
+export interface ExportPartDoc {
+  /** 0-based part number */
+  n: number
+  /** 8 lowercase hex characters, random per write attempt (in every object name of the part) */
+  writeId: string
+  /** null only for an empty part 0 */
+  firstSeq: number | null
+  lastSeq: number | null
+  rows: number
+  /** UTF-8 bytes of the row lines fed to the writer */
+  inputBytes: number
+  statuses: Partial<Record<AnalysisStatus, number>>
+  nonconforming: { config: number; result: number }
+  /** tables/analyses/part-<n5>-<writeId>.parquet */
+  analyses: ObjectRefDoc
+  /** tables/files/part-<n5>-<writeId>.parquet; `rows` counts every files[] entry, `fileBytes` their sizes */
+  files: ObjectRefDoc & { rows: number; fileBytes: number; listed: number; listedBytes: number; unlisted: number; unverifiable: number }
+  /** lists/files-<n5>-<writeId>.{txt,aria2,sha256}; null when the part lists no file */
+  lists: { txt: ObjectRefDoc & { lines: number }; aria2: ObjectRefDoc & { lines: number }; sha256: ObjectRefDoc & { lines: number } } | null
+  writtenAt: Date
+}
+
+/** The sums over the committed parts of a parquet export (grown with every commit). */
+export interface ExportParquetTotals {
+  analysesBytes: number
+  filesTableBytes: number
+  listsBytes: number
+  filesRows: number
+  fileCount: number
+  fileBytes: number
+  listed: number
+  listedBytes: number
+  unlisted: number
+  unverifiable: number
+  nonconformingConfig: number
+  nonconformingResult: number
+  statuses: Partial<Record<AnalysisStatus, number>>
+}
+
+/**
+ * What the export manifest of a parquet export takes from outside its document, frozen by the first finalize step so
+ * that every finalize of the export writes the same manifest (services/exports/manifest.ts, manifestInputsOf).
+ */
+export interface ExportManifestInputsDoc {
+  /** the manifest's `scan`: picked from the masked Scan representation (ExportManifest['scan']) */
+  scan: Record<string, unknown>
+  /** the scan's scheduling.confirmed */
+  confirmed: number
+  scantorVersion: string
+  /** the part bounds (SCANTOR_EXPORT_PARQUET_PART_ROWS, SCANTOR_EXPORT_PARQUET_PART_FILES, EXPORT_PART_MAX_INPUT_BYTES) */
+  part: { maxRows: number; maxFiles: number; maxInputBytes: number }
+  /** the origin of SCANTOR_S3_PUBLIC_URL */
+  filesOrigin: string
+}
+
+/** The state of a parquet export (docs/data-model.md §4.14): initialised at insert with nulls, zeros and no parts. */
+export interface ExportParquetDoc {
+  /** `source-<id>.json` (a random id per write), the schema snapshot written once at the first start */
+  source: ObjectRefDoc | null
+  /** the first start */
+  snapshotAt: Date | null
+  scanStateAtStart: ScanState | null
+  /** the scan's highest seq at the first start; -1 = it had none */
+  untilSeq: number | null
+  schemaSource: ExportSchemaSource | null
+  /** from part 0 */
+  columns: { config: ExportColumnMode; result: ExportColumnMode; configJsonPaths: string[]; resultJsonPaths: string[] } | null
+  /** from part 0 */
+  columnTree: { structFieldOrder: 'schema' | 'alphabetical'; analyses: ColumnNode[]; files: ColumnNode[] } | null
+  partCount: number
+  /**
+   * the seq the next part starts after: the lastSeq of the last committed part, or the end of the seq range it read when
+   * it closed at its feed budget (a selective filter); null before a part with rows
+   */
+  lastSeq: number | null
+  /** internal: never in representations or reads of /dl */
+  parts: ExportPartDoc[]
+  totals: ExportParquetTotals
+  /** internal: frozen by the first finalize step (never in representations) */
+  manifestInputs: ExportManifestInputsDoc | null
+  /** the objects written by the finalize step */
+  final: { manifest: ObjectRefDoc; sums: ObjectRefDoc; index: ObjectRefDoc; indexAria2: ObjectRefDoc } | null
+  /** set when `ready` */
+  complete: boolean | null
+}
+
 export interface ExportDoc {
   _id: string
   /** the creator: the user who requested the export (immutable) */
@@ -760,12 +876,21 @@ export interface ExportDoc {
   fields: string[] | null
   afterSeq: number | null
   state: ExportState
-  /** internal: the S3 key (`exports/<scanId>/<exportId>.<format>` for new exports; legacy ones keep their key) */
+  /**
+   * internal: jsonl and csv: the S3 key (`exports/<scanId>/<exportId>.<format>` for new exports; legacy ones keep their
+   * key); parquet: the export's prefix `exports/<scanId>/<exportId>/` (always ends with `/`)
+   */
   key: string
+  /** parquet: bytes of every committed own object (tables, lists, then the final objects) */
   bytes: number
+  /** parquet: analyses rows committed so far */
   rows: number
   error: { code: string; message: string } | null
   jobId: string
+  /** parquet only: bumped by revokeExportLinks, part of every export link (starts at 0) */
+  linkEpoch?: number
+  /** parquet only */
+  parquet?: ExportParquetDoc
   createdAt: Date
   finishedAt: Date | null
   updatedAt: Date

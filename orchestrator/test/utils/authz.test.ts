@@ -319,6 +319,12 @@ describe('loadOwned and spaceRef', () => {
     expect(store.tasks.filters.at(-1)).toEqual({ _id: BOB_TASK })
   })
 
+  it('reads with the projection it is given, in the same scoped query', async () => {
+    expect(await loadOwned(store.tasks.asCollection(), ALICE_TASK, alice, { projection: { _id: 1, name: 1 } })).toEqual({ _id: ALICE_TASK, name: 'alpha' })
+    expect(store.tasks.filters.at(-1)).toEqual({ _id: ALICE_TASK, spaceId: { $in: [ALICE, TEAM_A] } })
+    await expectCode(loadOwned(store.tasks.asCollection(), BOB_TASK, alice, { projection: { _id: 1 } }), 'notFound')
+  })
+
   it('answers 404 for other spaces, missing, malformed and invisible documents', async () => {
     await expectCode(loadOwned(store.tasks.asCollection(), BOB_TASK, alice), 'notFound')
     await expectCode(loadOwned(store.tasks.asCollection(), TEAM_TASK, bob), 'notFound')

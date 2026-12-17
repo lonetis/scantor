@@ -30,6 +30,7 @@ func TestString(t *testing.T) {
 		{"passkey token", "spk_q9w8e7r6t5y4u3i2o1p0a9s8d7f6g5h4j3k2l1z0x9c", []string{"q9w8e7r6"}, []string{"spk_" + Mask}},
 		{"internal capability", "sic_q9w8e7r6t5y4u3i2o1p0a9s8d7f6g5h4j3k2l1z0x9c", []string{"q9w8e7r6"}, []string{"sic_" + Mask}},
 		{"editor code", "/_auth?code=sec_q9w8e7r6t5y4u3i2o1p0a9s8d7f6g5h4j3k2l1z0x9c", []string{"q9w8e7r6"}, []string{"sec_" + Mask}},
+		{"export link", "GET https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_C29v7gw8Sm6fDl2LsKfIEQAAAAdx2Mf1pXJ6kz0yGc3_Wn-B/o/index.txt failed", []string{"C29v7gw8Sm6f", "Wn-B"}, []string{"/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_" + Mask + "/o/index.txt"}},
 		{"amqp url", "dial amqp://scan-5e1f:pW3n9Xq0vK2mB7cR5tY8uZ1aS4dF6gH@rabbitmq:5672/scantor", []string{"pW3n9Xq0"}, []string{"amqp://scan-5e1f:" + Mask + "@rabbitmq:5672"}},
 		{"amqps url", "amqps://u:secretpass@amqp.example.com:443", []string{"secretpass"}, []string{"amqps://u:" + Mask + "@"}},
 		{"https userinfo", "https://user:hunter2@git.example.com/repo.git", []string{"hunter2"}, []string{"https://user:" + Mask + "@git.example.com"}},
@@ -40,7 +41,7 @@ func TestString(t *testing.T) {
 		{"authorization text", "Authorization: Bearer abc.def.ghi", []string{"abc.def.ghi"}, []string{"Authorization: " + Mask}},
 		{"x-api-key text", "x-api-key: whatever-value", []string{"whatever-value"}, []string{"x-api-key: " + Mask}},
 		{"plain text untouched", "connector did not send hello within 30s", nil, []string{"connector did not send hello within 30s"}},
-		{"short prefix words untouched", "consent_screen and snt_short", nil, []string{"consent_screen and snt_short"}},
+		{"short prefix words untouched", "consent_screen and snt_short and sdl_short", nil, []string{"consent_screen and snt_short and sdl_short"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

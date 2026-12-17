@@ -5,7 +5,8 @@ import { cancelActiveJobs, FatalJobError, type JobContext, JobDeferredError, typ
 import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { RABBITMQ_VHOST, useRabbitmqManagement } from '../../utils/rabbitmq-management'
-import { deleteObject, deletePrefix, isS3NotFound } from '../../utils/s3'
+import { deletePrefix } from '../../utils/s3'
+import { deleteExportObjects, EXPORT_SCAN_DELETED, stopExportWrites } from '../exports/objects'
 import { notifyAssignmentsChanged } from '../nodes/assignments'
 import { cancelActiveScriptRuns } from '../script-runs/cleanup'
 import { deleteOrphanedUploads } from '../uploads/orphans'
@@ -16,13 +17,15 @@ import { deleteOrphanedUploads } from '../uploads/orphans'
  * mass deletions put on MongoDB and S3; a job holds its slot only while it works, so small deletions pass quickly:
  *
  *   scriptRuns cancel the active script runs that read the scan (their jobs stop their containers)
+ *   exportJobs stop the scan's exports: queued and running ones fail and their jobs are cancelled, so none keeps
+ *             reading analyses that are being deleted, holds an export writer slot or becomes ready meanwhile
  *   broker    delete the RabbitMQ user scan-<id>, then the queue (404 counts as done)
  *   workers   delete the worker documents (their nodes drop the containers)
  *   analyses  delete analyses in 10 000-document batches by seq; after DELETE_SLICE_MS of batches the job defers
  *             itself (with its cursor) while other scanDelete jobs wait, so a large scan does not hold a slot for
  *             minutes ahead of them
  *   files     delete the S3 prefix files/<scanId>/
- *   exports   delete the scan's exports (S3 objects and documents)
+ *   exports   delete the scan's exports (S3 objects by each stored key, a parquet export's prefix; then documents)
  *   events    delete the scan's events
  *   settle    wait 2 × SCANTOR_INGEST_FLUSH_INTERVAL + 10 s after the broker phase; the job defers itself
  *             (JobDeferredError) instead of sleeping, so the wait holds no job slot
@@ -38,7 +41,7 @@ export const ANALYSES_DELETE_BATCH = 10_000
 export const SCAN_DELETED = 'a scan of the run was deleted'
 /** How long a scanDelete job deletes analyses before it gives its slot to waiting deletions. */
 export const DELETE_SLICE_MS = 10_000
-export const DELETE_PHASES = ['scriptRuns', 'broker', 'workers', 'analyses', 'files', 'exports', 'events', 'settle', 'sweep', 'finish'] as const
+export const DELETE_PHASES = ['scriptRuns', 'exportJobs', 'broker', 'workers', 'analyses', 'files', 'exports', 'events', 'settle', 'sweep', 'finish'] as const
 export type DeletePhase = (typeof DELETE_PHASES)[number]
 
 export function settleDelayMs(config: Pick<Config, 'ingestFlushIntervalMs'>): number {
@@ -92,18 +95,15 @@ export async function deleteScanAnalyses(
   }
 }
 
-/** Deletes the exports of a scan: their S3 objects, active export jobs and documents. */
+/**
+ * Deletes the exports of a scan: first all their writes stop (stopExportWrites: queued and running ones fail, their jobs
+ * are cancelled), then their S3 objects go by the stored key (the object, or a parquet export's prefix:
+ * deleteExportObjects), then the documents. Export links of the scan answer 410 from the moment the scan is `deleting`.
+ */
 export async function deleteScanExports(scanId: string, log: Logger): Promise<void> {
   const { exports } = useCollections()
-  for (const doc of await exports.find({ scanId }, { projection: { _id: 1, key: 1 } }).toArray()) {
-    await cancelActiveJobs('export', doc._id)
-    try {
-      await deleteObject(doc.key)
-    } catch (error) {
-      if (!isS3NotFound(error)) throw error
-      log.debug('export object already gone', { exportId: doc._id })
-    }
-  }
+  await stopExportWrites({ scanId }, EXPORT_SCAN_DELETED)
+  for (const doc of await exports.find({ scanId }, { projection: { _id: 1, key: 1 } }).toArray()) await deleteExportObjects(doc, log)
   await exports.deleteMany({ scanId })
 }
 
@@ -158,6 +158,9 @@ async function runPhase(phase: DeletePhase, scan: ScanDoc, cursor: DeleteCursor,
   switch (phase) {
     case 'scriptRuns':
       await cancelActiveScriptRuns({ scanId: scan._id }, SCAN_DELETED)
+      return
+    case 'exportJobs':
+      await stopExportWrites({ scanId: scan._id }, EXPORT_SCAN_DELETED)
       return
     case 'broker':
       await deleteScanBrokerObjects(scan._id)

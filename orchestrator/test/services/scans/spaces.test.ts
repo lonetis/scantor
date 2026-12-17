@@ -6,7 +6,7 @@ import { revisionRef, toScanSummary } from '../../../server/services/scans/mappe
 import { MOVE_SCAN_STATES } from '../../../server/services/scans/move'
 import { purgeUserScans } from '../../../server/services/scans/purge'
 import { loadScanContext, scanRevisionRepresentation } from '../../../server/services/scans/queries'
-import type { AnalysisDoc, EventDoc, GroupDoc, JobDoc, RevisionDoc, ScanDoc, TaskDoc } from '../../../server/types/documents'
+import type { AnalysisDoc, EventDoc, ExportDoc, GroupDoc, JobDoc, RevisionDoc, ScanDoc, TaskDoc } from '../../../server/types/documents'
 import type { UserPrincipal } from '../../../server/utils/principal'
 import { deletePrefix } from '../../../server/utils/s3'
 import type { UserPurgeContext } from '../../../server/utils/user-purge'
@@ -28,6 +28,7 @@ const store = {
   tasks: new FakeCollection<TaskDoc>('tasks'),
   groups: new FakeCollection<GroupDoc>('groups'),
   revisions: new FakeCollection<RevisionDoc>('revisions'),
+  exports: new FakeCollection<ExportDoc>('exports'),
 }
 
 vi.mock('../../../server/utils/mongo', () => ({
@@ -183,8 +184,21 @@ describe('ban and purge act on the personal space only', () => {
     const shared = scanDoc({ userId: ALICE, spaceId: TEAM_A, groupId: TEAM_A, state: 'completed' })
     await store.scans.insertMany([own, shared])
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }
+    // A running export of the personal scan stops writing before the scan's analyses go; the group scan's keeps running.
+    await store.exports.insertMany([
+      { _id: 'x-own', scanId: own._id, state: 'running', error: null } as unknown as ExportDoc,
+      { _id: 'x-shared', scanId: shared._id, state: 'running', error: null } as unknown as ExportDoc,
+    ])
+    deletes.deleteScanAnalyses.mockImplementationOnce(async () => {
+      expect(store.exports.docs.map((doc) => [doc._id, doc.state])).toEqual([
+        ['x-own', 'failed'],
+        ['x-shared', 'running'],
+      ])
+    })
     await purgeUserScans({ userId: ALICE, config: {}, signal: new AbortController().signal, log } as unknown as UserPurgeContext)
     expect(await store.scans.find({}).toArray()).toEqual([expect.objectContaining({ _id: shared._id, state: 'completed' })])
+    expect(deletes.deleteScanAnalyses).toHaveBeenCalledTimes(1)
+    expect(await store.exports.findOne({ _id: 'x-own' })).toMatchObject({ state: 'failed', error: { code: 'scanUnavailable' } })
     expect(deletes.deleteScanExports).toHaveBeenCalledTimes(1)
     expect(deletes.deleteScanExports).toHaveBeenCalledWith(own._id, log)
   })

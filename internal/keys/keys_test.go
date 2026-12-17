@@ -38,6 +38,8 @@ type vectors struct {
 	NodeTokenHash        []nodeTokenHash    `json:"nodeTokenHash"`
 	WorkerToken          []workerToken      `json:"workerToken"`
 	ScriptRunToken       []scriptRunToken   `json:"scriptRunToken"`
+	ExportLinkToken      []exportLinkToken  `json:"exportLinkToken"`
+	ExportFileSeal       []exportFileSeal   `json:"exportFileSeal"`
 	AMQPPassword         []amqpPassword     `json:"amqpPassword"`
 	EditorCookie         []editorCookie     `json:"editorCookie"`
 	ToolsCookie          []toolsCookie      `json:"toolsCookieSignature"`
@@ -76,6 +78,25 @@ type scriptRunToken struct {
 	ScriptRunID string `json:"scriptRunId"`
 	ScriptID    string `json:"scriptId"`
 	UserID      string `json:"userId"`
+	Value       string `json:"value"`
+}
+
+type exportLinkToken struct {
+	Secret     string `json:"secret"`
+	ExportID   string `json:"exportId"`
+	UserID     string `json:"userId"`
+	Epoch      uint32 `json:"epoch"`
+	AdminPower bool   `json:"adminPower"`
+	Value      string `json:"value"`
+}
+
+type exportFileSeal struct {
+	Secret      string `json:"secret"`
+	ExportID    string `json:"exportId"`
+	Seq         int64  `json:"seq"`
+	ExecutionID string `json:"executionId"`
+	FileID      string `json:"fileId"`
+	SafeName    string `json:"safeName"`
 	Value       string `json:"value"`
 }
 
@@ -128,6 +149,8 @@ const comment = "Shared key-derivation test vectors (docs/architecture.md §9, d
 	"registrySigningKey: d = (int(key('registry-signing')) mod (n-1)) + 1 on P-256, d/x/y as JWK base64url, kid = 'scantor-' + hex(sha256(0x04||X||Y))[:16]. " +
 	"encryption: enc:v1:<base64url(iv)>:<base64url(ciphertext||tag)>, AES-256-GCM with key(label) and AAD. " +
 	"scriptRunToken: 'ssr_' + scriptRunId + '.' + base64url(HMAC-SHA256(key('script-run-token'), scriptRunId + '\\n' + scriptId + '\\n' + userId)). " +
+	"exportLinkToken: 'sdl_' + base64url(userId bytes (16) || uint32be(epoch) || HMAC-SHA256(key('export-link'), domain + '\\n' + exportId + '\\n' + userId + '\\n' + epoch)[0:16]) with domain 'export-link/v1', or 'export-link-admin/v1' for a token minted with admin power (adminPower). " +
+	"exportFileSeal: base64url(executionId bytes (16)) + base64url(HMAC-SHA256(key('export-link'), 'export-file/v1\\n' + exportId + '\\n' + seq + '\\n' + executionId + '\\n' + fileId + '\\n' + safeName)[0:16]). " +
 	"Regenerate with: go test ./internal/keys -run TestVectors -update"
 
 func buildVectors(t *testing.T) vectors {
@@ -158,6 +181,21 @@ func buildVectors(t *testing.T) vectors {
 		sr := scriptRunToken{Secret: s, ScriptRunID: "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", ScriptID: "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d", UserID: "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11"}
 		sr.Value = must(ScriptRunToken(s, sr.ScriptRunID, sr.ScriptID, sr.UserID))
 		v.ScriptRunToken = append(v.ScriptRunToken, sr)
+		for _, adminPower := range []bool{false, true} {
+			for _, epoch := range []uint32{0, 7, 4294967295} {
+				el := exportLinkToken{Secret: s, ExportID: "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", UserID: "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11", Epoch: epoch, AdminPower: adminPower}
+				el.Value = must(ExportLinkToken(s, el.ExportID, el.UserID, el.Epoch, el.AdminPower))
+				v.ExportLinkToken = append(v.ExportLinkToken, el)
+			}
+		}
+		for _, f := range []exportFileSeal{
+			{Seq: 0, FileID: "e0c4b2a1-9f8e-4d7c-8b6a-5f4e3d2c1b0a", SafeName: "report.json"},
+			{Seq: 9007199254740991, FileID: "b2f1c0d9-8e7a-4b6c-9d5e-4f3a2b1c0d9e", SafeName: "screen_shot__1_.png"},
+		} {
+			f.Secret, f.ExportID, f.ExecutionID = s, "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+			f.Value = must(ExportFileSeal(s, f.ExportID, f.Seq, f.ExecutionID, f.FileID, f.SafeName))
+			v.ExportFileSeal = append(v.ExportFileSeal, f)
+		}
 		a := amqpPassword{Secret: s, ScanID: "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f"}
 		a.Value = must(AMQPPassword(s, a.ScanID))
 		v.AMQPPassword = append(v.AMQPPassword, a)
@@ -335,6 +373,28 @@ func TestFormats(t *testing.T) {
 	other, _ := ScriptRunTokenMAC(s, "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d", "1c7a7a1f-4d1f-4b7f-8a1f-6e2a9c1b8d22")
 	if other == mac {
 		t.Fatal("the script-run token MAC does not bind the user")
+	}
+	lt, err := ExportLinkToken(s, "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11", 3, false)
+	if err != nil || len(lt) != 52 || !strings.HasPrefix(lt, ExportLinkTokenPrefix) {
+		t.Fatalf("ExportLinkToken = %q, %v", lt, err)
+	}
+	if other, _ := ExportLinkToken(s, "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11", 4, false); other == lt {
+		t.Fatal("the export link token does not bind the epoch")
+	}
+	// admin power changes only the MAC: the user id and the epoch stay in the same place
+	admin, err := ExportLinkToken(s, "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11", 3, true)
+	if err != nil || len(admin) != 52 || admin == lt || admin[:30] != lt[:30] {
+		t.Fatalf("ExportLinkToken with admin power = %q (plain %q), %v", admin, lt, err)
+	}
+	if _, err := ExportLinkToken(s, "0F6C1A2B-3C4D-4E5F-8A6B-7C8D9E0F1A2B", "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11", 0, false); err == nil {
+		t.Fatal("ExportLinkToken accepted an uppercase export id")
+	}
+	seal, err := ExportFileSeal(s, "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", 12, "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "e0c4b2a1-9f8e-4d7c-8b6a-5f4e3d2c1b0a", "a.txt")
+	if err != nil || len(seal) != 44 || !strings.HasPrefix(seal, "m4p8bV5PSjuMLR4Pmot8bQ") {
+		t.Fatalf("ExportFileSeal = %q, %v", seal, err)
+	}
+	if _, err := ExportFileSeal(s, "0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", -1, "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "e0c4b2a1-9f8e-4d7c-8b6a-5f4e3d2c1b0a", "a.txt"); err == nil {
+		t.Fatal("ExportFileSeal accepted a negative seq")
 	}
 	if p, _ := AMQPPassword(s, "x"); len(p) != 43 {
 		t.Fatalf("amqp password length %d", len(p))

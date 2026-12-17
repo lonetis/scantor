@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseConfig, setConfigForTesting } from '../../server/utils/config'
@@ -15,6 +15,7 @@ import {
   isS3InvalidRange,
   isS3NotFound,
   lifecycleRules,
+  presignFast,
   presignInternalGet,
   presignPut,
   presignUploadPart,
@@ -265,6 +266,102 @@ describe('presignInternalGet', () => {
     setConfigForTesting(parseConfig({}).config)
     for (const ttl of [0, -1, 1.5, 604_801]) expect(() => presignInternalGet('files/x', ttl)).toThrow(/invalid presigned URL validity/)
     expect(() => presignInternalGet('files/x', 604_800)).not.toThrow()
+  })
+})
+
+describe('presignFast', () => {
+  // /dl signs a public GET (attachment overrides) or HEAD per request; the fast signer must produce exactly the URL of
+  // the SDK presigner for GetObject and HeadObject with the same inputs.
+  const KEYS = [
+    'exports/5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/tables/analyses/part-00000-3f2a9c1e.parquet',
+    'files/5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f/12/9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/e0c4b2a1-9f8e-4d7c-8b6a-5f4e3d2c1b0a/report.json',
+    'unicode/ü-é-名前/🚀 a+b.txt',
+    "reserved/!'()*@:;=,$&[]#?/end",
+  ]
+  const OVERRIDES: { responseContentType?: string; responseContentDisposition?: string }[] = [
+    {},
+    { responseContentType: 'application/octet-stream' },
+    { responseContentDisposition: contentDisposition('attachment', 'part-00000-3f2a9c1e.parquet') },
+    { responseContentType: 'application/octet-stream', responseContentDisposition: contentDisposition('attachment', "rapport (final) ü*'.html") },
+  ]
+  const ACCESS_KEY = 'scantor'
+  const SECRET_KEY = 'rustfs/secret+key=='
+
+  async function sdkUrl(
+    endpoint: string,
+    method: 'GET' | 'HEAD',
+    key: string,
+    overrides: (typeof OVERRIDES)[number],
+    ttl: number,
+    signingDate: Date,
+  ): Promise<string> {
+    const client = new S3Client({
+      endpoint,
+      region: 'us-east-1',
+      forcePathStyle: true,
+      credentials: { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    })
+    const input = {
+      Bucket: 'scantor',
+      Key: key,
+      ResponseContentType: overrides.responseContentType,
+      ResponseContentDisposition: overrides.responseContentDisposition,
+    }
+    try {
+      const command = method === 'GET' ? new GetObjectCommand(input) : new HeadObjectCommand(input)
+      return await getSignedUrl(client, command, { expiresIn: ttl, signingDate })
+    } finally {
+      client.destroy()
+    }
+  }
+
+  afterEach(() => setConfigForTesting(null))
+
+  it.each([
+    ['public', 'https://s3.example.com'],
+    ['public', 'http://localhost:9000'],
+    ['internal', 'http://rustfs:9000'],
+  ] as const)('is byte-identical to the SDK presigner for GET and HEAD on the %s endpoint %s', async (profile, endpoint) => {
+    setConfigForTesting(
+      parseConfig({
+        SCANTOR_S3_INTERNAL_URL: profile === 'internal' ? endpoint : 'http://rustfs:9000',
+        SCANTOR_S3_PUBLIC_URL: profile === 'public' ? endpoint : 'http://localhost:9000',
+        SCANTOR_S3_ACCESS_KEY: ACCESS_KEY,
+        SCANTOR_S3_SECRET_KEY: SECRET_KEY,
+        SCANTOR_S3_BUCKET: 'scantor',
+      }).config,
+    )
+    const now = new Date('2026-12-17T10:00:00.123Z')
+    for (const method of ['GET', 'HEAD'] as const) {
+      for (const key of KEYS) {
+        for (const overrides of OVERRIDES) {
+          const ours = presignFast({ key, method, profile, ttlSeconds: 600, now, ...overrides })
+          expect(ours.url, `${method} ${key} ${JSON.stringify(overrides)}`).toBe(await sdkUrl(endpoint, method, key, overrides, 600, now))
+          expect(ours.expiresAt.toISOString()).toBe('2026-12-17T10:10:00.123Z')
+        }
+      }
+    }
+  })
+
+  it('signs for the endpoint of the profile and marks only GETs with x-id', () => {
+    setConfigForTesting(parseConfig({ SCANTOR_S3_INTERNAL_URL: 'http://rustfs:9000', SCANTOR_S3_PUBLIC_URL: 'https://s3.example.com' }).config)
+    const get = new URL(presignFast({ key: 'files/x', method: 'GET', profile: 'public', ttlSeconds: 600, responseContentType: 'application/octet-stream' }).url)
+    expect(get.origin).toBe('https://s3.example.com')
+    expect(get.searchParams.get('x-id')).toBe('GetObject')
+    expect(get.searchParams.get('X-Amz-Expires')).toBe('600')
+    expect(get.searchParams.get('response-content-type')).toBe('application/octet-stream')
+    const head = new URL(presignFast({ key: 'files/x', method: 'HEAD', profile: 'internal', ttlSeconds: 60 }).url)
+    expect(head.origin).toBe('http://rustfs:9000')
+    expect(head.searchParams.has('x-id')).toBe(false)
+    expect(head.searchParams.get('X-Amz-SignedHeaders')).toBe('host')
+  })
+
+  it('rejects validities SigV4 does not allow', () => {
+    setConfigForTesting(parseConfig({}).config)
+    for (const ttl of [0, 1.5, 604_801])
+      expect(() => presignFast({ key: 'files/x', method: 'HEAD', profile: 'public', ttlSeconds: ttl })).toThrow(/invalid presigned URL validity/)
   })
 })
 

@@ -36,10 +36,11 @@ export const TUNNEL_PROFILE = 'cloudflare-tunnel'
  */
 export const TUNNEL_WAIT_MAX_SECONDS = 90
 /**
- * The /api prefixes that do not exist through the tunnel (404 notFound, middleware/01.tunnel.ts): the node, worker and
- * script runtime APIs, the admin tools, the registry token realm and the editor stay on the public origins.
+ * The prefixes that do not exist through the tunnel (404 notFound, middleware/01.tunnel.ts): the node, worker and script
+ * runtime APIs, the admin tools, the registry token realm, the editor and the export links (`/dl`, whose links always
+ * name SCANTOR_PUBLIC_URL) stay on the public origins.
  */
-export const TUNNEL_REFUSED_PREFIXES = ['/api/node', '/api/runtime', '/api/script-runtime', '/api/tools', '/api/registry', '/api/editor'] as const
+export const TUNNEL_REFUSED_PREFIXES = ['/api/node', '/api/runtime', '/api/script-runtime', '/api/tools', '/api/registry', '/api/editor', '/dl'] as const
 
 /** The origin of a request, or `mismatch`: the tunnel host from another peer, or cloudflared with another host. */
 export type RequestClassification = RequestOrigin | 'mismatch'

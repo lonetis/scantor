@@ -25,6 +25,8 @@ const TEXT_RULES: [RegExp, string][] = [
   [/\bspk_[A-Za-z0-9_-]+/g, `spk_${REDACTED}`],
   [/\bsic_[A-Za-z0-9_-]+/g, `sic_${REDACTED}`],
   [/\bsec_[A-Za-z0-9_-]+/g, `sec_${REDACTED}`],
+  // export link tokens (in /dl paths), redacted wholesale: their user id is base64, not hidden
+  [/\bsdl_[A-Za-z0-9_-]+/g, `sdl_${REDACTED}`],
   // credentials in URLs (amqp, amqps, mongodb, http basic)
   [/\b((?:amqps?|mongodb(?:\+srv)?|https?):\/\/[^:/\s@]+:)[^@\s/]+@/gi, `$1${REDACTED}@`],
   // presigned URL signatures

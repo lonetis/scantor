@@ -3,7 +3,7 @@
 //
 // Redacted: the authorization, proxy-authorization, x-api-key, x-scantor-internal-auth,
 // x-scantor-setup-token, x-registry-auth, cookie and set-cookie headers; token-shaped substrings
-// (sk_scantor_…, snt_…, swt_…, ssr_…, sst_…, spk_…, sic_…, sec_…); passwords in scheme://user:pass@
+// (sk_scantor_…, snt_…, swt_…, ssr_…, sst_…, spk_…, sic_…, sec_…, sdl_…); passwords in scheme://user:pass@
 // URLs (amqp, amqps and every other scheme); X-Amz-Signature query values; the /setup?token= query;
 // git extraheader values; and "Authorization: <value>" text.
 package redact
@@ -81,8 +81,8 @@ var rules = []rule{
 	{regexp.MustCompile(`ssr_([0-9a-fA-F-]{36}\.)?[A-Za-z0-9_-]{8,}`), "ssr_${1}" + Mask},
 	// API keys (default and editor configurations)
 	{regexp.MustCompile(`(sk_scantor_(?:editor_)?)[A-Za-z0-9_-]{8,}`), "${1}" + Mask},
-	// node tokens, setup tokens, passkey setup tokens, internal capabilities, editor one-time codes
-	{regexp.MustCompile(`((?:snt|sst|spk|sic|sec)_)[A-Za-z0-9_-]{16,}`), "${1}" + Mask},
+	// node tokens, setup tokens, passkey setup tokens, internal capabilities, editor one-time codes, export link tokens
+	{regexp.MustCompile(`((?:snt|sst|spk|sic|sec|sdl)_)[A-Za-z0-9_-]{16,}`), "${1}" + Mask},
 }
 
 // String redacts credentials in free text.

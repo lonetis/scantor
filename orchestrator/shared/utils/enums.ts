@@ -85,8 +85,30 @@ export type JobSubjectKind = (typeof JOB_SUBJECT_KINDS)[number]
 export const EXPORT_STATES = ['queued', 'running', 'ready', 'failed'] as const
 export type ExportState = (typeof EXPORT_STATES)[number]
 
-export const EXPORT_FORMATS = ['jsonl', 'csv'] as const
+export const EXPORT_FORMATS = ['jsonl', 'csv', 'parquet'] as const
 export type ExportFormat = (typeof EXPORT_FORMATS)[number]
+/** The formats of one file each, also served inline (exportScanInline); `parquet` runs only in the background. */
+export const INLINE_EXPORT_FORMATS = ['jsonl', 'csv'] as const satisfies readonly ExportFormat[]
+export type InlineExportFormat = (typeof INLINE_EXPORT_FORMATS)[number]
+/** Why a schema node of a parquet export became a JSON column (schemas/export-writer.schema.json `$defs/jsonReason`). */
+export const EXPORT_JSON_REASONS = [
+  'secretRoot',
+  'nullOnly',
+  'mixedEnum',
+  'openObject',
+  'tuple',
+  'mixedUnion',
+  'unsupported',
+  'recursive',
+  'remoteRef',
+  'tooDeep',
+  'tooManyLeaves',
+  'emptyStruct',
+  'caseCollision',
+  'emptyName',
+  'noSchema',
+] as const
+export type ExportJsonReason = (typeof EXPORT_JSON_REASONS)[number]
 
 export const BUNDLE_STATES = ['queued', 'running', 'ready', 'failed'] as const
 export type BundleState = (typeof BUNDLE_STATES)[number]

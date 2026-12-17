@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ANALYSIS_STATUSES, EXPORT_FORMATS } from '../utils/enums'
+import { ANALYSIS_STATUSES, EXPORT_FORMATS, INLINE_EXPORT_FORMATS } from '../utils/enums'
 import { pageQueryShape, qBoolean, qInt, qList, waitQueryShape } from './common'
 import { spaceListQueryShape, withSpaceSelector } from './groups'
 
@@ -112,7 +112,7 @@ export const fileContentQuery = z.strictObject({
 export type FileContentQuery = z.infer<typeof fileContentQuery>
 
 export const exportInlineQuery = z.strictObject({
-  format: z.enum(EXPORT_FORMATS).default('jsonl'),
+  format: z.enum(INLINE_EXPORT_FORMATS).default('jsonl'),
   status: qList(z.enum(ANALYSIS_STATUSES), ANALYSIS_STATUSES.length).optional(),
   /** URL-encoded JSON filter (same allowlist as queryAnalyses). */
   filter: z.string().max(65_536).optional(),
@@ -121,12 +121,19 @@ export const exportInlineQuery = z.strictObject({
 })
 export type ExportInlineQuery = z.infer<typeof exportInlineQuery>
 
-export const exportScanBody = z.strictObject({
-  format: z.enum(EXPORT_FORMATS),
-  filter: jsonObject().optional(),
-  fields: z.array(fieldPath()).min(1).max(MAX_FIELD_PATHS).optional(),
-  afterSeq: seqValue().optional(),
-})
+/** `fields` selects JSONL keys and CSV columns; a parquet export always writes every column (docs/api.md §4.15). */
+export const exportScanBody = z
+  .strictObject({
+    format: z.enum(EXPORT_FORMATS),
+    filter: jsonObject().optional(),
+    fields: z.array(fieldPath()).min(1).max(MAX_FIELD_PATHS).optional(),
+    afterSeq: seqValue().optional(),
+  })
+  .superRefine((body, ctx) => {
+    if (body.format === 'parquet' && body.fields !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['fields'], message: 'fields applies to jsonl and csv exports' })
+    }
+  })
 export type ExportScanBody = z.infer<typeof exportScanBody>
 
 export const exportScanQuery = z.strictObject({ ...waitQueryShape })

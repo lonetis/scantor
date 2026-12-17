@@ -157,7 +157,7 @@ export async function presignGet(options: PresignGetOptions): Promise<{ url: str
   return { url, expiresAt: new Date(Date.now() + options.expiresInSeconds * 1000) }
 }
 
-// ── fast presigned GETs for the internal endpoint ──────────────────────────
+// ── fast presigned GETs and HEADs ───────────────────────────────────────────
 
 /** The longest validity SigV4 allows for a presigned URL (7 days). */
 const SIGV4_MAX_EXPIRES_SECONDS = 604_800
@@ -175,15 +175,19 @@ function amzDate(date: Date): string {
 }
 
 let signingKeyCache: { secret: string; dateStamp: string; key: Buffer } | null = null
-let endpointCache: { url: string; origin: string; host: string } | null = null
+const endpointCache = new Map<string, { origin: string; host: string }>()
 
-/** Origin and Host header of the internal endpoint (the URL is parsed once). */
-function internalEndpoint(url: string): { origin: string; host: string } {
-  if (endpointCache?.url !== url) {
+/** Origin and Host header of an endpoint URL (each URL is parsed once). */
+function parsedEndpoint(url: string): { origin: string; host: string } {
+  let endpoint = endpointCache.get(url)
+  if (!endpoint) {
     const parsed = new URL(url)
-    endpointCache = { url, origin: parsed.origin, host: parsed.host }
+    endpoint = { origin: parsed.origin, host: parsed.host }
+    // Two profiles, changed only by tests: the map never grows beyond a handful of entries.
+    if (endpointCache.size >= 16) endpointCache.clear()
+    endpointCache.set(url, endpoint)
   }
-  return endpointCache
+  return endpoint
 }
 
 /** The SigV4 signing key of one day (HMAC chain over date, region, service), cached until the date changes. */
@@ -195,23 +199,40 @@ function signingKey(secret: string, dateStamp: string): Buffer {
   return key
 }
 
+export interface PresignFastOptions {
+  key: string
+  method: 'GET' | 'HEAD'
+  profile: EndpointProfile
+  ttlSeconds: number
+  /** signed `response-content-type` override */
+  responseContentType?: string
+  /** signed `response-content-disposition` override */
+  responseContentDisposition?: string
+  /** the signing time (tests) */
+  now?: Date
+}
+
 /**
- * A presigned GET of an object for SCANTOR_S3_INTERNAL_URL, signed in-process without the SDK (about 3 µs instead of
- * about 90 µs per URL; the script runtime API signs one URL per stored file it streams). The URL is byte-identical
- * to the one the SDK presigner produces for the same key, clock and validity (test/utils/s3.test.ts): path-style
- * `/<bucket>/<key>`, only `host` signed, an unsigned payload, `x-id=GetObject`. No response overrides. Callers pass
- * the key of a stored FileRef or output, never one built from input (docs/scripts.md, security.md).
+ * A presigned GET or HEAD of an object, signed in-process without the SDK (about 3 µs instead of about 90 µs per URL;
+ * the script runtime API signs one URL per stored file it streams, /dl one per request). The URL is byte-identical to
+ * the one the SDK presigner produces for GetObject or HeadObject with the same key, overrides, clock and validity
+ * (test/utils/s3.test.ts): path-style `/<bucket>/<key>`, only `host` signed, an unsigned payload, the query in byte
+ * order (`X-Amz-*`, `response-content-disposition`, `response-content-type`, then `x-id=GetObject` for a GET; the SDK
+ * adds no `x-id` to a HEAD). Callers pass the key of a stored object or one built from MAC-verified parts, never one
+ * built from input (docs/scripts.md, security.md DL-10).
  */
-export function presignInternalGet(key: string, ttlSeconds: number, now: Date = new Date()): { url: string; expiresAt: Date } {
+export function presignFast(options: PresignFastOptions): { url: string; expiresAt: Date } {
+  const { ttlSeconds } = options
   if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > SIGV4_MAX_EXPIRES_SECONDS) {
     throw new Error(`invalid presigned URL validity ${ttlSeconds}s`)
   }
   const config = useConfig()
-  const endpoint = internalEndpoint(config.s3InternalUrl)
+  const now = options.now ?? new Date()
+  const endpoint = parsedEndpoint(options.profile === 'internal' ? config.s3InternalUrl : config.s3PublicUrl)
   const date = amzDate(now)
   const dateStamp = date.slice(0, 8)
   const scope = `${dateStamp}/${S3_REGION}/s3/aws4_request`
-  const path = `/${config.s3Bucket}/${key.split('/').map(uriEscape).join('/')}`
+  const path = `/${config.s3Bucket}/${options.key.split('/').map(uriEscape).join('/')}`
   // Sorted by name in byte order, as SigV4 requires; X-Amz-Signature joins between X-Amz-Expires and X-Amz-SignedHeaders.
   const head = [
     `X-Amz-Algorithm=${SIGV4_ALGORITHM}`,
@@ -220,14 +241,27 @@ export function presignInternalGet(key: string, ttlSeconds: number, now: Date = 
     `X-Amz-Date=${date}`,
     `X-Amz-Expires=${ttlSeconds}`,
   ].join('&')
-  const tail = 'X-Amz-SignedHeaders=host&x-id=GetObject'
-  const canonicalRequest = `GET\n${path}\n${head}&${tail}\nhost:${endpoint.host}\n\nhost\n${UNSIGNED_PAYLOAD}`
+  const tail = [
+    'X-Amz-SignedHeaders=host',
+    ...(options.responseContentDisposition === undefined ? [] : [`response-content-disposition=${uriEscape(options.responseContentDisposition)}`]),
+    ...(options.responseContentType === undefined ? [] : [`response-content-type=${uriEscape(options.responseContentType)}`]),
+    ...(options.method === 'GET' ? ['x-id=GetObject'] : []),
+  ].join('&')
+  const canonicalRequest = `${options.method}\n${path}\n${head}&${tail}\nhost:${endpoint.host}\n\nhost\n${UNSIGNED_PAYLOAD}`
   const stringToSign = `${SIGV4_ALGORITHM}\n${date}\n${scope}\n${createHash('sha256').update(canonicalRequest, 'utf8').digest('hex')}`
   const signature = createHmac('sha256', signingKey(config.s3SecretKey, dateStamp)).update(stringToSign, 'utf8').digest('hex')
   return {
     url: `${endpoint.origin}${path}?${head}&X-Amz-Signature=${signature}&${tail}`,
     expiresAt: new Date(now.getTime() + ttlSeconds * 1000),
   }
+}
+
+/**
+ * A presigned GET of an object for SCANTOR_S3_INTERNAL_URL without response overrides (presignFast). Callers pass the
+ * key of a stored FileRef or output, never one built from input (docs/scripts.md, security.md).
+ */
+export function presignInternalGet(key: string, ttlSeconds: number, now: Date = new Date()): { url: string; expiresAt: Date } {
+  return presignFast({ key, method: 'GET', profile: 'internal', ttlSeconds, now })
 }
 
 /**

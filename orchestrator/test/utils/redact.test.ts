@@ -15,6 +15,14 @@ describe('redactText', () => {
     ['spk_abc spk', 'spk_*** spk'],
     ['sic_abcdef', 'sic_***'],
     ['code sec_abcdef', 'code sec_***'],
+    [
+      '/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_C29v7gw8Sm6fDl2LsKfIEQAAAAdx2Mf1pXJ6kz0yGc3_Wn-B/o/index.txt',
+      '/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_***/o/index.txt',
+    ],
+    [
+      "wget -B 'https://x/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_-_A-' -i list",
+      "wget -B 'https://x/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_***' -i list",
+    ],
     ['amqps://scan-1:p4ss@rabbitmq:5671', 'amqps://scan-1:***@rabbitmq:5671'],
     ['mongodb://scantor:secret@mongo:27017/?replicaSet=rs0', 'mongodb://scantor:***@mongo:27017/?replicaSet=rs0'],
     ['https://s3/x?X-Amz-Signature=abcdef&X-Amz-Date=1', 'https://s3/x?X-Amz-Signature=***&X-Amz-Date=1'],

@@ -118,10 +118,12 @@ describe('metric catalogue', () => {
 })
 
 describe('HTTP request metrics', () => {
-  it('measures API, MCP and discovery traffic only', () => {
+  it('measures API, MCP, discovery and export link traffic only', () => {
     expect(isMeasuredPath('/api/scans')).toBe(true)
     expect(isMeasuredPath('/mcp')).toBe(true)
     expect(isMeasuredPath('/.well-known/oauth-authorization-server/api/auth')).toBe(true)
+    expect(isMeasuredPath('/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_x/o/index.txt')).toBe(true)
+    expect(isMeasuredPath('/downloads')).toBe(false)
     expect(isMeasuredPath('/scans/123')).toBe(false)
     expect(isMeasuredPath('/_icons/lucide.json')).toBe(false)
   })
@@ -130,5 +132,7 @@ describe('HTTP request metrics', () => {
     expect(routeLabel('/api/scans/5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f', '/api/scans/{scanId}')).toBe('/api/scans/{scanId}')
     expect(routeLabel('/api/auth/sign-in/email', undefined)).toBe('/api/auth/*')
     expect(routeLabel('/api/does-not-exist/123', undefined)).toBe('unmatched')
+    // one label for every export link: no token or export id reaches a label
+    expect(routeLabel('/dl/0f6c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b/sdl_x/o/index.txt', undefined)).toBe('/dl/*')
   })
 })

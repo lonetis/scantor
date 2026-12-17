@@ -1,16 +1,26 @@
+import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { PipelineEvent } from '../../../server/services/pipeline/events'
-import { runPipelineCommand, runTaskBuild, taskBuildArgs, type TaskBuildOptions } from '../../../server/services/pipeline/task-build'
+import {
+  type PipelineCommandOptions,
+  runPipelineCommand,
+  runTaskBuild,
+  taskBuildArgs,
+  type TaskBuildOptions,
+} from '../../../server/services/pipeline/task-build'
 import { classifyRevisionBuild, pushGateHandshake } from '../../../server/services/revisions/build'
 import { LeaseLostError } from '../../../server/utils/jobs'
 import { type Logger, useLogger } from '../../../server/utils/logger'
 
 // The task-pipeline driver with a fake `scantor task build` subprocess (docs/testing.md §4.2, security.md BLD-9):
-// event decoding, the push gate on fd 3, the wall-clock limit and the image-size cap.
+// event decoding, the push gate on fd 3, the wall-clock limit and the image-size cap; and with a fake command of two
+// outputs (like `exports write-parquet`): fd 3 and fd 4 read side by side, each cut with an error when the subprocess
+// stops, times out or the other reader fails.
 
 const FAKE = fileURLToPath(new URL('./fake-task-build.mjs', import.meta.url))
+const FAKE_OUTPUTS = fileURLToPath(new URL('./fake-pipeline-outputs.mjs', import.meta.url))
 const log = useLogger('test')
 
 function run(mode: string, options: Partial<TaskBuildOptions> = {}) {
@@ -132,6 +142,147 @@ describe('runTaskBuild', () => {
     const { outcome } = run('hang', { signal: controller.signal })
     setTimeout(() => controller.abort(), 200)
     expect((await outcome).aborted).toBe(true)
+  })
+})
+
+describe('runPipelineCommand with outputs on fd 3 and fd 4', () => {
+  interface Written {
+    written: Record<string, { bytes: number; sha256: string }>
+  }
+
+  /** Reads a whole stream; rejects when it ends with an error. */
+  async function readAll(stream: Readable): Promise<Buffer> {
+    const chunks: Buffer[] = []
+    for await (const chunk of stream) chunks.push(chunk as Buffer)
+    return Buffer.concat(chunks)
+  }
+
+  function runOutputs(mode: string, options: Partial<PipelineCommandOptions> & { fds?: string } = {}) {
+    const { fds = '3,4', ...rest } = options
+    const read: Record<number, Buffer | Error> = {}
+    const reader = (fd: number) => async (stream: Readable) => {
+      try {
+        read[fd] = await readAll(stream)
+      } catch (error) {
+        read[fd] = error as Error
+        throw error
+      }
+    }
+    const outcome = runPipelineCommand<Written>(['exports', 'write-parquet', '-', '--output-fd', '3', '--files-fd', '4'], {
+      input: Readable.from([Buffer.from('{"v":1}\n')]),
+      env: { PATH: process.env.PATH ?? '', FAKE_MODE: mode, FAKE_FDS: fds },
+      onEvent: () => {},
+      outputs: { 3: reader(3), 4: reader(4) },
+      timeoutMs: 10_000,
+      log,
+      binary: FAKE_OUTPUTS,
+      ...rest,
+    })
+    return { outcome, read }
+  }
+
+  const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+
+  it('reads both outputs to their ends beside the events', async () => {
+    const { outcome, read } = runOutputs('ok')
+    const result = await outcome
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false, aborted: false, outputError: null })
+    for (const fd of [3, 4]) {
+      const data = read[fd] as Buffer
+      expect(data.toString().startsWith(`part on fd ${fd}\n`), `fd ${fd}`).toBe(true)
+      expect(result.result?.written[String(fd)]).toEqual({ bytes: data.length, sha256: sha256(data) })
+    }
+  })
+
+  it('takes `output` as the reader of fd 3 and reads fd 4 alone', async () => {
+    const shorthand: Buffer[] = []
+    const both = await runOutputs('ok', {
+      output: async (stream) => {
+        shorthand.push(await readAll(stream))
+      },
+      outputs: { 4: async (stream) => void (await readAll(stream)) },
+    }).outcome
+    expect(both.outputError).toBeNull()
+    expect(shorthand[0]!.toString()).toContain('part on fd 3')
+
+    let fd4: Buffer | null = null
+    const alone = await runOutputs('ok', {
+      fds: '4',
+      outputs: {
+        4: async (stream) => {
+          fd4 = await readAll(stream)
+        },
+      },
+    }).outcome
+    expect(alone).toMatchObject({ exitCode: 0, outputError: null })
+    expect(alone.result?.written['4']?.bytes).toBe(fd4!.length)
+  })
+
+  it('refuses two readers of fd 3 and a reader of fd 3 beside the push gate', () => {
+    const base = { input: Readable.from([]), env: {}, onEvent: () => {}, timeoutMs: 1000, log, binary: FAKE_OUTPUTS }
+    expect(() => runPipelineCommand([], { ...base, output: async () => {}, outputs: { 3: async () => {} } })).toThrow(/one reader of fd 3/)
+    expect(() => runPipelineCommand([], { ...base, push: true, outputs: { 3: async () => {} } })).toThrow(/push and output/)
+  })
+
+  it('kills the subprocess and cuts the other output with an error when one reader fails', async () => {
+    const started = Date.now()
+    let fd3: Buffer | Error | null = null
+    const outcome = runOutputs('hang', {
+      outputs: {
+        3: async (stream) => {
+          fd3 = await readAll(stream).catch((error: unknown) => error as Error)
+        },
+        4: async (stream) => {
+          await new Promise<void>((resolve) => stream.once('data', () => resolve()))
+          throw new Error('upload refused')
+        },
+      },
+    })
+    const result = await outcome.outcome
+    expect(result.outputError?.message).toBe('upload refused')
+    expect(result.exitCode).toBeNull()
+    expect(result.timedOut).toBe(false)
+    // fd 3 never ends normally: a cut-off part must not look complete.
+    expect(fd3).toBeInstanceOf(Error)
+    expect((fd3 as unknown as Error).message).toMatch(/output of fd 4 failed/)
+    expect(Date.now() - started).toBeLessThan(8000)
+  })
+
+  it('cuts both outputs with an error when the subprocess times out or is stopped', async () => {
+    const timedOut = runOutputs('hang', { timeoutMs: 500 })
+    const timeoutResult = await timedOut.outcome
+    expect(timeoutResult.timedOut).toBe(true)
+    expect(timeoutResult.outputError?.message).toMatch(/wall-clock limit/)
+    for (const fd of [3, 4]) expect((timedOut.read[fd] as Error).message, `fd ${fd}`).toMatch(/wall-clock limit/)
+
+    const controller = new AbortController()
+    const stopped = runOutputs('hang', { signal: controller.signal })
+    setTimeout(() => controller.abort(), 300)
+    const stopResult = await stopped.outcome
+    expect(stopResult.aborted).toBe(true)
+    expect(stopResult.outputError?.message).toMatch(/stopped/)
+    for (const fd of [3, 4]) expect((stopped.read[fd] as Error).message, `fd ${fd}`).toMatch(/stopped/)
+  })
+
+  it('aborts every reader that outlives the subprocess at the wall-clock limit', async () => {
+    const waited: number[] = []
+    const stall = (fd: number) => async (stream: Readable, signal: AbortSignal) => {
+      await readAll(stream)
+      await new Promise<void>((_resolve, reject) =>
+        signal.addEventListener(
+          'abort',
+          () => {
+            waited.push(fd)
+            reject(signal.reason as Error)
+          },
+          { once: true },
+        ),
+      )
+    }
+    const result = await runOutputs('ok', { timeoutMs: 2000, outputs: { 3: stall(3), 4: stall(4) } }).outcome
+    expect(result).toMatchObject({ exitCode: 0, timedOut: true })
+    expect(result.outputError?.message).toMatch(/wall-clock limit/)
+    expect(waited.sort()).toEqual([3, 4])
   })
 })
 

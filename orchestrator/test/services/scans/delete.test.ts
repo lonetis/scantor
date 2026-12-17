@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DELETE_SLICE_MS, deleteScanAnalyses, scanDeleteJobKind, yieldToWaitingDeletes } from '../../../server/services/scans/delete'
-import type { AnalysisDoc, JobDoc, ScanDoc } from '../../../server/types/documents'
+import {
+  DELETE_PHASES,
+  DELETE_SLICE_MS,
+  deleteScanAnalyses,
+  deleteScanExports,
+  scanDeleteJobKind,
+  yieldToWaitingDeletes,
+} from '../../../server/services/scans/delete'
+import type { AnalysisDoc, ExportDoc, JobDoc, ScanDoc } from '../../../server/types/documents'
 import type { Config } from '../../../server/utils/config'
 import { type JobContext, JobDeferredError } from '../../../server/utils/jobs'
 import { useLogger } from '../../../server/utils/logger'
@@ -9,7 +16,8 @@ import { analysisDoc, scanDoc, T0 } from './fixtures'
 
 // The scanDelete job (docs/data-model.md §4.12, docs/architecture.md §11.3): two slots, and a job that deleted
 // analyses for DELETE_SLICE_MS gives its slot to waiting deletions between batches, so a large scan does not hold
-// a slot for minutes ahead of them. The whole job against MongoDB, RabbitMQ and S3 is covered by
+// a slot for minutes ahead of them. The scan's exports stop writing before its analyses go, and again before their
+// objects go. The whole job against MongoDB, RabbitMQ and S3 is covered by
 // test/services/scans/broker.integration.test.ts.
 
 const SCAN_ID = '5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f'
@@ -29,10 +37,40 @@ class BatchedAnalyses extends FakeCollection<AnalysisDoc> {
   }
 }
 
-const store = { jobs: new FakeCollection<JobDoc>('jobs'), analyses: new BatchedAnalyses('analyses'), scans: new FakeCollection<ScanDoc>('scans') }
+const store = {
+  jobs: new FakeCollection<JobDoc>('jobs'),
+  analyses: new BatchedAnalyses('analyses'),
+  scans: new FakeCollection<ScanDoc>('scans'),
+  exports: new FakeCollection<ExportDoc>('exports'),
+}
 
 vi.mock('../../../server/utils/mongo', () => ({
-  useCollections: () => ({ jobs: store.jobs.asCollection(), analyses: store.analyses.asCollection(), scans: store.scans.asCollection() }),
+  useCollections: () => ({
+    jobs: store.jobs.asCollection(),
+    analyses: store.analyses.asCollection(),
+    scans: store.scans.asCollection(),
+    exports: store.exports.asCollection(),
+  }),
+}))
+/** Every S3 delete, in order, with the states of the exports at that moment. */
+const s3 = vi.hoisted(() => ({ deletes: [] as { key: string; states: Record<string, string> }[] }))
+vi.mock('../../../server/utils/s3', () => {
+  const record = (key: string) => {
+    s3.deletes.push({ key, states: Object.fromEntries(store.exports.docs.map((doc) => [doc._id as string, doc.state as string])) })
+  }
+  return {
+    deletePrefix: async (prefix: string) => (record(prefix), 0),
+    deleteObject: async (key: string) => record(key),
+    isS3NotFound: () => false,
+  }
+})
+vi.mock('../../../server/utils/rabbitmq-management', () => ({
+  RABBITMQ_VHOST: 'scantor',
+  useRabbitmqManagement: () => ({
+    deleteUser: async () => {
+      throw new Error('the broker phase follows')
+    },
+  }),
 }))
 /** Each call: the upload ids and the scan's state at that moment. */
 const orphanCalls = vi.hoisted(() => [] as { uploadIds: string[]; state: string | undefined }[])
@@ -145,5 +183,58 @@ describe('scanDelete finish phase', () => {
     await scanDeleteJobKind.handler(deletion, ctx)
     expect(orphanCalls).toEqual([{ uploadIds: ['u-1', 'u-2'], state: 'deleting' }])
     expect(store.scans.docs[0]).toMatchObject({ state: 'deleted', uploadIds: [] })
+  })
+})
+
+describe('the exports of a deleted scan', () => {
+  const PARQUET = '0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b'
+  const JSONL = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d'
+  const OTHER = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e'
+
+  function exportOf(id: string, scanId: string, state: ExportDoc['state'], format: ExportDoc['format']): ExportDoc {
+    const key = format === 'parquet' ? `exports/${scanId}/${id}/` : `exports/${scanId}/${id}.${format}`
+    return { _id: id, scanId, state, format, key, error: null } as unknown as ExportDoc
+  }
+
+  beforeEach(async () => {
+    for (const collection of Object.values(store)) await collection.deleteMany({})
+    s3.deletes.length = 0
+    await store.exports.insertOne(exportOf(PARQUET, SCAN_ID, 'running', 'parquet'))
+    await store.exports.insertOne(exportOf(JSONL, SCAN_ID, 'ready', 'jsonl'))
+    await store.exports.insertOne(exportOf(OTHER, 'other-scan', 'running', 'parquet'))
+    for (const id of [PARQUET, OTHER]) await store.jobs.insertOne(job(`job-${id}`, { kind: 'export', subject: { kind: 'export', id } }))
+  })
+
+  it('stop writing before the analyses go: queued and running ones fail and their jobs are cancelled', async () => {
+    expect(DELETE_PHASES.indexOf('exportJobs')).toBeLessThan(DELETE_PHASES.indexOf('analyses'))
+    expect(DELETE_PHASES.indexOf('scriptRuns')).toBeLessThan(DELETE_PHASES.indexOf('exportJobs'))
+    await store.scans.insertOne(scanDoc({ _id: SCAN_ID, state: 'deleting' }))
+    const deletion = job('delete', { cursor: { phase: 'exportJobs' } })
+    const ctx = {
+      job: deletion,
+      log: useLogger('test'),
+      config: {} as Config,
+      signal: new AbortController().signal,
+      saveCursor: async () => {},
+      setProgress: async () => {},
+    } satisfies JobContext
+    // The broker phase that follows is not part of this test.
+    await expect(scanDeleteJobKind.handler(deletion, ctx)).rejects.toThrow('the broker phase follows')
+    expect(await store.exports.findOne({ _id: PARQUET })).toMatchObject({
+      state: 'failed',
+      error: { code: 'scanUnavailable', message: 'the scan of this export was deleted' },
+    })
+    expect((await store.exports.findOne({ _id: JSONL }))?.state).toBe('ready')
+    expect((await store.exports.findOne({ _id: OTHER }))?.state).toBe('running')
+    expect(await store.jobs.findOne({ _id: `job-${PARQUET}` })).toMatchObject({ state: 'cancelled', active: false })
+    expect(await store.jobs.findOne({ _id: `job-${OTHER}` })).toMatchObject({ state: 'running', active: true })
+  })
+
+  it('stop writing again before their objects go, then lose their objects and documents', async () => {
+    await deleteScanExports(SCAN_ID, useLogger('test'))
+    expect(s3.deletes.map((entry) => entry.key)).toEqual([`exports/${SCAN_ID}/${PARQUET}/`, `exports/${SCAN_ID}/${JSONL}.jsonl`])
+    expect(s3.deletes[0]!.states).toMatchObject({ [PARQUET]: 'failed', [JSONL]: 'ready', [OTHER]: 'running' })
+    expect(store.exports.docs.map((doc) => doc._id)).toEqual([OTHER])
+    expect(await store.jobs.findOne({ _id: `job-${PARQUET}` })).toMatchObject({ state: 'cancelled' })
   })
 })

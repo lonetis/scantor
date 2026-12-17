@@ -1,10 +1,11 @@
 import type { JobDoc } from '../../types/documents'
-import { cancelActiveJobs, FatalJobError, type JobContext, type JobKindDefinition } from '../../utils/jobs'
+import { FatalJobError, type JobContext, type JobKindDefinition } from '../../utils/jobs'
 import type { Logger } from '../../utils/logger'
 import { useCollections } from '../../utils/mongo'
 import { deleteObject, isS3NotFound } from '../../utils/s3'
 import { registerUserPurgeStep, type UserPurgeContext, userPurgeSteps } from '../../utils/user-purge'
 import { deleteAuthUser } from '../../utils/users'
+import { deleteExportObjects, EXPORT_DELETED, stopExportWrites } from '../exports/objects'
 import { isReferencedByLiveScan } from '../uploads/orphans'
 
 // The `userPurge` job kind (reconciler component, concurrency 1; docs/data-model.md §4.12, §5). It runs the
@@ -15,7 +16,8 @@ import { isReferencedByLiveScan } from '../uploads/orphans'
 // Every step deletes the user's PERSONAL space only (`spaceId: userId, groupId: null`): documents of group spaces the
 // user created stay with their group (their `userId` keeps naming the deleted creator). S3 objects are deleted per
 // document by their stored key, never by a `<prefix>/<userId>/` prefix: keys of group documents and of documents
-// that moved may carry the creator's id too.
+// that moved may carry the creator's id too. A parquet export's stored key is its own prefix
+// (`exports/<scanId>/<exportId>/`), deleted only after EXPORT_PREFIX matched (services/exports/objects.ts).
 
 export const userPurgeJobKind: JobKindDefinition = {
   component: 'reconciler',
@@ -53,13 +55,17 @@ async function deleteObjectQuietly(key: string, log: Logger): Promise<void> {
   }
 }
 
-/** Step 30: the exports of the personal space (their running jobs first, then the object by key, then the document). */
+/**
+ * Step 30: the exports of the personal space (first all their writes stop: queued and running ones fail and their jobs
+ * are cancelled; then per export the objects by the stored key: the object, or a parquet export's prefix; then the
+ * document). Objects already gone count as deleted.
+ */
 export async function purgeUserExports({ userId, log, signal }: UserPurgeContext): Promise<void> {
   const { exports } = useCollections()
+  await stopExportWrites(personalSpaceFilter(userId), EXPORT_DELETED)
   for (const doc of await exports.find(personalSpaceFilter(userId), { projection: { _id: 1, key: 1 } }).toArray()) {
     signal.throwIfAborted()
-    await cancelActiveJobs('export', doc._id)
-    await deleteObjectQuietly(doc.key, log)
+    await deleteExportObjects(doc, log)
     await exports.deleteOne({ _id: doc._id })
   }
 }

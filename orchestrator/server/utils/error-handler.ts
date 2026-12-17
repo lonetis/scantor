@@ -4,15 +4,15 @@ import { normalizeError } from './errors'
 import { useLogger } from './logger'
 import { resolvedPathname } from './request-path'
 
-// Nitro error handler, prepended to Nuxt's in nuxt.config.ts: every error of `/api/*`, `/mcp` and
-// `/.well-known/*` leaves the dashboard listener as the envelope of docs/api.md §1.7. Unexpected errors are logged
-// with their stack and answered as 500 `internal` with `details.requestId`, never with internal messages. Errors
-// of SPA pages are left to Nuxt's handler (the handler returns without responding).
+// Nitro error handler, prepended to Nuxt's in nuxt.config.ts: every error of `/api/*`, `/mcp`, `/.well-known/*` and
+// the export links (`/dl/*`) leaves the dashboard listener as the envelope of docs/api.md §1.7. Unexpected errors are
+// logged with their stack and answered as 500 `internal` with `details.requestId`, never with internal messages.
+// Errors of SPA pages are left to Nuxt's handler (the handler returns without responding).
 
 const log = useLogger('api')
 
 function isEnvelopePath(path: string): boolean {
-  return path === '/api' || path.startsWith('/api/') || path === '/mcp' || path.startsWith('/.well-known/')
+  return path === '/api' || path.startsWith('/api/') || path === '/mcp' || path.startsWith('/.well-known/') || path === '/dl' || path.startsWith('/dl/')
 }
 
 /**

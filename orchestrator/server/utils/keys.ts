@@ -25,6 +25,7 @@ export const KEY_LABELS = [
   'builtin-node',
   'mongo-query',
   'script-run-token',
+  'export-link',
 ] as const
 export type KeyLabel = (typeof KEY_LABELS)[number]
 

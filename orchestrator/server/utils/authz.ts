@@ -231,6 +231,8 @@ export interface LoadOwnedOptions<T> {
   visible?: (doc: T) => boolean
   /** name used in the 404 message */
   what?: string
+  /** a projection of the read, to leave out large fields the caller never uses (for example an export's parts) */
+  projection?: Document
 }
 
 /**
@@ -246,7 +248,7 @@ export async function loadOwned<T extends Document & { _id: string; spaceId: str
   const what = options.what ?? 'resource'
   if (!isUuid(id)) throw apiError('notFound', `${what} not found`)
   const filter = (principal.isAdmin ? { _id: id } : { _id: id, spaceId: { $in: spacesOf(principal) } }) as Filter<T>
-  const doc = (await collection.findOne(filter)) as T | null
+  const doc = (await (options.projection ? collection.findOne(filter, { projection: options.projection }) : collection.findOne(filter))) as T | null
   if (!doc || (options.visible && !options.visible(doc))) throw apiError('notFound', `${what} not found`)
   return doc
 }

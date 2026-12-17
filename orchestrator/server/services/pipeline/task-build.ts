@@ -8,7 +8,8 @@ import { type BuildResult, isPushGateEvent, LineSplitter, parsePipelineEvent, ty
 // subprocess talking to the host Docker daemon, streams the pack into its stdin, decodes the NDJSON events of its
 // stdout and, for `--push`, answers the push-gate event on fd 3 once the caller's handshake allows it. Other pipeline
 // commands reuse the driver (runPipelineCommand); `task bundle` writes its archive to fd 3 instead, which the caller
-// reads through `output`. Builds never use dockerode. A wall-clock limit kills the subprocess (SIGTERM, then SIGKILL)
+// reads through `output`, and `exports write-parquet` its two table parts to fd 3 and fd 4 (`outputs`). Builds never
+// use dockerode. A wall-clock limit kills the subprocess (SIGTERM, then SIGKILL)
 // as a safety net above the binary's own build and describe timeouts.
 
 /** Longest event line accepted from the pipeline (a result carries a describe output of at most 1 MiB). */
@@ -49,7 +50,7 @@ export interface TaskBuildOutcome {
   aborted: boolean
   /** the last bytes of the subprocess's own stderr (diagnostics, not events) */
   stderrTail: string
-  /** why the `output` reader failed (it killed the subprocess); null without `output` or when it succeeded */
+  /** why an output reader failed (the first one; it killed the subprocess); null without outputs or when they succeeded */
   outputError: Error | null
 }
 
@@ -76,40 +77,56 @@ export function runTaskBuild(options: TaskBuildOptions): Promise<TaskBuildOutcom
   return runPipelineCommand<BuildResult>(taskBuildArgs(options), options)
 }
 
-/** The options runPipelineCommand needs: TaskBuildOptions without the task-build flags, plus `output`. */
+/**
+ * Reads what a subprocess writes to one output fd, which becomes a pipe; the outcome waits for the returned promise. It
+ * must consume the stream to its end. A rejection kills the subprocess, cuts the other outputs and becomes
+ * `outputError`; a stopped or timed-out subprocess destroys every output stream with an error, so a reader never
+ * mistakes a cut-off stream for a complete one. The wall-clock limit and `signal` also abort the readers' `signal`, also
+ * after the subprocess ended: whatever a reader still waits for (an upload) must end on it, so the outcome stays bounded.
+ */
+export type OutputReader = (stream: Readable, signal: AbortSignal) => Promise<void>
+
+/** The fds a pipeline subprocess can write outputs to (`--output-fd 3`, `--files-fd 4`). */
+export type OutputFd = 3 | 4
+
+/** The options runPipelineCommand needs: TaskBuildOptions without the task-build flags, plus the output readers. */
 export type PipelineCommandOptions = Pick<TaskBuildOptions, 'input' | 'push' | 'env' | 'onEvent' | 'pushGate' | 'timeoutMs' | 'signal' | 'log' | 'binary'> & {
-  /**
-   * Reads what the subprocess writes to fd 3 (`--output-fd 3`), which becomes a pipe; the outcome waits for the
-   * returned promise. It must consume the stream to its end. A rejection kills the subprocess and becomes
-   * `outputError`; a stopped or timed-out subprocess destroys the stream with an error, so a reader never mistakes a
-   * cut-off stream for a complete one. The wall-clock limit and `signal` also abort the reader's `signal`, also after
-   * the subprocess ended: whatever the reader still waits for (an upload) must end on it, so the outcome stays bounded.
-   * Cannot be combined with `push`, which uses fd 3 for the gate.
-   */
-  output?: (stream: Readable, signal: AbortSignal) => Promise<void>
+  /** The reader of fd 3 (`--output-fd 3`); shorthand for `outputs[3]`. Cannot be combined with `push` (the gate's fd). */
+  output?: OutputReader
+  /** The readers of fd 3 and fd 4. fd 3 cannot be combined with `push` or `output`. */
+  outputs?: Partial<Record<OutputFd, OutputReader>>
 }
 
 /** The outcome of a pipeline subprocess whose final `result` event carries an R. */
 export type PipelineCommandOutcome<R> = Omit<TaskBuildOutcome, 'result'> & { result: R | null }
 
 /**
- * Runs a `scantor` pipeline subprocess (`task build -`, `script build -`) with `args` to completion and returns its
- * outcome; the final `result` event's value is returned as R. Never rejects for pipeline failures.
+ * Runs a `scantor` pipeline subprocess (`task build -`, `script build -`, `task bundle -`, `exports write-parquet -`)
+ * with `args` to completion and returns its outcome; the final `result` event's value is returned as R. Never rejects
+ * for pipeline failures.
  */
 export function runPipelineCommand<R>(args: string[], options: PipelineCommandOptions): Promise<PipelineCommandOutcome<R>> {
-  if (options.push && options.output) throw new Error('a pipeline command cannot combine push and output: both use fd 3')
+  if (options.output && options.outputs?.[3]) throw new Error('a pipeline command has one reader of fd 3: pass output or outputs[3]')
+  const readers = new Map<OutputFd, OutputReader>()
+  if (options.output ?? options.outputs?.[3]) readers.set(3, (options.output ?? options.outputs?.[3])!)
+  if (options.outputs?.[4]) readers.set(4, options.outputs[4])
+  if (options.push && readers.has(3)) throw new Error('a pipeline command cannot combine push and output: both use fd 3')
   const { log } = options
   const child = spawn(options.binary ?? scantorBinary(), args, {
     env: options.env,
-    stdio: ['pipe', 'pipe', 'pipe', options.push || options.output ? 'pipe' : 'ignore'],
+    stdio: ['pipe', 'pipe', 'pipe', options.push || readers.has(3) ? 'pipe' : 'ignore', ...(readers.has(4) ? ['pipe' as const] : [])],
   })
   // stdio is ['pipe', 'pipe', 'pipe', …], so the three standard streams always exist.
   const stdin = child.stdin!
   const stdout = child.stdout!
   const stderr = child.stderr!
   const gate = options.push ? (child.stdio[3] as Writable | null) : null
-  const output = options.output ? (child.stdio[3] as Readable | null) : null
+  const outputs = [...readers].flatMap(([fd, read]) => {
+    const stream = child.stdio[fd] as Readable | null
+    return stream ? [{ fd, read, stream }] : []
+  })
   const gateAbort = new AbortController()
+  // One signal for every reader: a cut ends what any of them still waits for.
   const outputAbort = new AbortController()
   let result: R | null = null
   let timedOut = false
@@ -119,11 +136,11 @@ export function runPipelineCommand<R>(args: string[], options: PipelineCommandOp
   let killTimer: NodeJS.Timeout | null = null
 
   /**
-   * Ends the output with an error, so its reader fails instead of taking a cut-off stream for a complete one, and aborts
-   * the reader's signal, which ends what it still waits for once the stream has ended.
+   * Ends every output with an error, so its reader fails instead of taking a cut-off stream for a complete one, and
+   * aborts the readers' signal, which ends what they still wait for once their streams have ended.
    */
-  const cutOutput = (reason: string) => {
-    if (output && !output.destroyed && !output.readableEnded) output.destroy(new Error(reason))
+  const cutOutputs = (reason: string) => {
+    for (const { stream } of outputs) if (!stream.destroyed && !stream.readableEnded) stream.destroy(new Error(reason))
     if (!outputAbort.signal.aborted) outputAbort.abort(new Error(reason))
   }
   const kill = () => {
@@ -131,36 +148,41 @@ export function runPipelineCommand<R>(args: string[], options: PipelineCommandOp
     child.kill('SIGTERM')
     killTimer ??= setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS)
   }
-  // Armed until the output reader settled too (an upload may outlive the subprocess).
+  // Armed until the output readers settled too (an upload may outlive the subprocess).
   const timeout = setTimeout(() => {
     timedOut = true
     log.warn('task pipeline exceeded its wall-clock limit; killing it', { timeoutMs: options.timeoutMs })
-    cutOutput('the task pipeline exceeded its wall-clock limit')
+    cutOutputs('the task pipeline exceeded its wall-clock limit')
     kill()
   }, options.timeoutMs)
   const onAbort = () => {
     aborted = true
-    cutOutput('the task pipeline was stopped')
+    cutOutputs('the task pipeline was stopped')
     kill()
   }
   options.signal?.addEventListener('abort', onAbort, { once: true })
   if (options.signal?.aborted) onAbort()
 
   gate?.on('error', (error) => log.debug('push gate pipe failed', { err: error }))
-  output?.on('error', (error) => log.debug('pipeline output pipe failed', { err: error }))
-  let outputDone: Promise<void> = Promise.resolve()
-  if (output && options.output) {
-    const read = options.output
-    outputDone = Promise.resolve()
-      .then(() => read(output, outputAbort.signal))
-      .catch((error: unknown) => {
-        outputError = error instanceof Error ? error : new Error(String(error))
-        if (!aborted && !timedOut) log.warn('reading the task pipeline output failed; killing the pipeline', { err: error })
-        // Nobody reads any more: the subprocess would block on a full pipe.
-        if (!output.destroyed) output.destroy()
-        kill()
-      })
-  }
+  const outputsDone = Promise.all(
+    outputs.map(({ fd, read, stream }) => {
+      stream.on('error', (error) => log.debug('pipeline output pipe failed', { err: error, fd }))
+      return Promise.resolve()
+        .then(() => read(stream, outputAbort.signal))
+        .catch((error: unknown) => {
+          // The first failure is the cause; the others follow from the cut below.
+          if (outputError === null) {
+            outputError = error instanceof Error ? error : new Error(String(error))
+            if (!aborted && !timedOut) log.warn('reading the task pipeline output failed; killing the pipeline', { err: error, fd })
+          }
+          // Nobody reads any more: the subprocess would block on a full pipe.
+          if (!stream.destroyed) stream.destroy()
+          // The other outputs end with the killed subprocess, which must not look like a complete stream.
+          cutOutputs(`reading the task pipeline output of fd ${fd} failed`)
+          kill()
+        })
+    }),
+  )
   stdin.on('error', (error) => log.debug('task pipeline stdin closed early', { err: error }))
   options.input.on('error', (error) => {
     log.warn('reading the pack for the task pipeline failed', { err: error })
@@ -215,7 +237,7 @@ export function runPipelineCommand<R>(args: string[], options: PipelineCommandOp
     const finish = (exitCode: number | null) => {
       if (settled) return
       settled = true
-      if (!output) clearTimeout(timeout)
+      if (outputs.length === 0) clearTimeout(timeout)
       if (killTimer) clearTimeout(killTimer)
       gateAbort.abort()
       if (gate && !gate.writableEnded) gate.end()
@@ -226,7 +248,7 @@ export function runPipelineCommand<R>(args: string[], options: PipelineCommandOp
         resolve({ exitCode, result, timedOut, aborted, stderrTail, outputError })
       }
       // Wait until every buffered line has been parsed and handled (bounded: a failed spawn never ends stdout), then
-      // until the output reader has finished (bounded by the wall-clock limit and the signal, which abort the reader).
+      // until the output readers have finished (bounded by the wall-clock limit and the signal, which abort them).
       const linesEnded = new Promise<void>((resolveEnd) => {
         if (lines.readableEnded) return resolveEnd()
         lines.once('end', resolveEnd)
@@ -234,13 +256,13 @@ export function runPipelineCommand<R>(args: string[], options: PipelineCommandOp
       })
       void linesEnded
         .then(() => chain)
-        .then(() => outputDone)
+        .then(() => outputsDone)
         .then(done, done)
     }
     child.once('error', (error) => {
       log.error('starting the task pipeline failed', { err: error })
       stderrTail = `${stderrTail}${(error as Error).message}`
-      cutOutput(`starting the task pipeline failed: ${(error as Error).message}`)
+      cutOutputs(`starting the task pipeline failed: ${(error as Error).message}`)
       finish(null)
     })
     child.once('close', (code) => finish(code))

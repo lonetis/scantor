@@ -1,10 +1,11 @@
 import { Transform, type TransformCallback } from 'node:stream'
-import type { BuildErrorPhase } from '#shared/utils/enums'
-import type { BuildErrorDoc, DescriptionDoc, ScanSettingsDefaultsDoc } from '../../types/documents'
+import type { BuildErrorPhase, ExportJsonReason } from '#shared/utils/enums'
+import type { ExportColumnMode } from '#shared/types/exports'
+import type { BuildErrorDoc, ColumnNode, DescriptionDoc, ScanSettingsDefaultsDoc } from '../../types/documents'
 
 // Task-pipeline events (docs/tasks.md §9.8): NDJSON on the stdout of `scantor task build` (and `script build`,
-// `task bundle`), one event per line, in order. The final event is always a `result`: a BuildResult for task builds,
-// a BundleResult for `task bundle`.
+// `task bundle`, `exports write-parquet`), one event per line, in order. The final event is always a `result`: a
+// BuildResult for task builds, a BundleResult for `task bundle`, an ExportWriterResult for the export writer.
 
 export type PipelinePhase = Exclude<BuildErrorPhase, 'config' | 'schedule'>
 export type PipelineStream = 'pipeline' | 'build' | 'stdout' | 'stderr' | 'check'
@@ -62,6 +63,71 @@ export interface BundleResult {
   bundle: BundleArchive | null
   errors: BuildErrorDoc[]
   warnings: string[]
+  durationsMs: Record<string, number>
+}
+
+/** Bounds of one export writer run, all from the header (the writer reads no configuration of its own). */
+export interface ExportWriterLimits {
+  /** an analyses row group closes after this many rows */
+  rowGroupRows: number
+  /** an analyses row group closes after this many bytes of input JSON */
+  rowGroupInputBytes: number
+  /** a files row group closes after this many rows */
+  filesRowGroupRows: number
+  /** more leaves under one root make the whole root JSON */
+  maxLeafColumns: number
+  /** a deeper schema node becomes JSON */
+  maxDepth: number
+  /** a longer row line is invalid input (exit 2) */
+  maxLineBytes: number
+}
+
+/**
+ * The first stdin line of `scantor exports write-parquet` (schemas/export-writer.schema.json, docs/data-model.md
+ * §4.14): the schema snapshot of the export and the bounds; one masked row per line follows, `seq` strictly increasing.
+ * It carries no key, credential or link: the writer neither signs nor links.
+ */
+export interface ExportWriterHeader {
+  v: 1
+  exportId: string
+  scanId: string
+  /** the part number */
+  part: number
+  /** 8 lowercase hex characters, in the part's object names and footer metadata */
+  writeId: string
+  /** the revision's analysis config (input mode) and result (output mode) schemas; null maps the root to JSON */
+  schemas: { analysisConfig: Record<string, unknown> | null; result: Record<string, unknown> | null }
+  /** the scan's secret pointers of each root: those nodes become STRING (`***`) */
+  secretPaths: { analysisConfig: string[]; result: string[] }
+  limits: ExportWriterLimits
+  /** written into the footer key-value `scantor.export` */
+  metadata: { formatVersion: 1 }
+}
+
+/** The column mode of a `config` or `result` root and the paths that became JSON inside a typed root (sorted). */
+export interface ExportWriterColumns {
+  mode: ExportColumnMode
+  jsonPaths: string[]
+}
+
+/**
+ * The final `result` of `scantor exports write-parquet` (schemas/export-writer.schema.json): exit 0 with `ok`, or exit 2
+ * (invalid input) with `errors`. `rows` and `files` count what was written to fd 3 and fd 4; the caller compares them
+ * with what it sent.
+ */
+export interface ExportWriterResult {
+  ok: boolean
+  /** analyses rows written */
+  rows: number
+  /** files rows written */
+  files: number
+  nonconforming: { config: number; result: number }
+  /** null when the writer failed before planning the columns */
+  columns: { config: ExportWriterColumns; result: ExportWriterColumns } | null
+  tree: { structFieldOrder: 'schema' | 'alphabetical'; analyses: ColumnNode[]; files: ColumnNode[] } | null
+  /** schema nodes typed as JSON: the root column, the pointer inside its schema and the reason */
+  warnings: { column: 'config' | 'result'; pointer: string; reason: ExportJsonReason }[]
+  errors: BuildErrorDoc[]
   durationsMs: Record<string, number>
 }
 
