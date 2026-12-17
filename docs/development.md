@@ -227,7 +227,7 @@ overview is in [architecture](architecture.md) §5. The packages:
 | Directory | Contents |
 |---|---|
 | `cmd/scantor/` | `main.go` only (below) |
-| `internal/cli/` | the cobra tree, one file per command or group (`init.go`, `validate.go`, `dev.go`, `push.go`, `tasks.go`, `revisions.go`, `scans.go` and `scans_allocations.go` (`scans allocate`, the node allocation flags of `scans start`), `analyses.go`, `exports.go`, `files.go`, `api_uploads.go`, `jobs.go`, `nodes.go` and `nodes_daemon.go` (`nodes daemon-config`, `nodes daemon-overrides set \| reset`), `templates.go`, `scripts.go` and `scripts_runs.go` (the `scripts` group), `bundles.go` (`revisions bundle`), `groups.go` (the `groups` group: `list`, `get`, and for admins `create`, `update`, `delete`, `members add \| remove`; its Go identifiers start with `groups` to stay apart from the registry's `registerGroup`), `credentials.go` (`credentials list \| create \| delete \| move`), `disclaimer.go` (`disclaimer get \| set \| preview`), `optouts.go` (`opt-outs list \| get \| create \| update \| delete \| check \| blocklist \| refresh`), `optouts_transfer.go` (`opt-outs export \| import`) and `optouts_requests.go` (`opt-outs requests list \| get \| approve \| reject \| delete`), `whoami.go`, `version.go`, and the hidden `task.go`, `script_build.go` (`scantor script build`), `workspace.go`, `runtime.go`, `node.go` (`scantor node`, `node healthcheck` and the hidden `node netpol-apply`), `node_resolver.go` (the hidden `node resolver serve \| healthcheck \| probe`), `conformance.go`, `docs.go`); shared API-command helpers `api_common.go` (waits, retries, hints, and the space helpers: `apiTargetFlags` for `--group`/`--personal` of creates and the `move` commands of `tasks`, `scripts`, `scans`, `uploads` and `credentials`, `apiSpaceListFlags` for the list filters `--group`/`--user`/`--mine`, `apiIsQualifiedRef` and `apiCheckGroupRef`), `api_input.go` (inline/`@file`/stdin JSON), `api_download.go` (verified downloads); `config.go` (`LoadConfig` of the CLI and the task pipeline), `output.go`, `exitcode.go`, `registry.go` (registration seam), `root.go` |
+| `internal/cli/` | the cobra tree, one file per command or group (`init.go`, `validate.go`, `dev.go`, `push.go`, `tasks.go`, `revisions.go`, `scans.go` and `scans_allocations.go` (`scans allocate`, the node allocation flags of `scans start`), `analyses.go`, `exports.go` (`export`, `exports list \| get \| delete`), `exports_links.go` (`exports links \| revoke-links`), `exports_download.go` (`exports download`: the verified, resumable download of a parquet export and its files over export links), `files.go`, `api_uploads.go`, `jobs.go`, `nodes.go` and `nodes_daemon.go` (`nodes daemon-config`, `nodes daemon-overrides set \| reset`), `templates.go`, `scripts.go` and `scripts_runs.go` (the `scripts` group), `bundles.go` (`revisions bundle`), `groups.go` (the `groups` group: `list`, `get`, and for admins `create`, `update`, `delete`, `members add \| remove`; its Go identifiers start with `groups` to stay apart from the registry's `registerGroup`), `credentials.go` (`credentials list \| create \| delete \| move`), `disclaimer.go` (`disclaimer get \| set \| preview`), `optouts.go` (`opt-outs list \| get \| create \| update \| delete \| check \| blocklist \| refresh`), `optouts_transfer.go` (`opt-outs export \| import`) and `optouts_requests.go` (`opt-outs requests list \| get \| approve \| reject \| delete`), `whoami.go`, `version.go`, and the hidden `task.go`, `script_build.go` (`scantor script build`), `exports_write.go` (`scantor exports write-parquet`, the export writer), `workspace.go`, `runtime.go`, `node.go` (`scantor node`, `node healthcheck` and the hidden `node netpol-apply`), `node_resolver.go` (the hidden `node resolver serve \| healthcheck \| probe`), `conformance.go`, `docs.go`); shared API-command helpers `api_common.go` (waits, retries, hints, and the space helpers: `apiTargetFlags` for `--group`/`--personal` of creates and the `move` commands of `tasks`, `scripts`, `scans`, `uploads` and `credentials`, `apiSpaceListFlags` for the list filters `--group`/`--user`/`--mine`, `apiIsQualifiedRef` and `apiCheckGroupRef`), `api_input.go` (inline/`@file`/stdin JSON), `api_download.go` (verified downloads); `config.go` (`LoadConfig` of the CLI and the task pipeline), `output.go`, `exitcode.go`, `registry.go` (registration seam), `root.go` |
 | `internal/api/` | wire types (`types_*.go`; `types_groups.go` holds `GroupRef`, the embedded `SpaceFields` of every spaced representation, `QualifiedName`/`SplitQualifiedName`, the group types, `SpaceSelector` and `MoveTarget`), the typed client (`client.go`, `user.go`, `user_tasks.go`, `user_scripts.go`, `user_bundles.go`, `user_groups.go` (groups, moves, the user lookup and git credentials), `user_optouts.go` (the disclaimer page, opt-outs and opt-out requests; `types_optouts.go` holds their types), `node.go` (also `GetNodeOptOut`; `types_node.go` holds the blocklist descriptor `OptOutField` and the report `NodeOptOutReport`), `runtime.go`, `sse.go`; path segments, qualified names `<group>/<name>` included, go through `PathSegment`), errors and exit classes (`errors.go`), transport policy (`transport.go`), ISO-ms time and clock offset (`time.go`); `testdata/` holds the [api](api.md) examples the round-trip tests read |
 | `internal/node/` | the node daemon ([nodes](nodes.md)), one package: `config.go` (`LoadConfig`), `daemon.go` and `host.go` (start-up, the hello loop, Docker host facts), `session.go` (one registered instance: conflict, unauthorized mode, shutdown, the desired set, Docker events, the worker network), `loops.go` (assignments long-poll with the opt-out descriptor, status reports, on-demand log tails, image GC, the netpol loop), `reconcile.go` (worker recognition per [security](security.md) LBL-5 and the level-triggered reconcile pass), `actor.go` (the per-worker state machine: pull, create, inject, start, limits, exits, removal), `spec.go`, `validate.go`, `dind.go` (container spec, assignment validation, DinD modes), `images.go` (pulls, image GC), `logs.go` (log tails), `netpol.go` (the netpol helper and `netpol-apply`: the egress deny chain, input validation and the rendered `inet scantor_optout` ruleset, [nodes](nodes.md) §9), `optout.go` (the held opt-out list, the known state, descriptor handling, the fetch loop, exempt addresses, bridge names, the report, the strict create wait and `optOutDomains()` for the resolver, [nodes](nodes.md) §9.4), `oneshot.go` (one-shot helper containers with optional stdin: the netpol helper and the resolver probe), `resolver.go` (the node resolver manager: desired spec, configuration check, container spec, adoption, blue/green replacement, the probe container and the worker DNS choice, [nodes](nodes.md) §6.11), `settings.go` (daemon overrides, the effective settings snapshot and the bounded daemon configuration report, [nodes](nodes.md) §6.12), `health.go` (status file, healthcheck, clock offset), `timing.go` (intervals and backoffs that tests shrink), `statfs_*.go` (free disk and the size of the storage filesystem), `metrics.go` (the metrics loop: host sample, worker usage from the stats API, the published snapshot, [nodes](nodes.md) §6.13), `metrics_helper.go` (the metrics helper's manager and container spec, its samples and rates). Commands: `scantor node`, `node healthcheck` and the hidden `node netpol-apply` in `internal/cli/node.go`, the hidden `node resolver serve \| healthcheck \| probe` in `internal/cli/node_resolver.go`, and the hidden `node metrics serve \| healthcheck` in `internal/cli/node_metrics.go` |
 | `internal/hostmetrics/` | the node metrics' readers of a Linux host ([nodes](nodes.md) §6.13) on `github.com/prometheus/procfs`: `hostmetrics.go` (`/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, the CPU shares between two readings), `network.go` (`/proc/net/dev` and `/proc/net/route`: interface selection, names, rates, totals), `helper.go` (the metrics helper's contract: its sample line, `Serve`, the state file, `Healthcheck`, `ParseSample`); pure apart from the reads, tested with fixture trees under `testdata/proc` |
@@ -236,6 +236,7 @@ overview is in [architecture](architecture.md) §5. The packages:
 | `internal/taskpipe/` | the task pipeline ([tasks](tasks.md) §9): pack (`pack.go`, `packdir.go`, `packread.go`, `ignore.go`), check-static (`static.go`), build, describe, check and push (`pipeline.go`, `image.go`, `trace.go`, `containerrun.go`, `describe.go`, `push.go`), events and results (`events.go` with the generic `EventOf[R]`, `result.go` with `Result`, `ScriptResult` and `BundleResult`), local mode for `dev run`/`dev debug` (`local.go`, `localevents.go`), the bundle step (`bundle.go`, and `savetar.go` with `RewriteSaveNames`, [tasks](tasks.md) §9.11); script builds reuse pack, static (`CheckScriptStatic`) and build (`BuildScript`, [scripts](scripts.md) §4); `dockerfile/` holds the Dockerfile policy (D1–D11, W1–W3) and the image-reference rules; `testdata/stubruntime/` is the stub runtime of the integration tests |
 | `internal/workspace/` | the workspace helper operations ([editor](editor.md) §9): the (kind, name) → folder mapping of task and script folders (`folder.go`), path rules and caps (`paths.go`, `limits.go`), extract of tar.gz and zip uploads (`extract.go`, `archive.go`), staging and commit (`commit.go`), git (`git.go`), list/read (`browse.go`), write/delete (`files.go`), scaffold rendering (`scaffold.go`, `script_scaffold.go`), spaces (`space.go`: a personal workspace `<userId>`, a group workspace `groups/<groupId>`), prepare/init/purge per space (`volumes.go`, `owner_*.go`), the move of a folder between two spaces on the whole `scantor-workspaces` volume (`move.go`, with directory file descriptors and `renameat2(RENAME_NOREPLACE)` in `move_linux.go` and a stub in `move_other.go`), the pack summary (`pack.go`), events and error codes; its own `LoadConfig` (`config.go`) |
 | `internal/bundle/` | the bundle format ([tasks](tasks.md) §9.11): `Info` (the bundle info `/scantor/bundle.json`), `Parse` (schema `schemas/bundle.schema.json`, strict decode, name checks), `Marshal`, and the names `ImageName`, `RevisionRef`, `FileName`, `InfoPath`, `WorkDir` |
+| `internal/exporttables/` | the export tables of parquet exports ([data model](data-model.md) §4.14.1–§4.14.2), the only package that imports `github.com/parquet-go/parquet-go`: `header.go` (`ParseHeader`, line 1 of the writer's input validated against `schemas/export-writer.schema.json`), `plan.go` (`Plan`: the column mapping from the snapshot's JSON Schemas, rules R0–R14, never fails, bounded work), `columns.go` (`Column`, `ColumnNode`, the envelope columns of both tables, the ordered group node that keeps the schema's field order), `rows.go` (plan-driven conversion of one row line with `encoding/json/jsontext`, raw spans for JSON nodes, nonconformance), `writer.go` (`WritePart`: both tables of one part, row groups by rows and input bytes, statistics, page index, bloom filters on `files.fileId` and `files.sha256`, `sorting_columns`, the footer key-values), `read.go` (`ReadFiles`, the files table for `exports download`), `paths.go` (the Go twin of `shared/utils/export-paths.ts`, tested against `tests/corpora/export-paths.json`); `testdata/plan/` holds the golden column trees |
 | `internal/templates/` | `registry.go` (`Lookup`, `List`, and the re-exported contract), `datasources.go` (the compiled-in data-source URLs of local and bundle runs), `core/` (the interface, `Definition`, errors, line trimming), `fetch/` (the HTTP policy of [templates](templates.md) §7.2), one package per template (`single`, `list`, `range` (package `ranges`), `repeat`, `tranco`, `crux`, `cidr`), `templatestest/` (fake upstreams and the fixtures runner) |
 | `internal/conformance/` | the conformance harness (`harness.go`, `driver.go`, `exec.go`, `cases.go`, `suite.go`) and `testdata/<language>/<fixture>/` task folders ([protocol](protocol.md) §12) |
 | `internal/protocol/` | connector messages, the NDJSON codec, the schema validator, the fd/environment constants of connector processes |
@@ -297,7 +298,9 @@ Additional conventions:
   (including `runtime script` and `runtime bundle`, whose flags are nevertheless a documented user interface,
   `docs/guide/bundles.md`), `scantor node netpol-apply`, `scantor node resolver serve | healthcheck | probe` (the
   node resolver, its container healthcheck and its probe, run only in containers of the daemon's own image),
-  `scantor conformance` (plus `scantor conformance exec`, [protocol](protocol.md) §12) and
+  `scantor exports write-parquet` (the export writer: NDJSON rows on stdin, the two tables of one part on fd 3 and
+  fd 4, events on stdout; spawned by the orchestrator's export job with only `PATH`, `HOME`, `GOMEMLIMIT` and
+  `GOMAXPROCS` in its environment), `scantor conformance` (plus `scantor conformance exec`, [protocol](protocol.md) §12) and
   `scantor docs cli` (writes `docs/guide/cli.md` and refreshes the `<!-- scantor:include -->` blocks of
   `docs/guide/*.md`, used by `just docs`).
 - No language switch anywhere: language-specific behaviour comes from `schemas/languages.json` and the base
@@ -330,7 +333,9 @@ orchestrator/
 ├── server/
 │   ├── api/<tag>/…               one file per method; path segments mirror the API path
 │   ├── routes/                   mcp.ts (/mcp), .well-known/[...path].ts, api/docs.get.ts (the Scalar reference,
-│   │                             ui §13) (never editor routes: the editor origin is its own listener)
+│   │                             ui §13), dl/[...path].ts (/dl, export links, api §9: method-less, no route meta,
+│   │                             thin over services/exports/link-route.ts) (never editor routes: the editor origin
+│   │                             is its own listener)
 │   ├── middleware/               ordered by prefix (auth §1): 00.request (request id, x-scantor-client-ip,
 │   │                             request origin, 421 for the editor host, the disclaimer host and tunnel
 │   │                             host/peer mismatches),
@@ -350,7 +355,9 @@ orchestrator/
 │   │                             scriptRun and scriptDelete, the scripts-gc component task, purge steps 15 and 65, the
 │   │                             lockout hook, the script-runtime-state flush), 36.bundles (job kind bundle),
 │   │                             45.opt-outs (job kinds optOutRefresh and optOutPreview, the opt-out-refresh
-│   │                             component task), 70.editor (reaper, purge step, lockout hook, the
+│   │                             component task), 52.export-links (the membership and lockout hooks
+│   │                             `export-links` that flush cached export link decisions), 70.editor (reaper,
+│   │                             purge step, lockout hook, the
 │   │                             group membership hook that stops an editor mounting a lost group), 80.notifications (event sink,
 │   │                             `notification` job kind, purge step); 99.start (runs the boot
 │   │                             steps in order, then starts the SCANTOR_COMPONENTS); security-headers.ts (the
@@ -360,7 +367,15 @@ orchestrator/
 │   ├── services/<area>/          domain logic (mappers turn documents into API representations): account,
 │   │                             analyses, catalog, configs, credentials (moveCredential), disclaimer (settings,
 │   │                             render with the per-revision page cache, form, the listener with its limiters,
-│   │                             headers, sandbox peers), editor, exports, files (inline byte-range
+│   │                             headers, sandbox peers), editor, exports (service.ts: create, representation and
+│   │                             delete; job.ts: the export job, which dispatches parquet to parquet-job.ts (the
+│   │                             schema snapshot, fenced resumable parts, writer slots), parquet-rows.ts (rows and
+│   │                             the listing rule), writer.ts and writer-slots.ts (the writer subprocess and its
+│   │                             slots), lists.ts, manifest.ts and finalize.ts (download lists, index lists,
+│   │                             SHA256SUMS, the export manifest), objects.ts (deletes by stored key or prefix),
+│   │                             parquet-state.ts (the parquet summary); links.ts, link-access.ts and
+│   │                             link-route.ts: export links, the cached access decision and the /dl handler),
+│   │                             files (inline byte-range
 │   │                             reads of stored files, shared by every content route), groups (admin routes,
 │   │                             membership limits, usage counts, the groupDelete job, refs.ts with
 │   │                             loadGroupRefs and spaceFieldsOf: the space fields of every representation, one
@@ -371,7 +386,9 @@ orchestrator/
 │   │                             the coverage confirmation, prefixes.ts and compile.ts: the blocklist, sources.ts:
 │   │                             DNS and RIPEstat seams, refresh.ts, preview.ts and loop.ts: the jobs and their
 │   │                             loop, blocklist.ts: the descriptor and the status, check.ts, gate.ts: placement
-│   │                             and test-run gates), pipeline, placement, query, reconciler, registry, revisions,
+│   │                             and test-run gates), pipeline (the drivers of the hidden pipeline commands:
+│   │                             task-build.ts with runPipelineCommand and its outputs on fd 3 and fd 4, events.ts,
+│   │                             counter.ts with ArchiveCounter), placement, query, reconciler, registry, revisions,
 │   │                             runtime, scans (move.ts: moveScan and its cascade), scripts (store, upload, files,
 │   │                             delete, purge, gc, move), script-runs (start,
 │   │                             the scriptRun job, container spec, log writer, cleanup), script-runtime (the API of
@@ -391,11 +408,14 @@ orchestrator/
 │                                 and API key lookups, auth §5.2), principal, operations (operation registry), authz
 │                                 (ownership helpers per space, auth §9), groups (fresh memberships, isLiveGroup, the
 │                                 membership-hook seam registerGroupMembershipHook), spaces (spacePolicy: the
-│                                 privileged flag and worker cap of a space), request-path (canonical paths, auth
+│                                 privileged flag and worker cap of a space; isSpaceActive, checked per request by
+│                                 script-run tokens and export links), request-path (canonical paths, auth
 │                                 §5.5), internal-auth,
 │                                 loopback (the MCP bridge's private listener, mcp §1), node-tokens, worker-tokens,
 │                                 script-run-tokens, script-network (the peer check of /api/script-runtime/*),
-│                                 users, user-cache, setup, keys, secrets, redact, logger, mongo, s3, amqp,
+│                                 users, user-cache, setup, keys, export-links (link tokens and file seals of
+│                                 export links), secrets, redact, logger, mongo, s3 (also presignFast, the
+│                                 in-process signer of /dl), amqp,
 │                                 rabbitmq-management, docker, labels (reads schemas/managed-labels.json), boot
 │                                 (registerBootStep, registerComponentTask), jobs (registerJobKind, createJob),
 │                                 event-sinks (registerEventSink, publishEvents: consumers of written events),
@@ -418,7 +438,8 @@ orchestrator/
 │   └── utils/                    error-codes (code → HTTP status, UI title), enums, scan-actions, slug rules
 │                                 (QUALIFIED_NAME_MAX_LENGTH, the bound of `<group>/<name>`), ip (address and
 │                                 CIDR parsing, client networks), opt-out-targets (the one opt-out target parser of
-│                                 every channel), disclaimer (placeholders, bounds, the example content)
+│                                 every channel), disclaimer (placeholders, bounds, the example content),
+│                                 export-paths (the path grammar of export links, download lists and parts)
 └── test/                         vitest: services/ and utils/ mirror server/ (testing §1), shared/, ui/ (pure
                                   app/utils code), helpers/ (fake collection, repository paths); setup.ts
                                   silences the loggers; *.integration.test.ts files are opt-in (testing §4.2)
@@ -615,6 +636,31 @@ admins change at run time (the disclaimer content, the opt-out list) are no vari
 Build parameters of `docker-bake.hcl` (§10) are not environment configuration and are documented only in
 this file.
 
+### 9.6 Change the export columns
+
+The columns of a parquet export are a file format that users keep, script against and publish, so a change to them
+is a change to `formatVersion` 1 ([data model](data-model.md) §4.14.1–§4.14.3).
+
+1. The mapping and the envelope live once, in Go: `internal/exporttables/plan.go` (rules R0–R14) and
+   `columns.go` (the columns of both tables, the column tree, dictionary columns). The orchestrator only feeds masked
+   rows and stores the writer's column tree; it never types a column itself.
+2. Regenerate and review the golden column trees: `just test-go ./internal/exporttables -run TestPlanGolden
+   -update`, then `git diff internal/exporttables/testdata/plan/`. Every changed tree changes the Parquet schema of
+   new exports of such tasks.
+3. Keep the canonical schemas in step: `schemas/export-writer.schema.json` (the writer's header and result) and
+   `schemas/export-manifest.schema.json` (the export manifest); their shared `$defs` (`columnNode`, `jsonReason`,
+   …) stay identical, which `test/services/exports/manifest.test.ts` checks, and the TS mirrors (`ColumnNode` and the
+   writer types in `server/types/documents.ts` and `services/pipeline/events.ts`) follow. A JSON reason is one
+   `Reason` constant in `columns.go`, one value of `$defs/jsonReason` and one of `EXPORT_JSON_REASONS`
+   (`shared/utils/enums.ts`, checked against both schemas by `test/shared/export-schemas.test.ts`).
+4. A change that breaks a reader (a renamed, removed or retyped column, another path layout, another manifest key)
+   bumps `formatVersion` in both places (`FormatVersion` in `internal/exporttables/header.go`,
+   `EXPORT_FORMAT_VERSION` in `services/exports/manifest.ts`) and the `const` of the manifest schema; adding an
+   optional manifest key or a new JSON reason does not.
+5. Update [data model](data-model.md) §4.14.1–§4.14.3, `docs/guide/exports.md` (the column tables, the mapping
+   table, the export manifest) and the parquet cases of the API specs (`tests/api/exports.spec.ts`, RES-022,
+   RES-023).
+
 ## 10. Images (`docker-bake.hcl`)
 
 All images are defined once in `docker-bake.hcl` at the repository root and built by `just
@@ -668,8 +714,8 @@ Pins (researched 2026-10-21; update this table in the same commit as any bump):
 |---|---|
 | Node | 26.12.1 (`node:26.12.1-alpine3.24` for the orchestrator images, `node:26.12.1-trixie-slim` for tools, `scantor-base-js` and the editor toolchain); never `lts` tags |
 | Orchestrator | nuxt ^4.6.2, @nuxt/ui ^4.12.0, tailwindcss ^4.3.3, **typescript ~6.0.3**, vue-tsc ^3.3.13, @vueuse/core ^14.4.0, better-auth 1.7.12 with every `@better-auth/*` package at the same version, zod ^4.6.7, ajv ^8.20.0 with ajv-formats ^3.0.1 and re2js ^2.8.6 as its pattern engine (server), @cfworker/json-schema ^4.1.1 (browser forms, [ui](ui.md) §6.1), mongodb ^7.7.0, amqplib ^2.2.0, @aws-sdk/client-s3, s3-request-presigner and lib-storage ^3.1155.0 (lockstep), dockerode ^5.0.1, @modelcontextprotocol/server ^2.3.1, mcp-from-openapi ^2.9.1, **@scalar/api-reference 1.73.1 exact** (not an npm dependency: the `/api/docs` page loads its `dist/browser/standalone.js` from jsDelivr by exact URL and sha384 integrity hash, both in `server/utils/api-docs.ts`, [ui](ui.md) §13), yaml ^2.9.1, marked ^17.0.6 (the Markdown of the disclaimer page, server only), tldts ^7.6.6 (the Public Suffix List of the opt-out target parser, `shared/utils/opt-out-targets.ts` only, bundled into the UI too), @vue-flow/core ^1.48.2 with @vue-flow/background ^1.3.2 and @vue-flow/minimap ^1.5.4 (the node canvas, [ui](ui.md) §5.15; never @vue-flow/controls or the default theme; 1.x is the last line under this name, upstream continues it as @xyflow/vue 2 with another API, and @vue-flow/core nests its own @vueuse/core 10), @iconify-json/lucide ^1.2.147, h3 ^1.15.11, tar-stream ^3.2.2, nanoid ^6.0.2, vitest ^5.0.5, eslint ^10.13.0, @nuxt/eslint ^1.17.0, prettier ^3.9.10 (`tests/` and `connectors/js/` use the same versions when they add ESLint and Prettier) |
-| Tests | @playwright/test **1.64.1 exact** = `mcr.microsoft.com/playwright:v1.64.1-noble`, @modelcontextprotocol/client ^2.3.1 |
-| Go | go 1.27 / toolchain go1.27.3, the same patch level in every `golang:` image (`golang:1.27.3-alpine3.24` builds the binaries of the scantor and orchestrator images and the test fixtures server, `golang:1.27.3-trixie` the editor, the Go base image, the test runner's CLI, the recipes and `release.yml`); github.com/moby/moby/client **v0.6.2 exact** + moby/api v1.56.1; amqp091-go v1.16.0; cobra v1.10.2; invopop/jsonschema v0.14.0; santhosh-tekuri/jsonschema/v6 v6.0.3; aws-sdk-go-v2 service/s3 v1.114.4; go.yaml.in/yaml/v3 v3.0.5; golang.org/x/sync v0.24.0; github.com/moby/buildkit v0.34.1 (Dockerfile parser of `internal/taskpipe`); github.com/moby/patternmatcher v0.6.1 (`.dockerignore` semantics of `task pack`); **github.com/zmap/zdns/v2 v2.1.2-0.20261018230225-df6af70f1219 exact** (the pseudo-version of commit `df6af70`: `ResolverConfig.Dialer` and `NameServerHealth`, which `internal/resolver` needs, exist only after the tag v2.1.1) with its DNS library github.com/zmap/dns v1.1.70 (a fork of miekg/dns; `internal/resolver` uses it for the server too); github.com/prometheus/procfs v0.21.1 (the /proc parser of the Prometheus node_exporter; `internal/hostmetrics` reads the node metrics with it, a direct requirement of a module zdns links anyway); delve v1.27.2; gopls v0.24.0; golangci-lint v2.15.0 |
+| Tests | @playwright/test **1.64.1 exact** = `mcr.microsoft.com/playwright:v1.64.1-noble`, @modelcontextprotocol/client ^2.3.1, **hyparquet 1.35.2 exact** (the Parquet reader of `tests/helpers/parquet.ts`, without dependencies; it decodes ZSTD through `node:zlib` `zstdDecompressSync` of the runner image's Node, so hyparquet-compressors is not used) |
+| Go | go 1.27 / toolchain go1.27.3, the same patch level in every `golang:` image (`golang:1.27.3-alpine3.24` builds the binaries of the scantor and orchestrator images and the test fixtures server, `golang:1.27.3-trixie` the editor, the Go base image, the test runner's CLI, the recipes and `release.yml`); github.com/moby/moby/client **v0.6.2 exact** + moby/api v1.56.1; amqp091-go v1.16.0; cobra v1.10.2; invopop/jsonschema v0.14.0; santhosh-tekuri/jsonschema/v6 v6.0.3; aws-sdk-go-v2 service/s3 v1.114.4; go.yaml.in/yaml/v3 v3.0.5; golang.org/x/sync v0.24.0; github.com/moby/buildkit v0.34.1 (Dockerfile parser of `internal/taskpipe`); github.com/moby/patternmatcher v0.6.1 (`.dockerignore` semantics of `task pack`); **github.com/zmap/zdns/v2 v2.1.2-0.20261018230225-df6af70f1219 exact** (the pseudo-version of commit `df6af70`: `ResolverConfig.Dialer` and `NameServerHealth`, which `internal/resolver` needs, exist only after the tag v2.1.1) with its DNS library github.com/zmap/dns v1.1.70 (a fork of miekg/dns; `internal/resolver` uses it for the server too); github.com/prometheus/procfs v0.21.1 (the /proc parser of the Prometheus node_exporter; `internal/hostmetrics` reads the node metrics with it, a direct requirement of a module zdns links anyway); **github.com/parquet-go/parquet-go v0.34.0 exact** (the export writer, `internal/exporttables`) with its github.com/parquet-go/bitpack v1.1.1, github.com/parquet-go/jsonlite v1.5.7, github.com/andybalholm/brotli v1.3.0, github.com/pierrec/lz4/v4 v4.1.35, github.com/twpayne/go-geom v1.6.1 and github.com/klauspost/compress v1.21.0 (indirect); delve v1.27.2; gopls v0.24.0; golangci-lint v2.15.0 |
 | Python | 3.14 base images; pydantic >=2.14,<3; debugpy >=1.8.22; pytest >=9.1; pytest-asyncio >=1.4; ruff >=0.17.1 (`just lint`/`fmt` run `uvx ruff@0.17.1`); basedpyright 1.40.2; uv 0.13.4 |
 | Base images | `scantor-base-python` ships basedpyright 1.40.2 (its `SCANTOR_CHECK_CMD`); `scantor-base-js` ships typescript ~6.0.3 and @types/node at `/node_modules` (its check command); zod stays nested inside `@scantor/connector`, so user code imports the re-exported `z` ([tasks](tasks.md)) |
 | Scantor image packages | `alpine:3.24` with `git`, `ca-certificates`, `iptables`, `iptables-legacy` and `nftables` from the Alpine repository of that release (the netpol helper runs `nft` for the opt-out table, [nodes](nodes.md) §9); the Go integration tests' image installs the same `nftables` |
@@ -683,8 +729,9 @@ Rules:
   requires. Move to 7 only after `nuxt typecheck` is verified on it; the whole repository uses one
   TypeScript version.
 - Exact pins where drift breaks things: `@playwright/test` (must equal the runner image tag), pre-1.0 Go
-  modules (`moby/moby/client`), Go pseudo-versions (`zmap/zdns/v2`), better-auth and its plugins (one version),
-  tool images in the justfile.
+  modules (`moby/moby/client`, `parquet-go/parquet-go`), Go pseudo-versions (`zmap/zdns/v2`), better-auth and its
+  plugins (one version), tool images in the justfile. A parquet-go bump can change the bytes of new exports: run the
+  `internal/exporttables` round trips and golden trees and read a written part with DuckDB before it lands (§9.6).
 - zdns links these modules into the `scantor` binary (indirect in `go.mod`): `zmap/dns`, `zmap/zcrypto`,
   `zmap/zgrab2`, `zmap/zflags`, `zmap/go-iptree`, `zmap/go-dns-root-anchors`, `sirupsen/logrus`,
   `weppos/publicsuffix-go`, the Prometheus client (`client_golang`, `client_model`, `common`, `procfs`, with
@@ -695,6 +742,14 @@ Rules:
   every runtime injection, test run, describe and check container and bundle carries ([architecture](architecture.md)
   D26), and about 5 ms and 2 MB of heap to every process start. Keep zdns imports inside `internal/resolver`, and
   use none of zdns' DNS-over-TLS or HTTPS features.
+- Parquet exports, almost all of it parquet-go and its compression codecs, add about 6 MB (about 23 %) to the stripped
+  binary (5.7 MB on arm64, 6.4 MB on amd64, built like the `scantor` image) and about 2 MB to its gzip size (2.0 MB
+  and 2.3 MB), which every runtime injection carries like zdns' share; one binary everywhere, no build tag. Keep
+  parquet-go imports inside `internal/exporttables` (the depguard rule `parquet` of `.golangci.yml` enforces it; the
+  export writer runs as the hidden `scantor exports write-parquet` subprocess of the orchestrator,
+  [architecture](architecture.md) D33), and write JSON with the standard library's `encoding/json/jsontext` there.
+  DuckDB (a native library of about 90 MB per architecture), parquet-wasm (no JSON logical type) and arrow-go (about
+  three times the size) were rejected.
 - npm dependencies use caret ranges plus a committed `package-lock.json`, installed with `npm ci`; Go uses
   `go.sum`; the Python connector uses `constraints.txt`. No `.npmrc` with `legacy-peer-deps`.
 - Never use floating `latest`/`lts` tags for images; pin at least the minor version.
@@ -713,7 +768,8 @@ Rules:
   toolchain together.
 - `just deps-outdated` once a month; security fixes immediately.
 - Not pinned yet (pin when first added and record in the table above): the runner's
-  `openssl`/`libnss3-tools` packages.
+  `openssl`/`libnss3-tools` packages and its `wget` and `aria2` packages (the clients of the parquet export
+  commands, RES-026; noble's wget 1.21.4 and aria2 1.37.0 when they were added).
 
 ## 12. Commit conventions
 
@@ -755,7 +811,9 @@ Conventional Commits 1.0.0 with an emoji after the colon (the maintainer's globa
   that kind's scope), `disclaimer` (the disclaimer page across its layers: settings, rendering, the disclaimer
   listener, the opt-out form, the admin page, the disclaimer URL for task code), `optouts` (the opt-out list across
   its layers: opt-out requests and their review, the refresh and compile, delivery to nodes, the netpol helper's
-  opt-out table, domain refusal in the node resolver, the enforcement gates, the admin page and CLI).
+  opt-out table, domain refusal in the node resolver, the enforcement gates, the admin page and CLI), `exports`
+  (parquet exports across their layers: the export job, the export writer, export links and `/dl`, the CLI and the
+  UI; a change of JSON Lines or CSV exports alone keeps `api`).
 - Breaking changes: `!` before the colon and a `BREAKING CHANGE: <what breaks and how to migrate>` footer.
   Issue references in footers (`Fixes #123`).
 - Commits authored or co-authored by an AI agent add `Co-authored-by: <agent> <noreply@…>`.
@@ -763,7 +821,8 @@ Conventional Commits 1.0.0 with an emoji after the colon (the maintainer's globa
   commit. When in doubt, commit more often.
 
 Examples: `feat(api): ✨ add retry-failed for cancelled scans`, `fix(ingestor): 🐛 ack duplicates on
-E11000`, `feat(optouts): ✨ enforce the opt-out list on worker bridges`, `build(deps): 🏗️ bump better-auth to 1.7.13`, `test(chaos): ✅ add remote node partition case`.
+E11000`, `feat(optouts): ✨ enforce the opt-out list on worker bridges`, `feat(exports): ✨ write parquet parts with
+the export writer`, `build(deps): 🏗️ bump better-auth to 1.7.13`, `test(chaos): ✅ add remote node partition case`.
 
 ## 13. Documentation maintenance
 
@@ -772,7 +831,7 @@ E11000`, `feat(optouts): ✨ enforce the opt-out list on worker bridges`, `build
 | `README.md` | users only, concise: short intro, features, getting started (configuration → `.env.example`, development → `docker-compose.dev.yml`, production → `docker-compose.prod.yml`), links to `docs/guide/`. No internals, no project structure, no environment variable descriptions. |
 | `CLAUDE.md` | the internal index: project structure, tech stack, design decisions, conventions, and a plain-path link (no `@` imports) to every `docs/*.md`. Updated with every structural change, new component, design decision or convention. |
 | `docs/*.md` | internal specifications ([architecture](architecture.md), [data model](data-model.md), [api](api.md) are the backbone and win on conflicts; feature specifications such as [scripts](scripts.md) refine them). Each starts with a purpose paragraph, uses the glossary terms exactly, links other docs relatively, records new decisions in a "Decisions" section and ends with "Future extensions". Never documents environment variable defaults. |
-| `docs/guide/*.md` | user guides (authoring per language, templates, manifest, scripts, errors and retries, CLI reference generated by `just docs`, MCP and agents, remote nodes). Embedded into the binary and the orchestrator image and served over MCP; code snippets are included from `tasks/` (a fenced block with the file's exact content between `<!-- scantor:include <path> -->` and `<!-- scantor:include:end -->`) and refreshed by `just docs`; the drift test checks referenced tools and commands. There is one `authoring-<language>.md` per row of `schemas/languages.json` (including `authoring-javascript.md`, which may point to the TypeScript guide). `mcp.md` contains the section between `<!-- scantor:mcp-instructions:start -->` and `<!-- scantor:mcp-instructions:end -->` (≤ 8 KiB) that becomes the MCP server instructions ([mcp](mcp.md) §6). |
+| `docs/guide/*.md` | user guides (authoring per language, templates, manifest, scripts, errors and retries, CLI reference generated by `just docs`, MCP and agents, remote nodes, bundles, exports, responsible scanning). Embedded into the binary and the orchestrator image and served over MCP; code snippets are included from `tasks/` (a fenced block with the file's exact content between `<!-- scantor:include <path> -->` and `<!-- scantor:include:end -->`) and refreshed by `just docs`; the drift test checks referenced tools and commands. There is one `authoring-<language>.md` per row of `schemas/languages.json` (including `authoring-javascript.md`, which may point to the TypeScript guide). `mcp.md` contains the section between `<!-- scantor:mcp-instructions:start -->` and `<!-- scantor:mcp-instructions:end -->` (≤ 8 KiB) that becomes the MCP server instructions ([mcp](mcp.md) §6). |
 | `.env.example` | the only documentation of environment variables: every variable with its default and a short description, grouped in sections (including "Remote node", "CLI" and "Tests"), with instructions for obtaining secrets and tokens. |
 | `tests/FEATURES.md`, `tests/TESTS.md` | behaviour inventory and generated test index ([testing](testing.md) §10). |
 | `skills/` | thin agent skills that point to MCP guide tools and `docs/guide/`; checked by the drift test. |

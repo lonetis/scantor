@@ -924,6 +924,14 @@ RE2-based Go validator never sees zod's lookahead patterns. The Go connector pos
 output too: the root is inlined, `$defs` names are unique, pointer fields are nullable and tag defaults
 are typed (§5.9).
 
+The analysis config schema (input mode) and the result schema (output mode) of a revision also type the `config`
+and `result` columns of its parquet exports ([data model](data-model.md) §4.14.2): objects with properties become
+structs in declaration order, maps of a typed value maps, arrays lists, FileRefs (§6.6) fixed structs and secret
+positions (§6.5) strings, while constructs outside a typed mapping (open objects, tuples, mixed unions, recursion)
+become JSON columns. Every value keeps its whole masked JSON in an overflow column when it does not fit, so a schema
+that is wider than the subset of §6.4 costs typing, never data. A parquet export snapshots the schemas at its first
+start (the schema snapshot `source-<id>.json`), so deleting the revision afterwards does not change its columns.
+
 ### 6.2 Unknown keys
 
 Config roots must reject unknown keys (`additionalProperties: false`), so a typo such as `limt: 100`

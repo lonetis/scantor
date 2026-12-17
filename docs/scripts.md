@@ -701,6 +701,9 @@ no longer opens (after a `SCANTOR_SECRET` change) makes bootstrap answer 500 `in
 run in `seq` order after `afterSeq` (up to `untilSeq`), read in the export's seq windows of 10 000 (`exportDocuments`
 with its `onRange` hook, `maxTimeMS` per window, `allowDiskUse: false`, the `scantor_query` client), masked like every
 read ([api](api.md) §1.6), with backpressure (`Readable.from` + `sendStream`) and a `setImmediate` between windows.
+The stream passes no options to `exportDocuments`: the `rangeSize` and `shrinkOnTimeout` that parquet exports use
+(smaller windows of whole documents that halve after a query timeout, [api](api.md) §5.2) leave it
+unchanged: its windows stay 10 000 seqs, and a query timeout still becomes its final error line.
 
 - Selection: `filter` and `fields` pass `validateExportSelection` (allowlist, secret-path checks). Without `fields`
   the projection is `id, seq, status, attempt, round, config, result, error, files`; `"all"` is the full

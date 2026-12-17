@@ -75,10 +75,11 @@ yields 401 `unauthorized`:
 | `/api/auth/*` | better-auth's own handling (API-key credentials rejected with 401) |
 | every other `/api/*` | user (`/api/disclaimer` and `/api/disclaimer/*`, `/api/opt-outs` and `/api/opt-outs/*`, `/api/opt-out-requests` and `/api/opt-out-requests/*`: admin scope only, §4.24, §4.25; `/api/node/opt-out` is a node route, §7.5) |
 | `/mcp` (not under `/api`) | authenticates itself: MCP OAuth access tokens or API keys ([mcp](mcp.md) §3) |
+| `/dl/*` (not under `/api`) | no principal: the export link in the path authenticates itself (§9) |
 
 A tunnel request (through `SCANTOR_TUNNEL_URL`, [auth](auth.md) §4.5) reaches the same routes, except that
-`/api/node/*`, `/api/runtime/*`, `/api/script-runtime/*`, `/api/registry/*`, `/api/tools/*` and `/api/editor/*` are
-404 `notFound` there before any credential is parsed.
+`/api/node/*`, `/api/runtime/*`, `/api/script-runtime/*`, `/api/registry/*`, `/api/tools/*`, `/api/editor/*` and the
+export links `/dl/*` are 404 `notFound` there before any credential is parsed.
 
 The disclaimer page and the opt-out form are not API operations: the orchestrator's disclaimer listener (container
 port 3002) serves them anonymously, outside `/api`, the operation registry and OpenAPI (§9). Its host name gets 421 on
@@ -263,8 +264,8 @@ its refused prefixes answer `notFound`.
 | `banned` | 403 | the user is banned |
 | `privilegedNotAllowed` | 403 | privileged revision without the `canRunPrivileged` of the space (the user's for a personal space, the group's for a group space; checked for the scan's space at start, restart, resume and retry-failed), or an active privileged scan moved into a space without it (a revision build of a task whose space lacks it fails instead, [tasks](tasks.md)) |
 | `quotaExceeded` | 403 | the storage quota of the space reached (`SCANTOR_USER_STORAGE_QUOTA_BYTES` per personal or group space: files of its scans and test runs, outputs of its script runs) |
-| `notFound` | 404 | missing, deleted, or in a space the caller cannot access (also a group the caller is not a member of, or one being deleted); an `/api/*` path that matches no operation; a prefix refused through the tunnel ([auth](auth.md) §4.5) |
-| `methodNotAllowed` | 405 | the path matches an operation, the method does not |
+| `notFound` | 404 | missing, deleted, or in a space the caller cannot access (also a group the caller is not a member of, or one being deleted); an `/api/*` path that matches no operation; a prefix refused through the tunnel ([auth](auth.md) §4.5); a malformed or forged export link (`/dl`, §9) |
+| `methodNotAllowed` | 405 | the path matches an operation, the method does not; `/dl` for a method other than `GET` and `HEAD` (`Allow: GET, HEAD`, §9) |
 | `invalidState` | 409 | transition not allowed; `details: {state, allowed}` (other details where a route says so, for example the move refusals of §5.4) |
 | `alreadyExists` | 409 | unique name taken (names are unique per space; also an output name of a script run), the same upload content in a move's target space, a folder of that name in a move's target workspace, or a target that is already opted out (`createOptOut`, `details: {id}` of the existing opt-out) |
 | `workspaceDirty` | 409 | workspace has unpublished changes (a script folder: changes never uploaded; a new task or script of a group: a folder of that name that no upload created); retry with `force=true` |
@@ -277,12 +278,14 @@ its refused prefixes answer `notFound`.
 | `bundleUnsupported` | 409 | the revision cannot be bundled; `details.reason` (`privileged`) |
 | `nothingToRetry` | 409 | retry-failed with no `failed` or `lost` analysis that has a stored config |
 | `exportTooLarge` | 409 | inline export above `SCANTOR_EXPORT_INLINE_MAX`; use `exportScan` |
+| `exportLimitReached` | 409 | a scan already has `SCANTOR_EXPORT_PARQUET_MAX_PER_SCAN` queued, running or ready parquet exports; `details.limit` |
 | `staleEpoch` | 409 | scheduler fenced by a newer epoch; `details.currentEpoch` |
 | `nodeInstanceConflict` | 409 | another daemon instance holds the node lease |
 | `builtInNode` | 409 | not allowed on the built-in node |
 | `daemonOverridesUnavailable` | 409 | the node's daemon overrides cannot be set now; `details.reason`: `noInstance` (no daemon instance holds the node, or it is revoked), `notReported` (no valid daemon configuration of the instance: an older daemon, a report stored as null because it was invalid, or none yet), `notAllowed` (`details.keys` are outside the node's `SCANTOR_NODE_OVERRIDES`) ([nodes](nodes.md) §6.12) |
 | `setupCompleted` | 409 | a user already exists |
 | `lastCredential` | 409 | removing the last password/passkey |
+| `exportGone` | 410 | only `/dl` (§9): a well-formed export link whose export was deleted, expired or its links revoked, whose scan is being deleted, or whose user can no longer read it |
 | `payloadTooLarge` | 413 | body cap exceeded, or a workspace helper cap (files, bytes, workspace size); `details: {limit, actual?}` |
 | `unsupportedMediaType` | 415 | |
 | `configInvalid` | 422 | task/scan/analysis config rejected by the revision schema; `details.issues: [{path, message}]` (JSON pointers) |
@@ -292,7 +295,7 @@ its refused prefixes answer `notFound`.
 | `invalidPath` | 422 | upload/write path rule violated; `details.path` |
 | `gitFailed` | 422 | clone or fetch failed; `details.message` (credentials redacted) |
 | `incompatibleVersion` | 426 | node daemon/runtime version outside the supported window; `details: {serverVersion, minVersion}` |
-| `tooManyRequests` | 429 | concurrency caps (`SCANTOR_MAX_CONCURRENT_WAITS`, `SCANTOR_USER_MAX_CONCURRENT_QUERIES`, `SCANTOR_EDITOR_MAX_RUNNING`, `SCANTOR_HELPER_CONCURRENCY_PER_USER`, 4 open reads per script run; `details.limit`) or auth rate limit |
+| `tooManyRequests` | 429 | concurrency caps (`SCANTOR_MAX_CONCURRENT_WAITS`, `SCANTOR_USER_MAX_CONCURRENT_QUERIES`, `SCANTOR_EDITOR_MAX_RUNNING`, `SCANTOR_HELPER_CONCURRENCY_PER_USER`, 4 open reads per script run; `details.limit`), auth rate limit, or the failure limit of `/dl`: 60 failed requests (404, 410) a minute per client network, `Retry-After: 60` (§9) |
 | `internal` | 500 | unexpected error |
 | `brokerAlarm` | 503 | RabbitMQ memory/disk alarm active; new scans refused |
 | `unavailable` | 503 | the orchestrator is still booting ([architecture](architecture.md) §4.1), a dependency (MongoDB, RabbitMQ, S3, Docker) is unreachable (also the per-request membership lookup, §1.2), or no workspace helper slot became free within 30 s |
@@ -394,7 +397,9 @@ space fields.
 | `NodeMetricsPoint` | `nodeMetrics`, averaged | `{at, cpuUsage, load1, memoryUsedBytes, memoryTotalBytes, diskUsedBytes, diskTotalBytes, rxBytesPerSec, txBytesPerSec, workersCpuCores, workersMemoryBytes, activeWorkers}`: the average of the history samples of one time step that starts at `at`, each null where no sample of the step knew it; bytes and rates are whole numbers, `cpuUsage` has 4 decimals, `workersCpuCores` 3, `load1` and `activeWorkers` 2 |
 | `NodeOverview` | `nodes`, `nodeMetrics`, `workers`, `scans`, the worker metrics in memory, the master's Docker engine | §4.17 |
 | `NodeDaemonConfig` | `nodes.daemonConfig` + `nodes.daemonOverrides` of the current instance | `{values, sources, warnings, overrides, overridesRev, appliedOverridesRev, pending, rejected, overriddenBy, overriddenAt, reportedAt}`: the daemon's report ([nodes](nodes.md) §6.12.1; `sources` and `rejected` mirror the structure of `values`), `overrides` = the override values (`{}` when none; `dns` nested), `overridesRev` = their `rev` (0 when none), `pending` = `appliedOverridesRev < overridesRev`, `overriddenBy`/`overriddenAt` = `updatedBy`/`updatedAt` of the overrides (null when none). Secrets are never part of it |
-| `Export` | `exports` | + space fields (the scan's space); − `key`; + `download {url, expiresAt}` when `ready`; `userId` = requester |
+| `Export` | `exports` | + space fields (the scan's space); − `key`, `linkEpoch`, the internal `parquet` state; `userId` = requester; jsonl and csv: + `download {url, expiresAt}` when `ready`; parquet: + `parquet` (`ParquetExportSummary`), never `download` and never an export link, `fields` always null, `rows` and `bytes` grow with every committed part (`bytes` = the export's own objects; the scan's files are linked, not copied) |
+| `ParquetExportSummary` | `exports.parquet` | `{parts, untilSeq, progress, tables {analyses {rows, bytes}, files {rows, bytes}}, files {count, bytes, listed, listedBytes, unlisted}, lists {bytes}, schemaSource, columns {config, result}, complete, manifest}`: `parts` = committed parts; `untilSeq` null before the first start, `-1` when the scan had no analyses; `progress {done, total}` = seqs covered since `afterSeq` (`total` = `max(0, untilSeq − start)`, `start` = `afterSeq` or −1; `done` clamped to `[0, total]` while running and equal to `total` once `ready`), null before the first start; `files.bytes` = the sizes of the scan files the tables name, which are not copied; `files.listedBytes` = the sizes of the listed files, those the download lists fetch (`ExportLinks.files.bytes`); `schemaSource` null before the first start, `columns` (modes `typed`\|`json`) before part 0 is committed, `complete` before `ready`; `manifest` only when `ready`: `{bytes, sha256, download {url, expiresAt}}`, the export manifest as a presigned GET (`application/json` attachment `scantor-export-<id8>-manifest.json`, 10 minutes, DL-1) |
+| `ExportLinks` | computed | `getExportLinks` (§4.15, §9): `{exportId, base, index, indexAria2, manifest, sums, expiresAt, cutDirs, directory, filesOrigin, parts, files {listed, bytes}, commands {wgetTables, wget, aria2c, cli, verify, verifyTables, duckdb}}`; `base` and every command but `cli` embed the caller's export link, a secret |
 | `Bundle` | `bundles` | + space fields (the task's space); − `userId`, `taskId`, `taskName`, `key`, `fileName`, `jobId`, `updatedAt`; `revisionId`, `revisionNumber` → `revision {id, number, ref}` (`ref` qualified for a group task; `image`, `download.fileName` and `commands` never name the group); + `download {url, expiresAt, fileName}` when `ready` (presigned anew on every representation), + `commands {load, run, describe}` |
 | `Upload` | `uploads` | `{id, userId, groupId, group, ownerId, kind, name, contentType, bytes, sha256, lines, lastUsedAt, createdAt}` (`userId` = creator; − `key`) |
 | `Credential` | `credentials` | `{id, userId, groupId, group, ownerId, kind, name, host, username, last4, lastUsedAt, createdAt, updatedAt}` (`userId` = creator; the token is write-only) |
@@ -890,6 +895,134 @@ minutes on the public S3 endpoint, an `application/gzip` attachment named `fileN
 again for a fresh URL. `commands` are the recipient's lines: load the archive once, run it with the working
 directory mounted at `/work`, describe it ([guide](guide/bundles.md)).
 
+`Export` of a ready parquet export (`exportScan`, `getExport`, items of `listExports`; declared as
+`components.schemas.Export` with `ParquetExportSummary`, mirrored by the shared TS type and Go `api.Export`):
+
+```json
+{
+  "id": "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+  "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "group": null,
+  "ownerId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "scanId": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
+  "format": "parquet",
+  "filter": {},
+  "fields": null,
+  "afterSeq": null,
+  "state": "ready",
+  "bytes": 48213977,
+  "rows": 1000000,
+  "error": null,
+  "jobId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+  "parquet": {
+    "parts": 41,
+    "untilSeq": 999999,
+    "progress": {
+      "done": 1000000,
+      "total": 1000000
+    },
+    "tables": {
+      "analyses": {
+        "rows": 1000000,
+        "bytes": 40123456
+      },
+      "files": {
+        "rows": 4012345,
+        "bytes": 6123456
+      }
+    },
+    "files": {
+      "count": 4012345,
+      "bytes": 201234567890,
+      "listed": 4012345,
+      "listedBytes": 201234567890,
+      "unlisted": 0
+    },
+    "lists": {
+      "bytes": 1967065
+    },
+    "schemaSource": "revision",
+    "columns": {
+      "config": "typed",
+      "result": "typed"
+    },
+    "complete": true,
+    "manifest": {
+      "bytes": 81234,
+      "sha256": "4f1c…a9",
+      "download": {
+        "url": "https://s3.example.org/scantor/exports/5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/manifest.json?X-Amz-Algorithm=AWS4-HMAC-SHA256&…",
+        "expiresAt": "2026-12-17T10:52:00.000Z"
+      }
+    }
+  },
+  "createdAt": "2026-12-17T10:00:00.000Z",
+  "finishedAt": "2026-12-17T10:41:12.000Z",
+  "updatedAt": "2026-12-17T10:41:12.000Z",
+  "expiresAt": "2026-12-24T10:00:00.000Z"
+}
+```
+
+A parquet export never carries `download` and never an export link: its tables, download lists and files are
+reached through the caller's links from `getExportLinks`, and `parquet.manifest` (only while `ready`) is a 10-minute
+presigned GET of the export manifest with the hash that anchors it. While `running`, `rows`, `bytes`, `parts`,
+`progress` and the totals grow part by part; `progress`, `untilSeq` and `schemaSource` are null until the first start,
+`columns` until part 0 is committed, `complete` and `manifest` until `ready`. A jsonl or csv export has no `parquet` key.
+
+`ExportLinks` (`getExportLinks`; declared as `components.schemas.ExportLinks`, mirrored by the shared TS type and Go
+`api.ExportLinks`; the link below is made up):
+
+```json
+{
+  "exportId": "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+  "base": "https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/",
+  "index": "https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.txt",
+  "indexAria2": "https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.aria2",
+  "manifest": {
+    "path": "manifest.json",
+    "bytes": 81234,
+    "sha256": "4f1c…a9"
+  },
+  "sums": {
+    "path": "SHA256SUMS",
+    "bytes": 21877,
+    "sha256": "b7e2…04"
+  },
+  "expiresAt": "2026-12-24T10:00:00.000Z",
+  "cutDirs": 4,
+  "directory": "scantor-export-0f6c1a2b",
+  "filesOrigin": "https://s3.example.org",
+  "parts": 41,
+  "files": {
+    "listed": 4012345,
+    "bytes": 201234567890
+  },
+  "commands": {
+    "wgetTables": "(mkdir -p 'scantor-export-0f6c1a2b' && cd 'scantor-export-0f6c1a2b' && wget -nv -c -x -nH --cut-dirs=4 -B 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/' -i 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.txt')",
+    "wget": "(mkdir -p 'scantor-export-0f6c1a2b' && cd 'scantor-export-0f6c1a2b' && wget -nv -c -x -nH --cut-dirs=4 -B 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/' -i 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.txt' || exit 1; rc=0; for l in lists/files-*.txt; do [ -e \"$l\" ] || continue; wget -nv -c -x -nH --cut-dirs=4 -B 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/' -i \"$l\" || rc=1; done; exit $rc)",
+    "aria2c": "(mkdir -p 'scantor-export-0f6c1a2b' && cd 'scantor-export-0f6c1a2b' && curl -fsSL 'https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/o/index.aria2' | sed 's|^[^[:space:]]|https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/&|' | aria2c -i - -d . -c -j 8 --auto-file-renaming=false --allow-overwrite=true --check-integrity=true || exit 1; rc=0; for l in lists/files-*.aria2; do [ -e \"$l\" ] || continue; sed 's|^[^[:space:]]|https://scantor.example.org/dl/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/sdl_C29vDjwOSm6fDl0fiwp8EQAAAACcQdKge-P1Fo4tSwpsGfhz/&|' \"$l\" | aria2c -i - -d . -c -j 16 --auto-file-renaming=false --allow-overwrite=true --check-integrity=true --max-tries=5 || rc=1; done; exit $rc)",
+    "cli": "scantor exports download 0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b --files",
+    "verify": "(cd 'scantor-export-0f6c1a2b' && sha256sum -c --quiet SHA256SUMS && cat lists/files-*.sha256 | sha256sum -c --quiet -)",
+    "verifyTables": "(cd 'scantor-export-0f6c1a2b' && sha256sum -c --quiet SHA256SUMS)",
+    "duckdb": "duckdb -c \"SELECT status, count(*) AS analyses FROM 'scantor-export-0f6c1a2b/tables/analyses/*.parquet' GROUP BY ALL ORDER BY ALL\""
+  }
+}
+```
+
+`base` is the caller's export link (§9), minted anew on every call for the export's current link epoch and never
+stored; `index` and `indexAria2` are the two index lists below it. `manifest` and `sums` are `{path, bytes, sha256}` of
+the export manifest and of `SHA256SUMS`, the trust anchor of every other object. `directory` is
+`scantor-export-<first 8 characters of exportId>`, `cutDirs` the `wget --cut-dirs` that strips
+`dl/<exportId>/<token>/<seal>`, and `filesOrigin` the origin of `SCANTOR_S3_PUBLIC_URL`, where every `/dl` answer
+redirects to. `commands`: `wgetTables` downloads the tables, the export manifest and the download lists; `wget` and
+`aria2c` also every listed file, in one line each (wget gets the base with `-B`, aria2c through `sed`, which prefixes
+every URI line of a list); `verify` checks `SHA256SUMS` and, when a listed file has a checksum, the files' `.sha256` lists,
+so it fails after `wgetTables` alone, whose download `verifyTables` checks with `SHA256SUMS` only;
+`duckdb` is a first query of the analyses table; `cli` is `scantor exports download <exportId> --files`, which fetches
+the links itself and holds no secret ([guide](guide/exports.md)). The base and the directory contain only letters,
+digits and `:/._~[]-`, so the single quotes of the commands are never broken.
+
 `Disclaimer` (`getDisclaimer`, `updateDisclaimer`):
 
 ```json
@@ -1299,7 +1432,7 @@ built-in node enforces that revision on `scantor-egress`, at most 120 s, and the
 | `POST /api/templates/{template}/estimate` | `estimateTemplate` | owner | no (`x-read-only`) | `{scanConfig}` | `{expectedTotal: int\|null, exact: boolean, confirmationRequired: boolean, tooLarge: boolean}`; 422 `configInvalid` with `details.issues` when the template schema or its semantic validation rejects the scan config (§5.1 step 10); uploads the scan config references must lie in one of the caller's spaces (404; admins: any space, as for `startScan`) |
 | `GET /api/scaffolds` | `listScaffolds` | owner | no | – | `{items: [{language, templates: string[]}]}` (`templates` includes `"custom"`) |
 | `GET /api/guides/authoring/{language}` | `getAuthoringGuide` | owner | **yes** | `?kind=task\|script` (default `task`) | `text/markdown`: `task` the embedded `docs/guide/authoring-<language>.md`; `script` the scripts guide of a language with script support (`script.guide` of its row in `schemas/languages.json`: `docs/guide/scripts.md` for Python), else 404 `notFound` |
-| `GET /api/guides/{guide}` | `getGuide` | owner | no | – | `text/markdown` (`templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`, `responsible-scanning`) |
+| `GET /api/guides/{guide}` | `getGuide` | owner | no | – | `text/markdown` (`templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`, `exports`, `responsible-scanning`) |
 
 ### 4.13 `scans`
 
@@ -1357,11 +1490,13 @@ Query rules are in §5.2.
 
 | Operation | operationId | Scope | MCP | Request | Response |
 |---|---|---|---|---|---|
-| `GET /api/scans/{scanId}/export` | `exportScanInline` | owner | no | `?format (jsonl\|csv), status, filter (URL-encoded JSON), fields, afterSeq` | streamed `application/x-ndjson` or `text/csv` sorted by seq; 409 `exportTooLarge` |
-| `POST /api/scans/{scanId}/exports` | `exportScan` | owner | **yes** | `{format: "jsonl"\|"csv", filter?, fields?, afterSeq?}`; `?wait` | 201 `Export` (`download` set when `ready`) |
+| `GET /api/scans/{scanId}/export` | `exportScanInline` | owner | no | `?format (jsonl\|csv), status, filter (URL-encoded JSON), fields, afterSeq` | streamed `application/x-ndjson` or `text/csv` sorted by seq; 409 `exportTooLarge`; `format=parquet` is 400 `validationFailed` (parquet exists only as a background export) |
+| `POST /api/scans/{scanId}/exports` | `exportScan` | owner | **yes** | `{format: "jsonl"\|"csv"\|"parquet", filter?, fields?, afterSeq?}`; `?wait` | 201 `Export` (jsonl and csv: `download` set when `ready`; parquet: `parquet` summary); 400 `validationFailed` at `fields` for parquet with `fields`; 409 `exportLimitReached` (`details.limit`) |
 | `GET /api/exports` | `listExports` | owner | no | `?scanId, cursor, limit, group, userId, mine` (space selectors, §1.3) | `Page<Export>` of every accessible space |
-| `GET /api/exports/{exportId}` | `getExport` | owner | **yes** | `?wait` | `Export` |
-| `DELETE /api/exports/{exportId}` | `deleteExport` | owner | no | – | 204 |
+| `GET /api/exports/{exportId}` | `getExport` | owner | **yes** | `?wait` | `Export` (a ready parquet export carries `parquet.manifest` instead of `download`) |
+| `DELETE /api/exports/{exportId}` | `deleteExport` | owner | no | – | 204; deletes the object or, for parquet, the whole prefix, and the export's links stop working |
+| `GET /api/exports/{exportId}/links` | `getExportLinks` | owner | no | – | `ExportLinks` of the caller for a ready, unexpired parquet export (issuance logged with the user and whether the caller had admin power, which the token records); 409 `invalidState` (`details {format, state}`) for another format, state or an expired export |
+| `DELETE /api/exports/{exportId}/links` | `revokeExportLinks` | owner | no | – | 204: increments the export's link epoch, so every export link issued before answers 410 at its next request; allowed while `queued`, `running` or `ready`; 409 `invalidState` (`details {format, state}`) for another format or a `failed` export |
 | `GET /api/analyses/{analysisId}/files/{fileId}` | `getFileDownload` | owner | no | `?redirect (false)` | `FileDownload` or 302 |
 | `GET /api/analyses/{analysisId}/files/{fileId}/content` | `readAnalysisFile` | owner | **yes** | `?offset (0), length (98304, max 98304)` | `FileContent`; 400 `validationFailed` (offset beyond the size); 404 |
 
@@ -1373,6 +1508,24 @@ with `'`. Download URLs are presigned GETs of `SCANTOR_S3_PUBLIC_URL` valid for 
 point at `SCANTOR_S3_PUBLIC_URL` on both origins, which a client that came through the tunnel usually cannot reach:
 the UI disables them there (`features.downloads`, §4.1), while uploads through `/api/uploads` and the inline reads
 below work on both origins.
+
+Parquet exports (`format: "parquet"`, [architecture](architecture.md) §11.12) exist only as background exports:
+`exportScanInline` keeps `jsonl` and `csv`. They write typed Parquet tables of the analyses and of their files
+(masked, without `userId`), an export manifest, `SHA256SUMS` and download lists, and link the scan's files instead of
+copying them ([data model](data-model.md) §4.14). `fields` is refused for them (400 `validationFailed`, issue at
+`fields`: "fields applies to jsonl and csv exports"). A scan holds at most `SCANTOR_EXPORT_PARQUET_MAX_PER_SCAN`
+queued, running or ready parquet exports; one more is 409 `exportLimitReached` with `details.limit` ("this scan already
+has <limit> queued, running or ready parquet exports; delete one to start another"), checked after the filter, and
+deleting one frees its place (count, then insert: concurrent creates may exceed the cap by one). Their job may run for
+hours, part by part, and resumes after a restart; the representation reports the progress (§2). Their download links
+come only from `getExportLinks` (web UI "Download links", `scantor exports links` and `scantor exports download`),
+never from `getExport`, `listExports` or MCP: an export link is a bearer credential bound to the caller, which works
+until the export expires, its links are revoked (`revokeExportLinks`) or the caller can no longer read the scan, and it
+always names `SCANTOR_PUBLIC_URL`, also when it was fetched through the tunnel, where `/dl` itself is refused (§9).
+Neither link operation is an MCP tool (`x-mcp: false`), so bearer credentials stay out of agent transcripts;
+agents read `jsonl` exports or `parquet.manifest`. `deleteExport` deletes a parquet export's whole prefix, and its links
+answer 410 from then on: the deleting process drops its cached `/dl` decisions of the export at once, and a positive
+decision another process cached for up to 5 s only yields presigned URLs to deleted objects, which S3 answers 404.
 
 Inline file reads (`readAnalysisFile`, `readTestRunFile`, one shared service
 `server/services/files/content.ts`) return one byte range of a stored file as `FileContent` JSON, for clients
@@ -1842,7 +1995,12 @@ command and returns the same 422 ([templates](templates.md) §2).
   `SCANTOR_QUERY_MAX_TIME` (a duration; 504 `queryTimeout`), `allowDiskUse: false`, a final `$limit` of
   `SCANTOR_QUERY_MAX_DOCS`, a streamed byte cap, and at most `SCANTOR_USER_MAX_CONCURRENT_QUERIES`
   concurrent queries, aggregations and inline exports per acting user (429); background `export` jobs count against
-  the same number per space (queued beyond it). MongoDB runs with `--noscripting`.
+  the same number per space (queued beyond it). A part of a parquet export also needs one of
+  `SCANTOR_EXPORT_PARQUET_WRITERS` export writer slots per orchestrator process; without one the job saves its cursor,
+  keeps its place in a FIFO and defers itself, and a released slot goes to the export that waited longest, whose job is
+  woken, so the parts of different exports interleave. The export job kind runs `SCANTOR_EXPORT_PARQUET_WRITERS` + 4
+  jobs per process. A part's reads use seq windows that halve after a `queryTimeout` (a timeout at a window of one seq
+  fails the export). MongoDB runs with `--noscripting`.
 
 ### 5.3 Task upload and workspace conflicts
 
@@ -1881,7 +2039,7 @@ with `data {from: {groupId}, to: {groupId}, by}` (`by` = the mover, null when a 
 |---|---|---|
 | task | the document (the unique name index reserves the name in the target), the workspace folder `<name>/` (helper `move` under both spaces' locks, never overwriting), then its revisions, test runs, bundles and the jobs of all of them. Scans of the task stay in their spaces; snapshots, images and bundle archives are keyed by task id and stay; `source.git.credentialId` is kept, so pulls need a credential of the new space (§4.8) | 409 `alreadyExists` (name taken in the target, or a folder of that name in its workspace); 409 `invalidState` (being moved, whatever the target); 404 (being deleted, or the target group began to be deleted); 413 `payloadTooLarge` (the target workspace is full); 422 `invalidPath` (a symlink or non-directory); 429 `tooManyRequests` (no free helper slot for the mover) |
 | script | the document, the folder `.scripts/<name>/`, then all its runs (with results, outputs and logs) and the jobs of the script and its runs; new runs read only scans of the new space | 409 `invalidState` while a run is active or still has an active job (`details.activeRuns`) or the script is being moved; 409 `alreadyExists` (a script or folder of that name in the target); 413 `payloadTooLarge`; 422 `invalidPath`; 429 `tooManyRequests` |
-| scan | the scan's space, then its workers, exports, the jobs of the scan and its exports, and its events; analyses, files, RabbitMQ objects and the task stay; allowed in every state but `deleting` and `deleted` | 409 `invalidState` (`deleting`/`deleted`; a script run that is not finished reads the scan, `details.scriptRuns`, counted again after the space changed, so a run inserted meanwhile rolls the move back; a concurrent change); 403 `privilegedNotAllowed` (an active privileged scan into a space without `canRunPrivileged`) |
+| scan | the scan's space, then its workers, exports, the jobs of the scan and its exports, and its events; analyses, files, export objects, RabbitMQ objects and the task stay; export links keep working only for holders who can read the new space (the others get 410 at their next request, §9); allowed in every state but `deleting` and `deleted` | 409 `invalidState` (`deleting`/`deleted`; a script run that is not finished reads the scan, `details.scriptRuns`, counted again after the space changed, so a run inserted meanwhile rolls the move back; a concurrent change); 403 `privilegedNotAllowed` (an active privileged scan into a space without `canRunPrivileged`) |
 | upload | its space only (content, key and id stay) | 409 `alreadyExists` (the same content in the target, `details.uploadId`); 409 `uploadInUse` (scans in any state but `deleted` or unfinished test runs outside the target reference it, `details {scans, testRuns}`) |
 | credential | its space only (the token stays as it is) | 409 `alreadyExists` (name taken in the target); 409 `invalidState` (tasks outside the target pull with it, `details.tasks`) |
 
@@ -2790,7 +2948,7 @@ cloudflared preserve it); `X-Forwarded-Host` is never trusted for this.
 
 | Listener | Container port | Accepts `Host` | Serves |
 |---|---|---|---|
-| dashboard (Nitro) | 3000 | anything except the editor host and the disclaimer host name, which get 421 Misdirected Request; with a tunnel URL, its host only from the socket peer `cloudflared` and from that peer only its host; with only a disclaimer URL, nothing from `cloudflared` or another peer in a `scantor-tunnel` subnet (421 otherwise, [auth](auth.md) §4.5) | UI, `/api/*`, `/mcp`, discovery; never editor routes or the disclaimer page; through the tunnel without the refused prefixes (§1.2) |
+| dashboard (Nitro) | 3000 | anything except the editor host and the disclaimer host name, which get 421 Misdirected Request; with a tunnel URL, its host only from the socket peer `cloudflared` and from that peer only its host; with only a disclaimer URL, nothing from `cloudflared` or another peer in a `scantor-tunnel` subnet (421 otherwise, [auth](auth.md) §4.5) | UI, `/api/*`, `/mcp`, discovery, the export links `/dl/*`; never editor routes or the disclaimer page; through the tunnel without the refused prefixes and `/dl` (§1.2) |
 | editor ([editor](editor.md) §8.1) | 3001 | only the host (and port) of `SCANTOR_EDITOR_URL`; anything else gets 421 | `/_auth` and the proxy; nothing else (no `/api`, no assets) |
 | disclaimer ([architecture](architecture.md) §11.11) | 3002, only while `SCANTOR_DISCLAIMER_URL` is set | only the host name of `SCANTOR_DISCLAIMER_URL`, any port (Traefik, the tunnel and the direct port reach it on different ports); anything else gets 421 `text/plain` | the disclaimer page and the opt-out form; nothing else (no `/api`, no `/mcp`, no `/_nuxt`, no SPA) |
 
@@ -2799,6 +2957,7 @@ cloudflared preserve it); `X-Forwarded-Host` is never trusted for this.
 | `/api/auth/*` | dashboard | better-auth (§3) |
 | `/.well-known/*` | dashboard | OAuth/MCP discovery, forwarded to better-auth |
 | `/mcp` | dashboard | MCP Streamable HTTP (POST; GET/DELETE 405), OAuth bearer or API key ([mcp](mcp.md)) |
+| `GET`, `HEAD /dl/{exportId}/{linkToken}/{seal}/{path}` | dashboard | export links of parquet exports (below): 302 to a presigned S3 GET or HEAD; other methods 405 (`Allow: GET, HEAD`); no principal, outside the operation registry and OpenAPI |
 | `GET /_icons/*` | dashboard | Nuxt Icon local icon endpoint (`icon.localApiEndpoint`), public static data; outside `/api`, so the principal middleware never guards it ([ui](ui.md) §12) |
 | SPA routes (`/`, `/login`, `/setup`, `/oauth/consent`, `/tasks/…`, `/scripts/…`, `/scans/…`, `/editor`, …) | dashboard | Nuxt SPA |
 | `GET /_auth?code=…` | editor | redeem the 60 s one-time code, set the host-only `scantor_editor` cookie (HttpOnly, 12 h), redirect to `/?folder=/home/coder/workspace[/<task> \| /.scripts/<script>]`, for a group folder `/?folder=/home/coder/groups/<group>/<task \| .scripts/<script>>`, and without a folder to the multi-root workspace file (`/?workspace=…`) when the editor mounts group workspaces |
@@ -2812,6 +2971,49 @@ overlay); with Traefik the editor router targets 3001 and the disclaimer router 
 3002. The tunnel publishes nothing: cloudflared forwards to `orchestrator:3000` and, with a second route for the
 disclaimer host, to `orchestrator:3002` on the compose network. The dashboard's `/editor` page only embeds the editor
 origin in an iframe.
+
+**Export links** (`/dl`, [architecture](architecture.md) §11.12, [security](security.md) DL-8…DL-13). An export link
+is `<SCANTOR_PUBLIC_URL>/dl/<exportId>/<linkToken>/` with `exportId` a lowercase uuid and `linkToken` = `sdl_` + 48
+base64url characters (the caller's user id and the export's link epoch under a 128-bit MAC, HKDF label
+`export-link`, [architecture](architecture.md) §9; a token minted with admin power MACs the domain
+`export-link-admin/v1` instead of `export-link/v1`, with the same grammar). Below it, `<seal>/<path>` is either `o/<object path>`, one of the
+export's own objects (`manifest.json`, `SHA256SUMS`, `index.txt`, `index.aria2`, `tables/{analyses,files}/part-<n5>-<writeId>.parquet`,
+`lists/files-<n5>-<writeId>.{txt,aria2,sha256}`; never the schema snapshot `source-<id>.json`), or `<44 base64url characters>/files/<seq>/<fileId>/<safeName>`,
+one listed file with its file seal (the file's execution id under a MAC over export, seq, execution, file and safe
+name). The grammar is `shared/utils/export-paths.ts` (Go twin `internal/exporttables/paths.go`, corpus
+`tests/corpora/export-paths.json`); `wget --cut-dirs=4` strips `dl/<exportId>/<linkToken>/<seal>`. The route
+`server/routes/dl/[...path].ts` takes every method (a `.get.ts` route would let HEAD and POST fall through to the
+SPA), answers in this order, and sets `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and
+`X-Robots-Tag: noindex` on every answer (CSP, `nosniff` and HSTS come from the request hook):
+
+| Step | Check | Answer |
+|---|---|---|
+| 1 | the orchestrator has not finished booting | 503 `unavailable`, `Retry-After: 5` |
+| 2 | the client network (IPv4 address, IPv6 /64) had 60 failures (404, 410) within the last minute | 429 `tooManyRequests` ("too many failed download requests from your network; try again in a minute"), `Retry-After: 60`; a warning per network at most once a minute, without the path |
+| 3 | the method is not `GET` or `HEAD` | 405 `methodNotAllowed`, `Allow: GET, HEAD` (not a failure) |
+| 4 | the raw request target (query ignored, nothing decoded: `o/%6Danifest.json` does not match) fails the grammar; the token's MAC fails; an `o` path is not an object path; a file path fails the grammar or its seal's MAC fails | 404 `notFound` "no download at this link" (the path is never echoed), a failure. No database read has happened |
+| 5 | the access decision cannot be read | 503 `unavailable` ("the download cannot be checked right now; try again"; not cached, not a failure) |
+| 6 | the access decision denies, or the export's `expiresAt` has passed | 410 `exportGone` "This download link no longer works. Get a current one with getExportLinks (web UI: Download links).", a failure |
+| 7 | – | 302 with an empty body and no `Content-Type`, `Location` = a presigned URL of `SCANTOR_S3_PUBLIC_URL` valid 10 minutes: GET with `response-content-disposition` an attachment named after the last path segment (DL-1) and `response-content-type: application/octet-stream`, HEAD without overrides. The object's existence is not checked; S3 answers 404 itself |
+
+Paths with dot segments (`o/../SHA256SUMS`, `%2e%2e`, a `.` or `..` leaf) never reach `/dl`: `01.path` answers them
+400 `badRequest` ([auth](auth.md) §5.5). The S3 key comes only from MAC-verified parts of the path and the export
+document: `<the export's prefix><object path>` for `o`, `files/<the export's scanId>/<seq>/<executionId>/<fileId>/<safeName>`
+for a file, so `/dl` reads no analysis. The access decision ([security](security.md) DL-9), made with fresh reads and
+cached for 5 s per export, user, link epoch and admin power (at most 4 096 decisions, negative ones too; concurrent
+requests share one computation), allows a link only while the export is a ready parquet export whose `linkEpoch`
+equals the token's and whose stored key is its own prefix under its own scan (`exports/<its scanId>/<its id>/`), its
+scan is neither `deleting` nor `deleted`, its space is active (a personal space whose user exists and is not banned, a
+group that is not being deleted), and the token's user exists, is not banned and is the user of the personal space, a
+current member of the group, or an admin whose link was minted with admin power (`loadOwned`'s rule: an admin's
+editor key mints a plain link, [auth](auth.md) §5.6). A removal from the group, a
+group deletion, a scan move out of the user's spaces, a revocation (`revokeExportLinks`), a deletion, a ban and an admin
+demotion therefore end a link at its next decision; the membership and lockout hooks `export-links` flush the cached
+decisions of their process at once. A 404 means the link was never valid; a 410 needs a link whose MACs verified, so
+it reveals nothing to anyone who never held a working link. Errors use the envelope of §1.7. The access log line of a
+`/dl` request carries `exportId` and `linkUserId` once the token verified, the path with the token redacted
+(`sdl_***`), and is `debug` for answers below 400 and for 429, `info` otherwise; `scantor_http_requests_total` labels
+every `/dl` request with the route `/dl/*`. `/dl` sends no CORS headers.
 
 **The disclaimer listener** answers every request with `cache-control: no-store` (the page may contain the visitor's
 address, so no shared cache may store it), and every HTML answer with `content-security-policy: default-src 'none';
@@ -2869,6 +3071,12 @@ to 50 s.
 | groups | `list_groups` | – |
 | admin | `list_nodes` (with `include: "daemonConfig"` for every node's daemon configuration) | `update_node_daemon_overrides` |
 | admin: disclaimer page and opt-outs | `get_disclaimer`, `list_opt_out_requests`, `get_opt_out_request`, `list_opt_outs`, `get_opt_out_blocklist`, `check_opt_out` | `update_disclaimer`, `approve_opt_out_request`, `reject_opt_out_request`, `create_opt_out`, `update_opt_out`, `delete_opt_out` |
+
+`export_scan` takes `format: "parquet"` (its enum comes from the route), and `get_export` then returns the `parquet`
+summary with the export manifest's presigned URL and hash, never an export link: `getExportLinks` and
+`revokeExportLinks` are not tools (`x-mcp: false`), because an export link is a bearer credential that must not persist
+in agent transcripts; agents read `jsonl` exports and point the user to the web UI's "Download links" or
+`scantor exports download`.
 
 Not exposed: `createRevisionBundle` and `getRevisionBundle` (`x-mcp: false`). A bundle is an archive of hundreds
 of MB that an agent can neither use nor hand on; the bundles guide is an MCP resource (`scantor://guide/bundles`),
@@ -2991,6 +3199,19 @@ Item 18 records a round-1 ruling.
     no 304, because the daemon decides by the descriptor's revision and `sha256` alone. Twelve operations are admin MCP
     tools, so an agent can review requests with the user; the four that add coverage or change the page are
     `x-destructive`.
+26. **Export links are a non-API route with a per-user token in the path** ([architecture](architecture.md) D33):
+    download tools (wget, aria2c) send no headers a user could configure once per export, so the credential is a
+    path segment, and `/dl` lives outside `/api` (no principal, operation registry, OpenAPI entry or authorization
+    matrix row, like `/mcp`) on a method-less route that answers only `GET` and `HEAD`. The token carries its user
+    and the export's link epoch, so every MAC is checked before any read and the access decision runs per request; a
+    link is minted per `getExportLinks` call and never stored, and `revokeExportLinks` is one increment. Links of
+    ready parquet exports come only from that operation (owner, `x-mcp: false`, logged), never from a representation.
+    Two error codes are added: `exportLimitReached` (409), because `quotaExceeded` means storage and the per-scan cap
+    of parquet exports is a count, and `exportGone` (410), which only `/dl` answers and only for a link whose MACs
+    verified, so that wget and aria2c users see why a once-valid link stopped while forged links stay 404. Parquet is
+    a background format only: `exportScanInline` keeps `jsonl` and `csv`, and `fields` is refused for parquet,
+    whose tables always hold every column but `userId`. The routes `getExport` and `deleteExport` moved to
+    `exports/[exportId]/index.{get,delete}.ts` (paths unchanged) to make room for `exports/[exportId]/links.*`.
 
 ## 12. Future extensions
 
@@ -3009,4 +3230,5 @@ Item 18 records a round-1 ruling.
 | API versioning | A future breaking change would add `/api/v2/*` routes beside the current ones; machine APIs already negotiate versions. |
 | Scoped or read-only API keys | `apikey.permissions` exists; the operation registry already knows `x-read-only`, `x-admin-only` and `x-session-only`, so a key level maps onto the same checks as MCP levels. |
 | More admin tools (Prometheus, Grafana) | `adminTools.items` is data; a new `target` adds one forwardAuth router and one item. |
+| Export links for browser readers (duckdb-wasm), for JSONL and CSV exports, or a longer export retention | `/dl` sets its headers in one handler, so CORS would be one more header set for the dashboard origin; links address the export's own objects by path below `o/`, which a single-object export would reuse; `expiresAt` is the only clock of a link ([architecture](architecture.md) §14). |
 | A programmatic opt-out submission (JSON) or a verified one | The form's submission is one service function (`submitOptOutRequest`) behind the listener; a JSON body on the same listener, or a verification step before `pending`, would reuse it and its limits without touching `/api`. |

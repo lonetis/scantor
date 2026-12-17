@@ -3,7 +3,8 @@ defineRouteMeta({
     tags: ['catalog'],
     operationId: 'getGuide',
     summary: 'Get a user guide',
-    description: 'Returns a user guide as Markdown: templates, manifest, errors-and-retries, cli, mcp, remote-nodes, scripts, bundles or responsible-scanning.',
+    description:
+      'Returns a user guide as Markdown: templates, manifest, errors-and-retries, cli, mcp, remote-nodes, scripts, bundles, exports or responsible-scanning.',
     'x-scantor-scope': 'owner',
     'x-mcp': false,
     parameters: [
@@ -13,7 +14,7 @@ defineRouteMeta({
         required: true,
         schema: {
           type: 'string',
-          enum: ['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes', 'scripts', 'bundles', 'responsible-scanning'],
+          enum: ['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes', 'scripts', 'bundles', 'exports', 'responsible-scanning'],
         },
       },
     ],

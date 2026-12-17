@@ -63,7 +63,9 @@ at most. While the info is missing `features.downloads` stays true, because down
 download handler (FileChip, test-run files, exports, bundles) first awaits the info (`downloadsAvailable()`) and
 follows no presigned link when the origin turns out to lack downloads, and image previews wait for the info
 (FileChip loads it itself while it is missing). Only the plain download links (revision and script-run sources,
-script-run outputs) stay enabled during the first moment of a page whose info has not arrived yet.
+script-run outputs) stay enabled during the first moment of a page whose info has not arrived yet. The download links
+dialog of a parquet export (§5.13.6) is no download: it stays enabled through the tunnel, because its export links
+always name the public URL, and only its "Download export manifest" follows a presigned link and is gated.
 
 The brand comes from `brand/` at the repository root ([brand/README.md](../brand/README.md)) and is used in
 place, never copied. Nitro serves `brand/favicons/` at the root (`nitro.publicAssets`: `/favicon.ico`,
@@ -134,7 +136,7 @@ Pages call their composables directly; there is no event relaying through layout
 | Common | `StatusBadge` (kind + state → color/icon/label from `utils/status.ts`), `IdChip` (short id + copy), `GroupBadge` (the space of a resource: the group's name linking to that kind's list filtered to the group, or an outlined "personal"; for admins "personal · <owner>" on another user's resource), `GroupSelect` (the space a created or moved resource lands in, §5.25), `GroupFilter` (the space filter of a list, §5.25), `MoveModal` (§5.25), `CopyButton`, `RelativeTime`, `DurationText`, `BytesText`, `JsonView` (text-only, collapsible, long-string truncation), `InlineCodeText` (template and schema descriptions with Markdown code spans as `<code>`, everything else plain text), `CodeBlock`, `LogView` (ANSI-stripped, follow toggle), `EmptyState`, `ConfirmModal`, `SecretRevealModal` (token/key shown once), `KeyValueEditor`, `FileDropZone`, `LoadMoreButton`, `NumberInput` (`UInputNumber` whose increment and decrement buttons have tooltips; used instead of it everywhere), `CloseButton` (the `#close` slot of every `UModal` and `USlideover`, with its tooltip) |
 | Schema forms | `SchemaForm`, `SchemaField` (dispatcher), `StringField`, `NumberField`, `BooleanField`, `EnumField`, `ArrayField`, `ObjectField`, `MapField`, `UnionField` (discriminated unions), `UploadField`, `JsonField`, `SchemaTable` (read-only schema viewer) |
 | Tasks | `TaskTable`, `TaskHeader`, `TaskWorkspaceCard`, `TaskFilesBrowser`, `RevisionTable`, `RevisionFacts`, `BuildLog`, `BuildErrors`, `DescribeView`, `PublishModal`, `BundleModal`, `TestRunPanel`, `TestRunAnalysisSlideover`, `WizardSourceStep`, `WizardLanguageStep`, `WizardTemplateStep`, `WizardNameStep`, `WizardGitStep`, `WizardUploadStep`, `GitCredentialModal` (§5.7) |
-| Scans | `ScanTable`, `ScanHeader`, `ScanControls`, `ScanProgress`, `ScanStats`, `ScanHealth`, `ConditionItem`, `ScanSettingsCard`, `ScanResultsTable`, `ResultsFilterBar`, `AnalysisSlideover`, `AttemptsTable`, `FileChip`, `QueryConsole`, `ExportsPanel`, `ExportModal`, `ScaleModal`, `ScanNodeAllocationsModal` and `NodeAllocationsFields` (admins, §5.13), `RestartModal`, `WorkersTable`, `InflightTable`, `WorkerLogsModal`, `EventTimeline`, `NewScanForm`, `RevisionPicker`, `SettingsFields`, `EstimateBadge` |
+| Scans | `ScanTable`, `ScanHeader`, `ScanControls`, `ScanProgress`, `ScanStats`, `ScanHealth`, `ConditionItem`, `ScanSettingsCard`, `ScanResultsTable`, `ResultsFilterBar`, `AnalysisSlideover`, `AttemptsTable`, `FileChip`, `QueryConsole`, `ExportsPanel`, `ExportModal`, `ExportLinksModal` (§5.13.6), `ScaleModal`, `ScanNodeAllocationsModal` and `NodeAllocationsFields` (admins, §5.13), `RestartModal`, `WorkersTable`, `InflightTable`, `WorkerLogsModal`, `EventTimeline`, `NewScanForm`, `RevisionPicker`, `SettingsFields`, `EstimateBadge` |
 | Scripts | `ScriptTable`, `ScriptRunsTable`, `ScriptRunForm`, `ScriptScanPicker`, `ScriptSecretsField`, `ScriptRunRestartModal`, `RunScriptModal`, `FilesBrowser` (shared with `TaskFilesBrowser`) |
 | Admin | `NodeCanvas` (vue-flow), `NodeCanvasMasterCard`, `NodeCanvasNodeCard`, `NodeScanAllocationEditor`, `NodeAllocateScanModal`, `MetricSparkline` (hand-written SVG), `NodeMetricsCard` (§5.15), `NodeTable`, `NodeFormModal`, `NodeJoinModal`, `NodeResolverCard`, `NodeDaemonConfigTable`, `NodeDaemonOverridesModal`, `UserTable`, `UserFormModal`, `BanUserModal`, `GroupTable`, `GroupFormModal`, `GroupMembersTable`, `UserPicker`, `ToolCard`, `JobsTable`, `DisclaimerPreview` (§5.26), `OptOutRequestTable`, `OptOutRequestModal`, `OptOutApproveModal`, `OptOutRejectModal`, `OptOutTable`, `OptOutFormModal`, `OptOutImportModal`, `OptOutEnforcement` (§5.27) |
 | Account | `ProfileSection`, `PasswordSection`, `PasskeysSection`, `SessionsSection`, `EditorSection`, `ApiKeysSection`, `McpAccessSection`, `OAuthAppsSection`, `CredentialsTable`, `CredentialFormModal` |
@@ -236,7 +238,7 @@ again); **tunnel** `false` = not offered through the tunnel (the server refuses 
 | `/editor` | `pages/editor.vue` | tunnel false | `getEditor`, `createEditorSession`, `stopEditor` |
 | `/scans` | `pages/scans/index.vue` | | `listScans`, `listTasks`, `getTask`, `listGroups`, lifecycle operations, `moveScan` |
 | `/scans/new` | `pages/scans/new.vue` | | `listTasks`, `listRevisions`, `getRevision`, `listGroups`, `getGroup` and `getAccount` (the privileged permission of the scan's space), `listUploads`, `createUpload`, `estimateTemplate`, `startScan`, `listNodes` (admins: the node allocations) |
-| `/scans/:scanId` | `pages/scans/[scanId].vue` | | `getScan`, lifecycle operations, `moveScan`, `listNodes` and `updateScanNodeAllocations` (admins), `listScripts` ("Run script"), `listAnalyses`, `getAnalysis`, `queryAnalyses`, `aggregateAnalyses`, `listScanWorkers`, `listInflightAnalyses`, `getWorkerLogs`, `listScanEvents`, `exportScan`, `listExports`, `getExport`, `deleteExport`, `getFileDownload`, `getJob`, `getScanRevision` |
+| `/scans/:scanId` | `pages/scans/[scanId].vue` | | `getScan`, lifecycle operations, `moveScan`, `listNodes` and `updateScanNodeAllocations` (admins), `listScripts` ("Run script"), `listAnalyses`, `getAnalysis`, `queryAnalyses`, `aggregateAnalyses`, `listScanWorkers`, `listInflightAnalyses`, `getWorkerLogs`, `listScanEvents`, `exportScan`, `listExports`, `getExport`, `deleteExport`, `getExportLinks`, `revokeExportLinks`, `getFileDownload`, `getJob`, `getScanRevision` |
 | `/templates` | `pages/templates.vue` | | `listTemplates`, `estimateTemplate` |
 | `/account` | `pages/account/index.vue` | | `getAccount`, `updateAccount`, `setAccountPassword`, `removeAccountPassword`, better-auth password/email/passkey/session endpoints, `listGroups`, `getEditor`, `stopEditor` |
 | `/account/access` | `pages/account/access.vue` | | `listApiKeys`, `createApiKey`, `deleteApiKey`, `listOAuthApps`, `revokeOAuthApp`, `getInstanceInfo` |
@@ -743,17 +745,52 @@ Actions: "Copy as JSON", "Query similar" (opens the query tab with `{"error.type
 
 - Events: `EventTimeline` (`UTimeline`) from `listScanEvents` (type filter by prefix `scan.`/`worker.`,
   `Load more`): time, level icon/color, type, message, `data` JsonView on expand.
-- Exports: `listExports?scanId=` table (format, state badge, rows, size, created, expires) with
-  "Download" (`download.url`, navigation) and delete (`ConfirmModal` "Delete export?"). `ExportModal`:
-  format (`jsonl`/`csv`), status quick filter or JSON filter, `fields` (comma-separated dot paths, CSV
-  default columns hint) → `exportScan` (no `wait`) → the row polls `getExport` every 2 s until
-  `ready`/`failed`, then a toast with a "Download" action. Like every poll (§9) it pauses while the tab is
-  hidden and doubles its interval after each failure up to 60 s; it ends when the export expired, was
-  deleted, or the API refuses it (a 4xx other than 429). An export started elsewhere ("Export results" in
-  the scan controls, "Export these results" in the query console) is followed the same way and shows at
-  the top of the open exports table without a reload. The UI always uses background exports (never
-  `exportScanInline`). Without `features.downloads` (through the tunnel) exports are still created, but
-  "Download" is disabled with a tooltip and the toast has no "Download" action.
+- Exports: `listExports?scanId=` table (`ExportsPanel`): format, state badge (a running parquet export adds the
+  share of seqs it covered, `parquet.progress`, in whole percent), rows, size (of a parquet export only its own
+  objects, with the tooltip "<n> bytes of tables and download lists; files are linked, not copied"), files (of a
+  parquet export `parquet.files.listed` and `parquet.files.listedBytes`, otherwise a dimmed dash), selection, created, expires and
+  the row actions. A ready JSON Lines or CSV export has "Download" (`download.url`, navigation; "Download <format>
+  export <id>"); a ready parquet export has "Download links" (`i-lucide-link`, "Download links of parquet export
+  <id>"), which opens `ExportLinksModal` and is enabled through the tunnel too. Delete asks first (`ConfirmModal`
+  "Delete export?"; for a parquet export "The parquet export of <rows> rows, its tables and its download lists are
+  deleted, and its download links stop working. The scan's files and files already downloaded stay.").
+- `ExportModal` ("A background export writes files you can download for the retention period."): format ("JSON
+  Lines (.jsonl)", "CSV (.csv)", "Parquet (tables and download lists)" with the description "Typed tables for
+  DuckDB, Polars or pandas, plus wget and aria2c lists of every file of the selected analyses. Files are linked, not
+  copied."), status quick filter or JSON filter, `fields` (comma-separated dot paths, CSV default columns hint;
+  hidden for parquet and never sent with it) → `exportScan` (no `wait`). Issues at `filter` and (for JSON Lines and
+  CSV) `fields` show at their field; any other refusal, such as `exportLimitReached` (the scan has as many parquet
+  exports as allowed), shows as the form's alert. The row polls `getExport` every 2 s
+  until `ready`/`failed`, then a toast: "Export ready" with "<rows> rows, <size>" and a "Download" action, or for a
+  parquet export "<rows> rows, <listed files> files (<size of the listed files>)" with "Show download links" (`openLinks`, also
+  through the tunnel). Like every poll (§9) it pauses while the tab is hidden and doubles its interval after each
+  failure up to 60 s; it ends when the export expired, was deleted, or the API refuses it (a 4xx other than 429).
+  An export started elsewhere ("Export results" in the scan controls, "Export these results" in the query console)
+  is followed the same way and shows at the top of the open exports table without a reload. The UI always uses
+  background exports (never `exportScanInline`). Without `features.downloads` (through the tunnel) exports are still
+  created, but "Download" and "Download export manifest" are disabled with a tooltip and the toast of a JSON Lines or
+  CSV export has no "Download" action.
+- `ExportLinksModal` ("Download links of parquet export <id>", modelled on `BundleModal`, `:content="dialogContent"`):
+  reads `getExportLinks` each time it opens and drops the links when it closes, never into module state, because
+  they are a secret bound to the signed-in user; an answer that arrives after a newer read or after the close is
+  dropped. Facts: rows, parts, tables and lists (`BytesText` of `bytes`), files (count and size of the listed files:
+  `parquet.files.listed` and `listedBytes` until the links arrive, then `files` of the links, plus "<n> not in the
+  download lists" when `parquet.files.unlisted > 0`), expires (`RelativeTime`) and, once the
+  links arrived, SHA256SUMS (`IdChip` of `sums.sha256`, "Copy SHA-256 of SHA256SUMS"). The warning alert "Keep
+  these commands secret" ("Anyone with these commands can download this export and every file it lists until it
+  expires, its links are revoked or you lose access to the scan. Treat them like a password."); through the tunnel
+  the hint `data-testid="export-links-tunnel-hint"` "These commands work only where <public URL> and its file
+  storage are reachable, not through the tunnel URL.". Then one `CodeBlock` (`wrap`) per command of
+  `exportCommandBlocks` (`app/utils/exports.ts`), with its title and copy label: "Tables with wget" / "Copy wget
+  command for the tables", "Verify the tables" / "Copy verify command for the tables", "Tables and files with wget"
+  / "Copy wget command", "Tables and files with aria2c" / "Copy aria2c command", "Verify the download" / "Copy
+  verify command", "Query with DuckDB" / "Copy DuckDB command", "With the scantor CLI" / "Copy scantor command".
+  Footer: "Revoke links" (confirm "Revoke links?",
+  "Every download link of this export stops working, including links you shared. You get new ones here." →
+  `revokeExportLinks` → the links are read again → toast "Links revoked"), "Download export manifest"
+  (`useExports().downloadManifest`: after `downloadsAvailable()`, `parquet.manifest.download.url`, read again with
+  `getExport` when it expires within 30 s; disabled with the tooltip of `downloadsUnavailableText` without
+  `features.downloads`) and "Close".
 
 ### 5.14 Templates catalog (`/templates`)
 
@@ -1405,6 +1442,7 @@ field, on the nearest rendered ancestor, or as a form-level alert when no field 
 | `useNodes(filters, {enabled})`, `useNode(nodeId)`, `useNodeOverview({enabled})`, `useNodeMetrics(nodeId, window, {enabled})` | the nodes table (`listNodes`, polled while `enabled`, a filter change reads at once) with the node mutations (`toast: false`, throwing `ApiError`), one node with its workers and events, the node canvas's overview (`getNodeOverview`, every 5 s while `enabled`, background reads, the last failure in `error`; `reload()` reads at once after a change, and only the latest read's answer is applied) and the node page's node metrics history (`getNodeMetrics` of the chosen window, polled by window while the node is loaded; `history` holds only an answer for the current node and window) (§5.15) |
 | `useScan(scanId)` / `useScanActions(scan)` / `useScanNodeAllocations()` / `useAllocatableScans()` | scan polling by state; action availability (`scanActions`) and calls with confirmations and toasts; for admins the node choices (`listNodes`), one scan (`getScan`) and `updateScanNodeAllocations`, all `toast: false`, throwing `ApiError` (§5.13, §5.15); the scan choices of "Allocate scan" (`listScans` of the creating, running and paused scans of every space, `q` debounced 300 ms, the chosen scan kept as an item) |
 | `useTestRunStream(testRunId)` | `EventSource` lifecycle, event reducer, polling fallback |
+| `useExports(scanId)` | the exports of a scan (§5.13.6): the list (`listExports?scanId=`) with the module-wide following of unsettled exports (`getExport` every 2 s, §9) and the "Export ready" and "Export failed" toasts; `create` (`exportScan`), `remove` (`deleteExport`), `download` (a fresh presigned link of a JSON Lines or CSV export after `downloadsAvailable()`), `openExportModal` and `openLinks` (`useOverlay` with the lazily loaded `ExportModal` and `ExportLinksModal`), `links` (`getExportLinks`, `toast: false`; the caller keeps the answer only while its dialog is open), `revokeLinks` (`revokeExportLinks`) and `downloadManifest` (the export manifest's presigned link, read again with `getExport` when it expires within 30 s) |
 | `useScripts()`, `useScript(id)`, `useScriptChoices(space)`, `useScriptActions()` | script lists, one script polled (§9), the searchable script select of "Run script" (scripts of the scan's space), create and delete with toasts |
 | `useScriptRuns(scriptId)`, `useScriptRun(runId)`, `useScriptRunLog(run)`, `useScanChoices(space)`, `useScriptRunActions()` | run history, one run polled while active, the incremental log reader (`afterLine`, last 5000 lines), the scan picker's choices (scans of the script's space, `spaceQuery`), start, cancel and restart |
 | `useBuildLog(taskId, revision)` | incremental build-log reader (`afterLine`) |
@@ -1445,8 +1483,8 @@ because ofetch cannot replace the error it throws from a hook. `useApiFetch` is 
   failures (`usePoll`) a page-level banner "Live updates paused, retrying…" appears and disappears on the
   next success.
 
-Success feedback: toasts for asynchronous or off-page effects ("Scan paused", "Export ready"), no toast
-when the page visibly changes.
+Success feedback: toasts for asynchronous or off-page effects ("Scan paused", "Export ready", "Links revoked"), no
+toast when the page visibly changes.
 
 ## 9. Data freshness: polling and SSE
 
@@ -1467,7 +1505,7 @@ per consumer; stops on unmount.
 | Events (`listScanEvents`) | 10 s | events tab visible, first page only |
 | Results table | 10 s | auto-refresh on, scan `running` |
 | Retry-failed / user purge job (`getJob`) | 2 s | job `queued`/`running` |
-| Exports (`getExport`) | 2 s | export `queued`/`running` |
+| Exports (`getExport`) | 2 s | export `queued`/`running` (a running parquet export's progress comes from `parquet.progress`) |
 | Scans list, overview | 10 s | page visible |
 | Tasks list | 30 s | page visible |
 | Task detail (`getTask`) | 10 s; 2 s while `latestRevision.state` is `queued`/`building` | page visible |
@@ -1568,20 +1606,22 @@ of the contract:
    opt-out request", "Delete pending requests", "Add opt-out", "Edit opt-out", "Remove opt-out", "Export opt-outs",
    "Import opt-outs", "Refresh domains and AS numbers", "Check target", "Zoom in", "Zoom out", "Fit view", "Arrange
    nodes", "Edit node", "Cordon", "Open details", "Allocate scan", "Edit node allocation", "Save node allocation",
-   "Cancel editing the node allocation", "Node allocations", "Add node allocation", "Save node allocations"; radio labels on the consent page: "Read only", "Read and write",
+   "Cancel editing the node allocation", "Node allocations", "Add node allocation", "Save node allocations", "Download
+   links", "Revoke links"; radio labels on the consent page: "Read only", "Read and write",
    "Admin". Where the same control repeats within a region, the canonical name is followed by its context ("Add
    item to <field>", "Remove item <n> from <field>", "Show value of <field>", "User actions for <email>", "Group
    actions for <name>", "Move credential <name>", "Remove <email> from <group>", "Opt-out request actions for
    <target>", "Delete pending requests from <clientBlock>", "Remove opt-out <value>", "Remove node allocation of <node>", the controls of a node card: "Node
    actions for <name>", "Edit node <name>", "Edit overrides of <name>", "Cordon <name>", "Open details of <name>",
-   "Allocate scan to <name>", "Edit node allocation of <scan> on <name>", "Save node allocation of <scan>"), so tests
-   match these names by their canonical prefix.
+   "Allocate scan to <name>", "Edit node allocation of <scan> on <name>", "Save node allocation of <scan>", the row
+   actions of an export: "Download <format> export <id>", "Download links of parquet export <id>", "Delete <format>
+   export <id>"), so tests match these names by their canonical prefix.
 3. Non-interactive regions that tests assert on carry `data-testid`: `scan-progress`, `scan-stats`,
    `scan-health`, `condition-<type>`, `build-log`, `build-errors`, `test-run-log`, `analysis-slideover`,
    `secret-reveal`, `unpublished-badge`, `script-run-form`, `script-run-progress`, `script-run-error`,
    `script-run-result`, `script-run-outputs`, `script-run-log`, `script-run-dropped-lines`, `group-badge`,
    `personal-badge`, `editor-groups`, `editor-restart-notice`, `disclaimer-state`, `disclaimer-preview`,
-   `opt-out-enforcement`, `opt-out-request`, `node-canvas`, `node-metrics`. Table rows carry `data-row-id="<id>"` (analyses:
+   `opt-out-enforcement`, `opt-out-request`, `node-canvas`, `node-metrics`, `export-links-tunnel-hint`. Table rows carry `data-row-id="<id>"` (analyses:
    `data-row-id="<seq>"`, schema tables: the property path, query results: `seq`, `id` or `_id`, pending
    reasons: the reason); `UTable` cannot set row attributes, so `useTableRowIds` writes the attribute onto
    each rendered row. Tables of resources also bind that id as `get-row-id` (`tableRowId`, which they pass to
@@ -1773,6 +1813,12 @@ presigned URLs with forced `Content-Disposition`/`Content-Type` ([architecture](
     images of other hosts do not load there, because the `srcdoc` frame inherits the dashboard's policy (§13). The two admin pages are
     always in the sidebar for admins, independent of `SCANTOR_DISCLAIMER_URL`, because the opt-out list is enforced
     with or without a page; text that anonymous visitors wrote is shown as text only and never linkified.
+18. **A parquet export shows download links, not a download** (§5.13.6): its tables and files are many objects, which
+    wget, aria2c and `scantor exports download` fetch better than a browser, so the dialog shows copyable commands
+    with the export link instead of following presigned links. The links are a secret bound to the signed-in user:
+    the dialog reads them on every open and keeps them only while it is open, they never appear in a list,
+    representation or toast, and "Revoke links" sits next to them. Because they always name the public URL, the
+    dialog is available through the tunnel URL with a hint where the commands work, unlike the download buttons.
 
 ## 16. Backbone dependencies
 
@@ -1795,7 +1841,9 @@ member names); the list selectors `group`, `userId` and `mine`; `group` on the c
 ([api](api.md) §4.24, §4.25) with `previewDisclaimer` returning the rendered document, `revision` on
 `updateDisclaimer`, `confirm` and `confirmationRequired` on `approveOptOutRequest` and `createOptOut`,
 `deleteOptOutRequests?state=pending&clientBlock=`, `Node.info.optOut` and the resolver's `stats.optOutDomains`,
-`getInstanceInfo.disclaimer`, and the pending reason `optOutNotApplied`.
+`getInstanceInfo.disclaimer`, and the pending reason `optOutNotApplied`. For parquet exports: the format `parquet` of
+`exportScan` with the 409 `exportLimitReached`, `Export.parquet` (progress, files, the export manifest's presigned
+link) and the operations `getExportLinks` and `revokeExportLinks` ([api](api.md) §4.15).
 
 ## 17. Future extensions
 
@@ -1816,3 +1864,4 @@ member names); the list selectors `group`, `userId` and `mine`; `group` on the c
 | Additional languages and templates | wizard cards come from `listLanguages`, `listScaffolds` and `listTemplates`; no UI change. |
 | Scheduled scripts, script-run queue reasons | a schedule section on the script runs tab reusing `ScriptRunForm`; a reason line beside the `queued` badge. |
 | Downloads through the tunnel | the download buttons already depend only on `features.downloads`; an orchestrator route that streams the file would let the server switch it on for the tunnel origin. |
+| Reading parquet exports in the browser | the export links already serve every table part with byte ranges through presigned redirects; CORS on `/dl` and the file storage would let a duckdb-wasm page in the dialog query the tables without a download. |

@@ -25,7 +25,7 @@ interface LanguageRow {
 const languagesTable = JSON.parse(readFileSync(join(env.paths.repo, 'schemas', 'languages.json'), 'utf8')) as { languages: Record<string, LanguageRow> }
 const LANGUAGES = Object.keys(languagesTable.languages)
 const TEMPLATES = ['single', 'repeat', 'list', 'range', 'cidr', 'tranco', 'crux']
-const GUIDES = ['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes', 'responsible-scanning']
+const GUIDES = ['templates', 'manifest', 'errors-and-retries', 'cli', 'mcp', 'remote-nodes', 'exports', 'responsible-scanning']
 
 function templateResolves(name: string): boolean {
   const file = JSON.parse(readFileSync(join(env.paths.repo, 'schemas', 'templates', `${name}.json`), 'utf8')) as {

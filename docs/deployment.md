@@ -1344,8 +1344,9 @@ trusts cloudflared's `X-Forwarded-For` whenever the tunnel URL or the disclaimer
 Everything internal derives from `SCANTOR_SECRET` with
 `HKDF-SHA256(ikm = SCANTOR_SECRET, salt = "scantor-v1", info = <label>, L = 32)`
 ([architecture](architecture.md) §9). Labels: `better-auth`, `registry-signing`, `registry-push`,
-`worker-token`, `amqp`, `credentials`, `config-secrets`, `tools-cookie`, `editor-cookie`, `builtin-node`,
-`mongo-query`, and `registry-http` (this document: `REGISTRY_HTTP_SECRET`, written hex-encoded to
+`worker-token`, `script-run-token`, `export-link` (export link tokens and file seals, so rotating `SCANTOR_SECRET`
+invalidates every export link), `amqp`, `credentials`, `config-secrets`, `tools-cookie`, `editor-cookie`,
+`builtin-node`, `mongo-query`, and `registry-http` (this document: `REGISTRY_HTTP_SECRET`, written hex-encoded to
 `scantor-registry-auth/http-secret`).
 
 Secrets that third-party images consume directly cannot be derived, so they live in `.env`:
@@ -1434,6 +1435,7 @@ restart ([auth](auth.md)).
 | workers on the master | `SCANTOR_BUILTIN_NODE_MAX_WORKERS` | at most N workers share the master with the infrastructure |
 | builds | `SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_BUILD_TIMEOUT`, `SCANTOR_MAX_IMAGE_BYTES`, `SCANTOR_BUILD_CACHE_MAX_BYTES` | [tasks](tasks.md); bundle jobs share the build slots, one per space (a user's personal space or a group, [tasks](tasks.md) §9.11) |
 | bundles | `SCANTOR_BUNDLE_RETENTION_DAYS` | archives in RustFS under `bundles/` (one per revision, the whole task image gzip-compressed) expire by the TTL index and the `bundles/` lifecycle rule ([data model](data-model.md) §4.21, §9); they do not count toward `SCANTOR_USER_STORAGE_QUOTA_BYTES` |
+| parquet exports | `SCANTOR_EXPORT_PARQUET_WRITERS`, `SCANTOR_EXPORT_PARQUET_WRITER_MEMORY`, `SCANTOR_EXPORT_PARQUET_MAX_PER_SCAN`, `SCANTOR_EXPORT_PARQUET_PART_ROWS`, `SCANTOR_EXPORT_PARQUET_PART_FILES`, `SCANTOR_EXPORT_RETENTION_DAYS` | export writer subprocesses per orchestrator process (each with `GOMEMLIMIT` = the writer memory and two threads, one hour per part, reading the analyses included; export jobs per process are the writers + 4), parquet exports per scan, and the part bounds that cap the orchestrator's list buffers and wget's in-memory lists; tables and download lists live in RustFS under `exports/` until the retention (the scan's files are linked, not copied) and do not count toward `SCANTOR_USER_STORAGE_QUOTA_BYTES` ([data model](data-model.md) §8, [architecture](architecture.md) §11.12) |
 | test runs | `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_TEST_RUN_TIMEOUT` | [tasks](tasks.md) |
 | script runs | `SCANTOR_SCRIPT_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`, `SCANTOR_SCRIPT_RUN_TIMEOUT`, `SCANTOR_SCRIPT_RUN_MAX_CPUS`, `SCANTOR_SCRIPT_RUN_MAX_MEMORY`, `SCANTOR_SCRIPT_RUN_MAX_LOG_BYTES`, `SCANTOR_SCRIPT_RUN_MAX_OUTPUTS`, `SCANTOR_SCRIPT_RUN_MAX_OUTPUT_BYTES`, `SCANTOR_SCRIPT_RUN_RETENTION_DAYS` | [scripts](scripts.md) §13; `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` caps the runs of one space (a user's personal space or a group), whoever started them |
 | editors | `SCANTOR_EDITOR_MAX_RUNNING`, `SCANTOR_EDITOR_MEMORY_LIMIT`, `SCANTOR_EDITOR_CPUS`, `SCANTOR_EDITOR_PIDS_LIMIT`, `SCANTOR_EDITOR_IDLE_TIMEOUT` | [editor](editor.md) |
@@ -1455,6 +1457,18 @@ after `SCANTOR_SCRIPT_RUN_RETENTION_DAYS` (0 keeps them forever).
 | workers and storage per space | `maxWorkers` of the user for a personal space and of the group for a group space (both default to `SCANTOR_USER_MAX_WORKERS` when created), `SCANTOR_USER_STORAGE_QUOTA_BYTES` (measured per space: each user's personal space and each group space has the whole quota) | [nodes](nodes.md) §12.8, [api](api.md) |
 | service logs | `x-logging` (local driver, 20 MiB × 5 per service) | bounded |
 | worker logs | `SCANTOR_NODE_WORKER_LOG_MAX_SIZE` × `SCANTOR_NODE_WORKER_LOG_MAX_FILES` | bounded per worker |
+
+Sizing parquet exports: each active export writer needs up to `SCANTOR_EXPORT_PARQUET_WRITER_MEMORY` (a soft limit:
+row groups are bounded by input bytes) plus, in the orchestrator, about 50 MiB (a MongoDB batch and two upload
+buffers) and the part's download lists (about 1 KiB per listed file, `SCANTOR_EXPORT_PARQUET_PART_FILES` at most
+200 000), all inside the orchestrator container. Keep
+`SCANTOR_EXPORT_PARQUET_WRITERS × (SCANTOR_EXPORT_PARQUET_WRITER_MEMORY + about 50 MiB + about 1 KiB × SCANTOR_EXPORT_PARQUET_PART_FILES)`
+plus the orchestrator's normal use below `SCANTOR_ORCHESTRATOR_MEMORY_LIMIT`; a writer killed by the limit fails its
+part, which is retried, and the export's last error names the variable. A part has one hour, reading the analyses
+included, and stops reading after half of it at the end of a seq range; the `export` job kind runs
+`SCANTOR_EXPORT_PARQUET_WRITERS` + 4 jobs per process, so JSONL and CSV exports keep 4 while every writer is busy. The JSON encoding of the rows runs on the orchestrator's event loop, as for
+JSONL exports, so raise `SCANTOR_EXPORT_PARQUET_WRITERS` with care: more writers finish more exports at once but load
+the process that also serves the API.
 
 Size the master for MongoDB cache + RabbitMQ watermark + orchestrator + builds + 2 workers + editors.
 16 GB RAM and 4 vCPUs are a reasonable minimum for small teams. Keep at least 50 GB free disk for images,
@@ -1589,7 +1603,7 @@ gets 421 ([auth](auth.md) §4.5).
 
 | Through the tunnel URL | Only at the public URL or on the internal network |
 |---|---|
-| the web UI, sign-in with a password or a passkey, the REST API, the CLI (`SCANTOR_URL=<tunnel URL>`), the MCP server with OAuth or API keys, uploads (`/api/uploads`, task and script folders), inline file reads (`read_analysis_file`, the file viewers), workspace downloads, creating exports and bundles, the test-run stream, `scantor dev run --remote` (without its file downloads) | the browser editor; downloads through presigned S3 URLs (files of analyses and test runs, exports, revision sources, bundles, script-run sources and outputs; the UI disables these buttons, and `scantor dev run --remote` skips the test run's files with a warning that names the public URL); the admin tools; `docker push`/`pull` against the registry; the APIs of nodes, workers and script-run containers. `/api/editor/*`, `/api/tools/*`, `/api/registry/*`, `/api/node/*`, `/api/runtime/*` and `/api/script-runtime/*` answer 404 `notFound` through the tunnel. |
+| the web UI, sign-in with a password or a passkey, the REST API, the CLI (`SCANTOR_URL=<tunnel URL>`), the MCP server with OAuth or API keys, uploads (`/api/uploads`, task and script folders), inline file reads (`read_analysis_file`, the file viewers), workspace downloads, creating exports and bundles, fetching and revoking the export links of parquet exports (the "Download links" dialog, `scantor exports links`; the links name the public URL), the test-run stream, `scantor dev run --remote` (without its file downloads) | the browser editor; downloads through presigned S3 URLs (files of analyses and test runs, exports, revision sources, bundles, script-run sources and outputs; the UI disables these buttons, and `scantor dev run --remote` skips the test run's files with a warning that names the public URL); the export links themselves (`/dl/*`, used by wget, aria2c and `scantor exports download`), which need the public URL and the S3 public URL their redirects lead to; the admin tools; `docker push`/`pull` against the registry; the APIs of nodes, workers and script-run containers. `/api/editor/*`, `/api/tools/*`, `/api/registry/*`, `/api/node/*`, `/api/runtime/*`, `/api/script-runtime/*` and `/dl/*` answer 404 `notFound` through the tunnel. |
 
 - **Sessions and passkeys** are per origin. The session cookie is host-only, so browsers keep the sessions apart
   and users sign in separately on the tunnel URL (the server itself accepts a session on either origin when a
@@ -1787,7 +1801,7 @@ table is the complete metric catalogue; other documents ([queue](queue.md) §6.1
 | `scantor_editors` | gauge | `state` | editor containers |
 | `scantor_helpers_running` | gauge | – | workspace helpers in flight |
 | `scantor_helper_duration_seconds` | histogram | `op`, `outcome` | workspace helper runs |
-| `scantor_http_requests_total` | counter | `method`, `route` (route pattern, never the raw path), `status` | API traffic |
+| `scantor_http_requests_total` | counter | `method`, `route` (route pattern, never the raw path; every export link request is `/dl/*`), `status` | API, MCP, discovery and export link traffic |
 | `scantor_http_request_duration_seconds` | histogram | `method`, `route` | API latency |
 | `scantor_registry_gc_last_success_timestamp_seconds` | gauge | – | registry GC (§14.1) |
 
@@ -1819,6 +1833,14 @@ monitoring profile scrapes them. RabbitMQ runs without its Prometheus plugin (§
 - The metrics helper logs nothing but its samples, one JSON line every 2 s, to Docker's `local` driver (1 MiB × 2
   files), where the node daemon reads them ([nodes](nodes.md) §6.13.2); `docker logs --tail 1 scantor-metrics-<nodeId>`
   shows the newest. The node daemon logs its problems with the node metrics once per change.
+- The orchestrator writes one access line per API, MCP, discovery and export link request. Export link lines
+  (`/dl/*`) carry `exportId` and `linkUserId` (the user the link belongs to) once its token verified, show the path
+  with the token redacted (`sdl_***`), and are `debug` for successes and 429 answers (a download sends one request per
+  file) and `info` for 404, 410 and the other errors; issuing and revoking links logs `export links issued` and
+  `export links revoked` with the export, the scan and the user, never the link ([api](api.md) §9).
+- Traefik's access log (`SCANTOR_TRAEFIK_ACCESS_LOG`) records request paths as they are, so with it on it holds the
+  export link tokens of every `/dl` request through Traefik: keep it off, or as private as `.env`
+  ([security](security.md) R42).
 - `/api/health` (public) reports the component status for load balancers and uptime checks.
 
 ## 14. Maintenance recipes

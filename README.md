@@ -44,7 +44,9 @@ Python scripts.
 - **Robust execution**: retries with backoff, per-analysis timeouts, crash recovery, a circuit breaker
   that pauses failing scans, and conditions that explain why a scan is not progressing.
 - **Results**: typed results with file attachments, MongoDB queries and aggregations over a scan's
-  analyses, JSONL and CSV exports.
+  analyses, JSONL, CSV and Parquet exports. A parquet export holds typed tables for DuckDB, Polars or pandas and
+  download lists of the files of its analyses, which one wget, aria2c or `scantor exports download` command
+  fetches.
 - **Scripts**: evaluate the results and files of your scans with Python scripts that run on the master,
   edited like tasks but without revisions. A script streams typed analyses, reads their files in
   parallel threads and processes, stores output files such as CSV reports and returns a summary. Runs
@@ -470,12 +472,19 @@ scantor analyses aggregate <scan> --pipeline '[{"$group": {"_id": "$status", "n"
 scantor files get <scanId>-<seq> <file id>
 scantor export <scan> --format csv --fields seq,config,result --file results.csv
 scantor export <scan> --background --file results.jsonl   # large scans
+scantor export <scan> --format parquet --wait             # typed tables and download lists
+scantor exports download <export> --files                 # the tables and every file, verified
 ```
 
 Queries and aggregations are MongoDB filters and pipelines over the analyses of one scan; operators that
 run code or read other data are rejected. Exports are JSONL or CSV, optionally filtered and limited to
-some fields; background exports appear on the scan's **Exports** tab and in `scantor exports list`. The
-REST API is described at `<your scantor URL>/api/docs`.
+some fields, or Parquet; background exports appear on the scan's **Exports** tab and in `scantor exports list`.
+A parquet export types the config and result columns from the task's schemas, links the scan's files instead of
+copying them and comes with an export manifest and checksums. Its **Download links** dialog (or
+`scantor exports links`) shows one-line wget and aria2c commands that download the tables and every file to
+`files/<seq>/<fileId>/<safeName>`, resume when run again and verify with `sha256sum -c`; the link inside is a secret
+bound to you. The [exports guide](docs/guide/exports.md) covers the tables, the downloads and reading them with
+DuckDB, Polars or pandas. The REST API is described at `<your scantor URL>/api/docs`.
 
 ## Evaluating results with scripts
 
@@ -649,4 +658,5 @@ MCP clients.
 | [MCP](docs/guide/mcp.md) | connect agents |
 | [Remote nodes](docs/guide/remote-nodes.md) | add Docker hosts as nodes |
 | [Bundles](docs/guide/bundles.md) | run a revision anywhere with only Docker |
+| [Exports](docs/guide/exports.md) | export results as JSONL, CSV or Parquet and download a scan's files |
 | [Responsible scanning](docs/guide/responsible-scanning.md) | publish a disclaimer page, review opt-out requests and enforce the opt-out list |

@@ -195,6 +195,20 @@ the concept; a docs/UI string test enforces a curated subset of them ([testing](
 | **opt-out table** | The nftables table `inet scantor_optout` that every node daemon's netpol helper installs on its worker bridges; it rejects packets from workers to the blocklist's prefixes ([nodes](nodes.md) §9.3). | firewall rule, deny chain |
 | **enforcement mode** | `SCANTOR_OPT_OUT_ENFORCEMENT`: `strict` (placement uses only nodes that enforce the required revision, daemons start worker containers only once their table covers it, test runs wait for the built-in node) or `bestEffort` (nodes that cannot enforce still get workers; the dashboard warns). | — |
 
+### 2.9 Exports
+
+| Term | Definition | Not |
+|---|---|---|
+| **export** | A rendering of a scan's selected analyses made by the `export` job: one JSONL or CSV file, or a parquet export. Lives in its scan's space; expires `SCANTOR_EXPORT_RETENTION_DAYS` after its creation. | dump, snapshot, dataset, bundle, package, artifact |
+| **parquet export** | An export of format `parquet`: the export tables in parts, the export manifest, `SHA256SUMS`, the index lists and the download lists under its prefix `exports/<scanId>/<exportId>/`. It links the scan's files and never copies them (§11.12, D33). | archive, package, dataset |
+| **export table** | `analyses` (one row per analysis) or `files` (one row per file of those analyses): typed Parquet whose `config` and `result` columns come from the revision's schemas ([data model](data-model.md) §4.14.1, §4.14.2). | dataset, dump |
+| **part** | One seq range of both export tables (`tables/<table>/part-<n5>-<writeId>.parquet`) with its download lists, written by one export writer run and committed as a whole. | shard, chunk, batch |
+| **export writer** | The hidden subprocess `scantor exports write-parquet` that writes the two table files of one part from masked row lines (`internal/exporttables`, the only importer of parquet-go). | exporter, converter |
+| **export manifest** | `manifest.json` of a parquet export: the selection and its completeness, a masked snapshot of the scan, the schemas, the layout, the column tree and every part and list with its size and SHA-256 (`schemas/export-manifest.schema.json`). | "manifest" alone (that is `scantor.yaml`), index |
+| **download list** | `index.txt`, `index.aria2` and the per-part `lists/files-<n5>-<writeId>.{txt,aria2,sha256}`: paths relative to an export link, without any secret, for wget, aria2c and `sha256sum -c`. | file list, URL list, manifest |
+| **export link** | `<SCANTOR_PUBLIC_URL>/dl/<exportId>/sdl_<token>/`: the per-user secret base URL of a ready parquet export, returned only by `getExportLinks`. A bearer credential: whoever holds it downloads the export and every file it lists while the export is ready and unexpired, its links were not revoked and its user can still read the scan. | share link, public link, signed URL, presigned URL (S3's), capability (MCP's), grant |
+| **file seal** | The 44-character path segment below an export link that proves one file belongs to the export's selection; minted only by the export job, carried in the download lists, not secret. | token, signature |
+
 ## 3. System overview
 
 ```
@@ -241,8 +255,8 @@ until a shared store exists (§14), so they run in one process. Everything below
 | **auth** | `api` | better-auth (`/api/auth/*`, Mongo adapter, admin, passkey, api-key, jwt, mcp, cimd plugins; one instance per configured origin, public URL and tunnel URL, [auth](auth.md) §2.2) plus one global middleware that resolves the typed principal for every request and enforces route prefixes, the operation registry built from the runtime OpenAPI document (deny by default), scopes, bans, CSRF origin checks and body caps ([auth](auth.md) §5). A user principal carries the user's group memberships, read fresh for every request and never cached (a failed read is 503 `unavailable`, never 401). | better-auth collections, `groups` |
 | **ingestor** | `ingestor` | Consumes `scantor.results.ingest` (results and attempt events) and `scantor.dead.ingest` (dead-lettered analyses and poison results). Guarded upserts, duplicate handling, live counters, rate window, circuit breaker, completion trigger ([queue](queue.md)). | `analyses`, `scans`, `events` |
 | **reconciler** | `reconciler` | Level-triggered loops (10 s tick + change streams, under `locks`): scan topology ensure/remove, `creating → running`, placement and node assignment revisions, node offline detection and lost workers, scheduler supervision and epochs, periodic recount and completion, stall detection and gap fill, scan conditions, boot sweeps (orphan RabbitMQ users and queues, orphan helper/test-run/build/editor containers), GC (draft images after `SCANTOR_DRAFT_IMAGE_RETENTION`, leftover `scantor-bundle/*` tags of stopped bundle steps, tombstones, registry garbage collection every `SCANTOR_REGISTRY_GC_INTERVAL` under the `registryGc` lock, [deployment](deployment.md) §14.1; the tasks GC also finishes or rolls back interrupted task moves, §11.10), editor reaper (idle timeout, editor-key expiry, and mounted groups the user is no longer a member of). | `scans`, `workers`, `nodes`, `editors`, `locks` |
-| **jobs runner** | `api` (kinds `revisionBuild`, `testRun`, `scriptRun`, `bundle`) and `reconciler` (kinds `scanDelete`, `scanRetryFailed`, `export`, `taskDelete`, `scriptDelete`, `userPurge`, `groupDelete`, `notification`, `optOutRefresh`, `optOutPreview`) | Claims queued jobs with a lease, executes them with a resumable cursor, retries with backoff, enforces per-kind concurrency (`SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY`) and a per-space cap where a kind defines one (`scriptRun`: `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`; `export`: `SCANTOR_USER_MAX_CONCURRENT_QUERIES`; one `bundle` job), keyed by the job's space, so the jobs of one group space share the cap whoever started them. | `jobs` |
-| **task-pipeline driver** | `api` (the publish request, `revisionBuild` / `testRun` jobs) | Stores the revision snapshot from a workspace helper in S3 synchronously at publish (§11.1 step 6); streams the stored snapshot (`revisionBuild`) or a live helper snapshot (`testRun`) into `scantor task build` (spawned as a subprocess of the orchestrator, talking to the host Docker daemon), stores NDJSON build events as the build log, records structured errors and the describe output. Drives `scantor script build` for script runs the same way, and `scantor task bundle` for bundles (the `bundle` job, §11.8), streaming the archive from fd 3 into S3. Never uses dockerode for builds. | `revisions`, `testRuns`, `scriptRuns`, `bundles`, S3 `snapshots/`, `build-logs/`, `script-runs/`, `bundles/` |
+| **jobs runner** | `api` (kinds `revisionBuild`, `testRun`, `scriptRun`, `bundle`) and `reconciler` (kinds `scanDelete`, `scanRetryFailed`, `export`, `taskDelete`, `scriptDelete`, `userPurge`, `groupDelete`, `notification`, `optOutRefresh`, `optOutPreview`) | Claims queued jobs with a lease, executes them with a resumable cursor, retries with backoff, enforces per-kind concurrency (`SCANTOR_BUILD_CONCURRENCY`, `SCANTOR_TEST_RUN_CONCURRENCY`, `SCANTOR_SCRIPT_RUN_CONCURRENCY`) and a per-space cap where a kind defines one (`scriptRun`: `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER`; `export`: `SCANTOR_USER_MAX_CONCURRENT_QUERIES`; one `bundle` job), keyed by the job's space, so the jobs of one group space share the cap whoever started them. Parquet exports also need one of `SCANTOR_EXPORT_PARQUET_WRITERS` export writer slots per part; a job that finds none saves its cursor, keeps its place in a FIFO and defers itself, so it never holds a slot of its kind while it waits, and the `export` kind runs `SCANTOR_EXPORT_PARQUET_WRITERS` + 4 jobs per process (§11.12). | `jobs` |
+| **task-pipeline driver** | `api` (the publish request, `revisionBuild` / `testRun` jobs) | Stores the revision snapshot from a workspace helper in S3 synchronously at publish (§11.1 step 6); streams the stored snapshot (`revisionBuild`) or a live helper snapshot (`testRun`) into `scantor task build` (spawned as a subprocess of the orchestrator, talking to the host Docker daemon), stores NDJSON build events as the build log, records structured errors and the describe output. Drives `scantor script build` for script runs the same way, and `scantor task bundle` for bundles (the `bundle` job, §11.8), streaming the archive from fd 3 into S3. The `export` job (reconciler) drives the export writer `scantor exports write-parquet` with the same runner, once per part of a parquet export: masked row lines on stdin, the analyses part on fd 3 and the files part on fd 4, both streamed into S3 (§11.12). Never uses dockerode for builds. | `revisions`, `testRuns`, `scriptRuns`, `bundles`, `exports`, S3 `snapshots/`, `build-logs/`, `script-runs/`, `bundles/`, `exports/` |
 | **workspace helper runner** | `api` | Starts throwaway helper containers (`scantor workspace <op>`, ops in §4.2) as uid 1000:1000 with one space's workspace subpath only (`<userId>` or `groups/<groupId>`; `services/helpers/space.ts` is the only mapping from a document's space to it), `--network none` (git ops: `scantor-egress`), read-only rootfs, `--cap-drop ALL`, pids/memory/time limits (`SCANTOR_HELPER_PIDS_LIMIT`, `SCANTOR_HELPER_MEMORY_LIMIT`, `SCANTOR_HELPER_TIMEOUT`), at most `SCANTOR_HELPER_CONCURRENCY` at once and `SCANTOR_HELPER_CONCURRENCY_PER_USER` per acting user (across the personal and group workspaces), a per-space read/write lock, managed labels; moves data over stdin/stdout only. Exceptions: `prepare` (root, §7), `init`/`purge` (whole volumes, §7), `move` (the whole `scantor-workspaces` volume under the exclusive locks of both spaces, §11.10) and `list`/`read --archive`, which read a revision snapshot from stdin and mount no volume ([editor](editor.md) §9). | volumes `scantor-workspaces`, `scantor-editor-home` |
 | **editor manager** | `api` | Starts, idles out and stops per-user editor containers, each mounting the user's personal workspace and the group workspaces of the user's groups at its start, and stops an editor at once when its user leaves a mounted group or the group is deleted (the `editor` membership hook, stop reason `groupsChanged`); serves the editor origin on a **dedicated HTTP listener on container port 3001** that accepts only the `SCANTOR_EDITOR_URL` host (421 otherwise) and relays HTTP and WebSocket bytes to the user's code-server unix socket; mints a new per-user `editor` API key (`sk_scantor_editor_…`, lifetime `SCANTOR_EDITOR_API_KEY_TTL`) at every editor start and revokes it at every stop (the reaper stops an editor 5 minutes before `editors.apiKeyExpiresAt`); one-time-code cookie handoff ([editor](editor.md) §6–§8). | `editors`, better-auth `apikey` |
 | **registry token server** | `api` | `/api/registry/token` (GET+Basic and POST form flows), ES256 JWTs from an HKDF-derived key; writes the public JWKS file and the registry HTTP secret the registry reads; grants nodes `pull` only on repositories of their current assignments and the orchestrator credential `pull`/`push`/`delete` on `tasks/*` plus catalog ([nodes](nodes.md) §10, [api](api.md) §6). | `nodes`, `workers` |
@@ -251,6 +265,7 @@ until a shared store exists (§14), so they run in one process. Everything below
 | **script runner** | `api` (job `scriptRun`, the script runtime API) and `reconciler` (job `scriptDelete`, component task `scripts-gc` under the `scriptsGc` lock) | Snapshots a script folder at run start, builds it (`scantor script build`), runs it in one hardened container `scantor-s-<id>` on the internal network `scantor-scripts` with the runtime injected, follows its log into `scriptRunLogs`, adopts the container after an orchestrator restart, enforces the timeout, serves `/api/script-runtime/*` (analysis streams, file URLs, progress, checkpoints, outputs, the outcome) and garbage-collects stale runs, orphan containers, old images and expired runs, and settles interrupted script moves (§11.7, [scripts](scripts.md)). | `scripts`, `scriptRuns`, `scriptRunLogs`, S3 `script-runs/` |
 | **disclaimer listener** | `api` | Serves the disclaimer page on a **dedicated `node:http` listener on container port 3002**, started only while `SCANTOR_DISCLAIMER_URL` is set: it answers only the disclaimer URL's host name (421 otherwise), `GET`/`HEAD /` (the page rendered from the disclaimer content, cached per revision) and `POST /opt-out` (the opt-out form: urlencoded, at most 64 KiB, request-origin checks, refusal of `scantor-sandbox` peers, a honeypot, per-client-network limits), and 404 for every other path; no `/api`, `/mcp` or `/_nuxt` (§11.11, [security](security.md) §6.26). The admin routes `/api/disclaimer` edit the disclaimer content. | `meta` (`disclaimer`), `optOutRequests` |
 | **opt-out refresh** | `reconciler` (component task `opt-out-refresh` under the `optOutRefresh` lock; jobs `optOutRefresh`, `optOutPreview`) and `api` (routes `/api/opt-outs`, `/api/opt-out-requests`, `/api/node/opt-out`) | The opt-out list and its blocklist (§11.11): admin routes to review opt-out requests and to change opt-outs; a 15 s loop that creates the `optOutRefresh` job daily, after every change and for pending or failed resolutions, and the `optOutPreview` job for pending requests without previews; the refresh job resolves domains (A, AAAA) and expands AS numbers (RIPEstat) without ever shrinking on one observation, compiles the blocklist (aggregated, capped by exclusion, minus the master's own addresses), and wakes every node's assignments long-poll on a new revision; the preview job computes the previews of pending requests within a fixed budget. Delivers the blocklist descriptor in the assignments and the full list at `/api/node/opt-out`, and gates placement and test runs on the nodes' reports in strict mode ([nodes](nodes.md) §9, §12). | `optOuts`, `optOutRequests`, `meta` (`optOutBlocklist`), `jobs`, `nodes` |
+| **export links** | `api` (route `/dl/*`, operations `getExportLinks`, `revokeExportLinks`) | Serves the export links of parquet exports outside `/api` (no principal, no OpenAPI entry): `/dl` verifies the link token and the file seal before any database read (404 for anything malformed or forged), decides access at request time with a 5 s cache (410 `exportGone` once the export, its epoch or the user's access is gone), limits failures per client network (429), and answers an empty-body 302 to a fresh 10-minute presigned GET or HEAD on `SCANTOR_S3_PUBLIC_URL`, so the bytes go from RustFS to the client. Refused through the tunnel (§11.12, [api](api.md) §9). | `exports`, `scans`, `groups`, the user cache |
 | **metrics** | `api` | `/api/metrics` in Prometheus text format (admin principal, typically an admin API key): scans by state, queue ready/unacked/delayed per scan, ingest rate and lag, workers by state, node heartbeat age, RabbitMQ alarms, jobs by kind/state, HTTP requests, opt-out requests and opt-outs, opt-out form submissions and the nodes that enforce the opt-out list ([deployment](deployment.md)). | in-memory + RabbitMQ management API |
 
 Orchestrator boot order (the process exits non-zero on any failure before step 7):
@@ -335,15 +350,17 @@ One static Go binary (`CGO_ENABLED=0`, module `github.com/lonetis/scantor`, `cmd
 the image `ghcr.io/lonetis/scantor` (plus `git`), bundled into the orchestrator image, released as native
 binaries (darwin/linux × amd64/arm64), and injected into every container that needs the runtime. The node
 resolver's DNS code (the zdns library, imported only by `internal/resolver`) is part of the same binary, which
-costs about 5 MB in every injection and bundle ([development](development.md) §11; D26).
+costs about 5 MB in every injection and bundle ([development](development.md) §11; D26), and so is the export
+writer's Parquet code (parquet-go, imported only by `internal/exporttables`), about 6 MB more (D33).
 
 | Role | Command | Who runs it | Where it runs |
 |---|---|---|---|
-| CLI | `scantor <command>` (`init`, `validate`, `dev run`, `dev debug`, `push`, `tasks …`, `revisions …`, `scripts …`, `scans …`, `analyses …`, `export`, `exports …`, `files get`, `uploads …`, `credentials …`, `groups …`, `jobs …`, `nodes …`, `disclaimer get \| set \| preview`, `opt-outs list \| get \| create \| update \| delete \| check \| blocklist \| refresh \| export \| import`, `opt-outs requests list \| get \| approve \| reject \| delete`, `templates list \| estimate`, `whoami`, `instance`, `version`) | users, CI, agents | host (native binary or docker shim `scantor.sh`), editor container |
+| CLI | `scantor <command>` (`init`, `validate`, `dev run`, `dev debug`, `push`, `tasks …`, `revisions …`, `scripts …`, `scans …`, `analyses …`, `export`, `exports list \| get \| delete \| links \| revoke-links \| download`, `files get`, `uploads …`, `credentials …`, `groups …`, `jobs …`, `nodes …`, `disclaimer get \| set \| preview`, `opt-outs list \| get \| create \| update \| delete \| check \| blocklist \| refresh \| export \| import`, `opt-outs requests list \| get \| approve \| reject \| delete`, `templates list \| estimate`, `whoami`, `instance`, `version`) | users, CI, agents | host (native binary or docker shim `scantor.sh`), editor container |
 | node daemon | `scantor node` (`node healthcheck`; hidden: `node netpol-apply` of the netpol helper, which applies the egress deny chain and the opt-out table from one JSON document on stdin, [nodes](nodes.md) §9; `node resolver serve \| healthcheck \| probe` of the node resolver, [nodes](nodes.md) §6.11; `node metrics serve \| healthcheck` of the metrics helper, [nodes](nodes.md) §6.13) | operators; the daemon starts its netpol helper, node resolver, resolver probe and metrics helper itself | built-in node service on the master; `docker run … ghcr.io/lonetis/scantor node` on remote nodes; the hidden commands in containers of the daemon's own image |
 | runtime | `scantor runtime` (hidden; modes `worker`, `local`, `describe`, `check`, `script`, `bundle`) | node daemon (workers), task pipeline (describe/check), CLI `dev run` and test runs (local), `scriptRun` job (script); `bundle` is the entrypoint of bundle images, the one runtime command users start themselves (through `docker run`, §11.8) | inside task and script-run containers at `/scantor/scantor`; baked into bundle images at the same path |
 | task pipeline | `scantor task pack \| check-static \| build \| bundle` (hidden; NDJSON events, structured errors `{phase, file?, line?, message}`; `bundle` derives the bundle image of a revision image and writes its archive to a file descriptor, [tasks](tasks.md) §9.11) | orchestrator (subprocess; `bundle` only from the `bundle` job), CLI `validate`/`push`/`dev run` | orchestrator container; user host |
 | script pipeline | `scantor script build` (hidden; pack → static → build of a script folder, same events and exit codes, never pushed; [scripts](scripts.md) §4) | orchestrator (subprocess of the `scriptRun` job) | orchestrator container |
+| export writer | `scantor exports write-parquet - --output-fd 3 --files-fd 4 --events ndjson` (hidden; stdin: a header line validated against `schemas/export-writer.schema.json`, then one masked row per line; fd 3: the analyses part, fd 4: the files part; NDJSON events with a final `result`; exit 0, 2 for invalid input, 3 for a platform error; [data model](data-model.md) §4.14.1) | orchestrator (subprocess of the `export` job, one run per part of a parquet export, §11.12) | orchestrator container |
 | workspace helpers | `scantor workspace` (hidden) `prepare \| init \| purge \| move \| list \| read \| write-files \| delete-files \| scaffold \| extract \| git-clone \| git-pull \| commit \| discard \| snapshot` (`list` and `read` also with `--archive`: a tar.gz on stdin, no volume, used for revision snapshots). `init` and `purge` select one space with `--user <id>` or `--group <id>`; `move --from <space> --to <space>` (`user:<id>` or `group:<id>`) renames one task or script folder from one space's workspace into another's. `extract` and `git-*` stage into the space's `.scantor-staging/<id>`; `commit` replaces a task folder atomically from staging ([editor](editor.md) §9). Folder operations address a task (`--task <name>`) or a script (`--script <name>`, folder `.scripts/<name>`); `extract --kind task\|script` | workspace helper runner | throwaway helper containers (scantor image) |
 | template tools | `scantor templates list \| estimate` | orchestrator (scan-size estimate), CLI | orchestrator container; user host |
 | hidden developer commands | `scantor conformance` (plus `scantor conformance exec` inside the fixture container, [protocol](protocol.md) §12) and `scantor docs cli` (regenerates `docs/guide/cli.md`, also refreshes the guides' snippet includes); not shown in `--help` | `just test-conformance`, `just docs` | containers started by `just`; `conformance exec` inside the conformance fixture containers |
@@ -523,14 +540,14 @@ Flat layout; Go module at the repo root.
 ├── orchestrator/               Nuxt 4 + Nuxt UI 4 app
 │   ├── app/                    UI (pages, components, composables)
 │   ├── server/api/             REST routes, one file per method
-│   ├── server/routes/          /mcp, /.well-known/*
+│   ├── server/routes/          /mcp, /.well-known/*, dl/[...path].ts (/dl, the export links, §11.12)
 │   ├── server/middleware/      request id, client IP and tunnel classification, security headers, refused tunnel
 │   │                           prefixes, body caps, principal resolution
 │   ├── server/plugins/         00.boot (foundation boot steps, §4.1), 10.components, 20–89 domain plugins (their
 │   │                           boot steps and component tasks; 20.editor-listener on port 3001, 22.disclaimer on
 │   │                           port 3002, 25.groups, 30.tasks, 35.scripts, 36.bundles, 40.scans, 45.opt-outs,
-│   │                           50.results, 60.nodes, 70.editor, 80.notifications), 99.start (runs the boot, starts
-│   │                           SCANTOR_COMPONENTS), csp.ts (CSP render hook, [ui](ui.md) §13)
+│   │                           50.results, 52.export-links, 60.nodes, 70.editor, 80.notifications), 99.start (runs
+│   │                           the boot, starts SCANTOR_COMPONENTS), csp.ts (CSP render hook, [ui](ui.md) §13)
 │   ├── server/services/        domain logic per area: scans, tasks, revisions, test-runs, analyses, exports,
 │   │                           ingestor, reconciler, placement, nodes, runtime, registry, jobs, pipeline, helpers,
 │   │                           editor, tools, query, metrics, mcp, notifications, scripts, script-runs,
@@ -700,7 +717,8 @@ reachable.
 | From ↓ / to → | orchestrator HTTP | mongo | rabbitmq AMQP | rabbitmq mgmt | rustfs S3 | registry | host Docker | internet |
 |---|---|---|---|---|---|---|---|---|
 | browser / CLI / MCP | public URL, user principal | – (opt-in TCP route, read-only user) | – | admin tools only | presigned GET only (public URL) | – | – | – |
-| browser / CLI / MCP through the tunnel URL | tunnel URL (Cloudflare → `cloudflared`), user principal; machine, editor and tools prefixes 404 (§11.9) | – | – | – | – (presigned URLs point at the public S3 URL) | – | – | – |
+| browser / CLI / MCP through the tunnel URL | tunnel URL (Cloudflare → `cloudflared`), user principal; machine, editor and tools prefixes and the export links (`/dl`) 404 (§11.9) | – | – | – | – (presigned URLs point at the public S3 URL) | – | – | – |
+| download tool with an export link (wget, aria2c, `scantor exports download`) | public URL, `/dl/*` only, no principal: the link authenticates itself (§11.12) | – | – | – | presigned GET or HEAD the `/dl` redirect names (public S3 URL) | – | – | – |
 | cloudflared | `orchestrator:3000` (forwards tunnel requests; no principal of its own) and `orchestrator:3002` (the disclaimer page) | – | – | – | – | – | – | outbound to Cloudflare |
 | anonymous visitor | the disclaimer listener only (`orchestrator:3002` through Traefik's `disclaimer.<SCANTOR_DOMAIN>`, the tunnel or `SCANTOR_DISCLAIMER_PORT`): `GET /`, `POST /opt-out`; no principal | – | – | – | – | – | – | – |
 | orchestrator | – | cred (app user + `scantor_query`) | cred (admin) | cred (admin) | cred (root keys) | cred (orchestrator credential) | socket | yes |
@@ -822,6 +840,9 @@ column, and the registry token realm, node join commands, the setup link and not
 the internal profile: `SCANTOR_INTERNAL_URL` and presigned URLs of `SCANTOR_S3_INTERNAL_URL` ([scripts](scripts.md) §9).
 The disclaimer URL is handed to task code unchanged on every profile (bootstrap `disclaimer`, §11.11): it names the
 master's public page for the operators of scanned hosts and is never an endpoint that nodes or workers call.
+Export links always name `SCANTOR_PUBLIC_URL`, also when `getExportLinks` answers a tunnel request (`/dl` is refused
+through the tunnel), and every `/dl` answer redirects to a presigned URL of `SCANTOR_S3_PUBLIC_URL`, so a download tool
+needs both; the redirect target's origin is `ExportLinks.filesOrigin`, which clients may pin (§11.12).
 
 ## 9. Identity, credentials and key derivation
 
@@ -839,6 +860,7 @@ Summary; the full model is in [auth](auth.md) and [security](security.md).
 | tools | cookie `scantor_tools` (HS256 JWT, `Domain=SCANTOR_DOMAIN`) | `/api/tools/forward-auth` | nothing |
 | setup | header `X-Scantor-Setup-Token: sst_…` | `/api/setup/*` mutations | memory (regenerated per boot) |
 | editor | cookie `scantor_editor=v1.<userId>.<editorStartedAtMs>.<expiresAtMs>.<mac>` (host-only on the editor origin, 12 h, bound to `editors.startedAt`, [editor](editor.md) §8.4), obtained with a single-use one-time code `sec_` + base64url(32 random bytes), valid 60 s | editor listener only | nothing (HMAC-signed); one-time codes in memory |
+| export link (no principal) | the path segment `sdl_<48 base64url>` of `/dl/<exportId>/…`, naming its user and link epoch under a 128-bit MAC (§11.12) | `/dl/*` only; never on `/api/*` | nothing (HMAC-derived, minted per `getExportLinks` call); the epoch on the export (`linkEpoch`) |
 
 MCP OAuth access tokens are never accepted on `/api/*`; requests to `/api/auth/*` that carry an API key are
 rejected with 401, so a key can never become a better-auth session ([auth](auth.md) §5.2).
@@ -855,6 +877,7 @@ TS (orchestrator) and Go (`internal/keys`) implement exactly this function.
 | `registry-http` | `REGISTRY_HTTP_SECRET` of the registry (hex), written to `scantor-registry-auth/http-secret` and exported by the registry's wrapper entrypoint |
 | `worker-token` | `swt_<workerId>.base64url(HMAC-SHA256(key, workerId + "\n" + scanId + "\n" + role + "\n" + nodeId))` |
 | `script-run-token` | `ssr_<scriptRunId>.base64url(HMAC-SHA256(key, scriptRunId + "\n" + scriptId + "\n" + userId))` |
+| `export-link` | export link tokens `sdl_` + base64url(userId (16 bytes) ‖ epoch (uint32 big-endian) ‖ the first 16 bytes of HMAC-SHA256(key, `"export-link/v1\n" + exportId + "\n" + userId + "\n" + epoch`)); a token minted with admin power (by a principal with `isAdmin`) MACs `"export-link-admin/v1\n" + …` instead, with the same grammar, so the token records the minting principal's admin power; and file seals base64url(executionId (16 bytes)) ‖ base64url(the first 16 bytes of HMAC-SHA256(key, `"export-file/v1\n" + exportId + "\n" + seq + "\n" + executionId + "\n" + fileId + "\n" + safeName`)) (§11.12) |
 | `amqp` | per-scan RabbitMQ password `base64url(HMAC-SHA256(key, scanId))` |
 | `credentials` | AES-256-GCM encryption of git credentials and ntfy access tokens |
 | `config-secrets` | AES-256-GCM encryption of `writeOnly` task/scan config values and of script-run secrets (AAD `scriptRuns:<id>:secrets`) |
@@ -869,8 +892,10 @@ TS (`server/utils/keys.ts`) and Go (`internal/keys`) are tested against the shar
 
 Changing `SCANTOR_SECRET` invalidates sessions, MCP OAuth tokens (undecryptable `jwks` keys are deleted at
 boot), worker tokens, script-run tokens, the registry signing key and HTTP secret (restart the registry), the tools and editor
-cookies, the built-in node token and every encrypted git credential, ntfy access token, config secret and script-run
-secret (API keys and node tokens are stored as hashes and survive); it is a disaster-recovery operation ([security](security.md) §10).
+cookies, the built-in node token, every export link and the file seals in the download lists of existing parquet
+exports (their files answer 404 at `/dl` until the export is created again), and every encrypted git credential, ntfy
+access token, config secret and script-run secret (API keys and node tokens are stored as hashes and survive); it is a
+disaster-recovery operation ([security](security.md) §10).
 
 ## 10. Configuration conventions
 
@@ -911,6 +936,7 @@ secret (API keys and node tokens are stored as hashes and survive); it is a disa
 | CLI | credentials `SCANTOR_URL`, `SCANTOR_TOKEN` (the only credential source: no login command, no credentials file); `SCANTOR_CA_CERT` (custom CA for `SCANTOR_URL`); mode selectors `SCANTOR_DEV_MODE` (`local`\|`remote`), `SCANTOR_WORKSPACE` (set in the editor: inside this tree `scantor push` only publishes) and `SCANTOR_GROUP_WORKSPACES` (set in the editor: below it, `<group>/<task>` and `<group>/.scripts/<name>` are the folders of the group's task `<group>/<task>` and script `<group>/<name>`, on which `push`, `dev run` and `scripts run` act); for local builds and runs (`validate`, `dev run`, `dev debug`) the optional overrides `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL` (template data sources), `SCANTOR_DISCLAIMER_URL` (handed to task code by `dev run`, §11.11), `SCANTOR_IMAGE_PREFIX` + `SCANTOR_IMAGE_TAG` (image references, §4.2) and `SCANTOR_MAX_WORKERS_PER_SCAN`, `SCANTOR_MAX_PROCESSES_PER_WORKER` (manifest rule M8, [tasks](tasks.md) §3.2). The CLI section of `.env.example` lists them all |
 | task pipeline (`scantor task …`, `scantor script build`, `scantor templates …`) | the CLI overrides above plus the pipeline limits of [tasks](tasks.md) §9.10, `SCANTOR_PUBLIC_URL` and `SCANTOR_REGISTRY_PUBLIC_HOST` (registry hosts rejected by Dockerfile rule D5, [tasks](tasks.md) §8.2; a native CLI leaves them unset and the server re-checks on publish) and, for `build --push` and for the pull of `bundle --pull` only, `SCANTOR_REGISTRY_PUSH_PASSWORD`: the derived password of the registry `orchestrator` credential (HKDF label `registry-push`, §9), which the bundle step sends only to the registry host of `--pull` and never writes into an image. The subprocess never receives `SCANTOR_SECRET` (least privilege). `SCANTOR_REGISTRY_PUSH_PASSWORD` is an internal contract set only by the orchestrator, like `SCANTOR_WORKER_TOKEN`, and is not configuration. The orchestrator passes its own values to every subprocess; a native CLI leaves them unset and the binary uses compiled-in defaults equal to the `.env.example` defaults |
 | node daemon | `SCANTOR_URL`, `SCANTOR_NODE_TOKEN` or (built-in node) `SCANTOR_NODE_BUILTIN=true` + `SCANTOR_SECRET`, the daemon variables of [nodes](nodes.md) §2 (`SCANTOR_NODE_MAX_WORKERS`, `_DIND`, `_EGRESS_DENY`, `_PIDS_LIMIT`, `_SHM_SIZE`, `_NOFILE`, `_WORKER_LOG_MAX_SIZE`, `_WORKER_LOG_MAX_FILES`, `_IMAGE_RETENTION`, `_PULL_TIMEOUT`, the node resolver's `SCANTOR_NODE_DNS_MODE`, `_DNS_UPSTREAMS`, `_DNS_ROOT_SERVERS`, `_DNS_LOCAL_DOMAINS`, `_DNS_CACHE_SIZE`, `_DNS_MAX_LOOKUPS`, `_DNS_UPSTREAM_QPS`, `_DNS_AUTHORITATIVE_QPS`, `SCANTOR_NODE_OVERRIDES` and `SCANTOR_NODE_METRICS_HELPER`; `SCANTOR_NODE_OFFLINE_AFTER`, `_STATUS_INTERVAL`, `_ASSIGNMENTS_WAIT` and `_MIN_FREE_DISK` are orchestrator variables delivered in the hello `config`), `SCANTOR_CA_CERT`, `SCANTOR_ALLOW_INSECURE_TRANSPORT`, `SCANTOR_LOG_LEVEL`, `SCANTOR_LOG_FORMAT` ([nodes](nodes.md) §2); everything else comes from the hello response and the assignments, which also carry the daemon overrides (D27). The node resolver reads no `SCANTOR_*` variable: the daemon passes its whole configuration (log level and format included) as `--config`, and its container environment holds only `GOMAXPROCS` and `GOMEMLIMIT` ([nodes](nodes.md) §6.11); the metrics helper reads none either: its flags name the node and its spec, and its environment holds only `GOMAXPROCS` ([nodes](nodes.md) §6.13) |
+| export writer (`scantor exports write-parquet`) | no `SCANTOR_*` variable: every bound (row groups, schema limits, line length) and the schema snapshot arrive in its header, and its whole environment is a fixed `PATH`, `HOME=/tmp`, `GOMEMLIMIT` (`SCANTOR_EXPORT_PARQUET_WRITER_MEMORY`, read by the orchestrator) and `GOMAXPROCS=2`; it never receives `SCANTOR_SECRET`, S3 or MongoDB credentials or a derived key, because it neither signs nor links (§11.12) |
 | runtime | only what the node daemon puts into the worker environment (`SCANTOR_URL`, `SCANTOR_WORKER_TOKEN`, optional `SCANTOR_CA_CERT` and `SCANTOR_ALLOW_INSECURE_TRANSPORT`, and `SCANTOR_DIND=1` on DinD workers) plus the base-image ENV contract; everything else comes from `/api/runtime/bootstrap` (worker mode) or the local spec (local mode). Script mode reads only `SCANTOR_SCRIPT_CMD` and passes the container environment (`SCANTOR_URL`, `SCANTOR_SCRIPT_TOKEN`) unchanged to the script. Bundle mode reads its configuration from `/scantor/bundle.json` and its flags, plus the optional `SCANTOR_TRANCO_URL`, `SCANTOR_CRUX_URL`, `SCANTOR_CRUX_CACHE_URL`, `SCANTOR_DISCLAIMER_URL` and `SCANTOR_CA_CERT` that a recipient passes with `docker run -e` ([runtime](runtime.md) §3.2). In worker, local and bundle mode the runtime sets `SCANTOR_DISCLAIMER_URL` on its connector processes from the bootstrap, the local spec or that variable, and removes an image's own value when there is none (§11.11) |
 
 ## 11. Flows
@@ -1155,7 +1181,7 @@ All lifecycle routes only change intent in MongoDB (plus a job where noted); the
 | **cancel** (`cancelScan`) | `creating`, `running`, `paused` | `state=cancelled`, `completedAt` | Reconciler in this order: delete RabbitMQ user `scan-<id>` (force-closes every worker connection), delete the queue (drops ready, delayed, unacked), remove workers, set `pending`/`retrying` analyses to `cancelled`, recount (never-run seqs count as cancelled implicitly). Results already in the ingest queue are still recorded. |
 | **retry-failed** (`retryFailedAnalyses`) | `running`, `completed`, `failed`, `cancelled`, with `scheduling.state ∈ {done, failed}` and no active retry job | `round=R+1`, `scheduling.state=retrying`, `state=running` (if terminal), `completedAt=null`, job `scanRetryFailed` | Topology re-ensured. The job (cursor by seq): for a previously cancelled scan, first materialise never-run seqs as `cancelled` docs; then set every `failed` or `lost` doc with a stored config to `{status: pending, round: R+1, attempt: 0}` (`cancelled` docs and gap-filled `lost` docs without a config are never retried; restart the scan instead); then publish those configs with `round: R+1, attempt: 1` using the scheduler's nack-and-wait loop; finally `scheduling.state` returns to `failed` if `scheduling.error` is set, else `done`, and completion is checked. |
 | **restart** (`restartScan`) | any except `deleting`, `deleted` | creates a **new** scan (clone) in the original's space with the acting user as creator: same revision, same effective configs (including secrets), same settings with optional `workers`/`processes`/`name` overrides, `clonedFrom` | Normal start flow; templates resolve again. The original is untouched. 409 `revisionUnavailable` if the revision was deleted; 404 when the actor can no longer access the revision's task or a referenced upload left the scan's space. |
-| **delete** (`deleteScan`) | `completed`, `failed`, `cancelled` | `state=deleting`, job `scanDelete` | Job: cancel the active script runs that read the scan (§11.7), then ensure the RabbitMQ user, then the queue, absent; delete workers docs, analyses in 10 000-doc batches by seq (after 10 s of batches the job gives its slot to due deletions and continues after them; two run at once), S3 prefix `files/<scanId>/`, the scan's exports and events; after a settle delay of 2 × `SCANTOR_INGEST_FLUSH_INTERVAL` + 10 s (the job defers itself for it and holds no slot meanwhile), a final `analyses.deleteMany({scanId})` sweep removes any result the ingestor wrote in the instant before its scan-state cache saw `deleting` ([queue](queue.md) §6.3); then the uploads a user purge kept for the scan (in the personal space of a user who is gone or being deleted) are deleted once no other live scan references them, and `state=deleted`, `purgeAfter = now + SCANTOR_TOMBSTONE_DAYS`. The ingestor drops results for the scan from then on; MongoDB TTL purges the tombstone. |
+| **delete** (`deleteScan`) | `completed`, `failed`, `cancelled` | `state=deleting`, job `scanDelete` | Job: cancel the active script runs that read the scan (§11.7), then stop the writes of the scan's exports (queued and running ones become `failed` with `scanUnavailable`, their jobs are cancelled, phase `exportJobs`), then ensure the RabbitMQ user, then the queue, absent; delete workers docs, analyses in 10 000-doc batches by seq (after 10 s of batches the job gives its slot to due deletions and continues after them; two run at once), S3 prefix `files/<scanId>/`, the scan's exports and events; after a settle delay of 2 × `SCANTOR_INGEST_FLUSH_INTERVAL` + 10 s (the job defers itself for it and holds no slot meanwhile), a final `analyses.deleteMany({scanId})` sweep removes any result the ingestor wrote in the instant before its scan-state cache saw `deleting` ([queue](queue.md) §6.3); then the uploads a user purge kept for the scan (in the personal space of a user who is gone or being deleted) are deleted once no other live scan references them, and `state=deleted`, `purgeAfter = now + SCANTOR_TOMBSTONE_DAYS`. The ingestor drops results for the scan from then on; MongoDB TTL purges the tombstone. |
 | **move** (`moveScan {group}`) | any except `deleting`, `deleted`, and not while an unfinished script run reads the scan | conditional update of `spaceId`/`groupId` to a space the mover may create in (a group of the mover, or the mover's personal space); the script runs are counted again after it and a run inserted meanwhile rolls the move back (409); then the same update on its workers, exports, the jobs of the scan and its exports, and its events; event `scan.moved` in the new space | Nothing else changes: analyses, files, the queue and the RabbitMQ user stay, and the creator stays. Placement counts the scan's workers against the new space's cap from the next pass (§11.10). An active privileged scan cannot move into a space that may not run it (403 `privilegedNotAllowed`). |
 
 ### 11.4 Node join and offline handling
@@ -1233,6 +1259,9 @@ All lifecycle routes only change intent in MongoDB (plus a job where noted); the
 5. Test-run files: local mode writes them to `/scantor/out/files/<seq>/<fileId>/<safeName>`; the `testRun`
    job fetches `/scantor/out` with `CopyFromContainer` and uploads them to
    `test-runs/<testRunId>/files/<seq>/<fileId>/<safeName>`.
+6. Parquet exports list the files of their analyses instead of copying them: a download tool fetches each listed file
+   through the export link at `files/<seq>/<fileId>/<safeName>` (the layout of test runs and bundle runs), and `/dl`
+   redirects it to a presigned GET of the stored key, built from the file seal without reading the analysis (§11.12).
 
 ### 11.6 Push notifications
 
@@ -1351,7 +1380,7 @@ request hook   security headers of the tunnel origin: HSTS, frame-src 'none', no
                peer is cloudflared and Host is the tunnel host → tunnel
                exactly one of the two → 421 │ neither → public
 01.tunnel      /api/node, /api/runtime, /api/script-runtime, /api/tools, /api/registry,
-               /api/editor → 404 notFound
+               /api/editor, /dl → 404 notFound
 10.auth        cookie session on the tunnel instance of better-auth; CSRF against the tunnel origin
 /api/auth/*, /.well-known/*, /mcp
                the tunnel instance: issuer <tunnel URL>/api/auth, resource <tunnel URL>/mcp
@@ -1371,7 +1400,8 @@ request hook   security headers of the tunnel origin: HSTS, frame-src 'none', no
    script runs never come through the tunnel, and the editor and the admin GUIs live on hosts it does not serve.
    Presigned S3 URLs point at `SCANTOR_S3_PUBLIC_URL`, so the UI disables the editor, the admin tools and
    downloads there (`getInstanceInfo.origin`, `features`); uploads through `/api/uploads` and inline file reads
-   work.
+   work. Export links (`/dl`) answer 404 there too, while `getExportLinks` works and returns links on the public URL
+   (§11.12).
 3. Every origin has its own better-auth instance (shared collections, keys and secret): its own `baseURL`, trusted
    origin, host-only cookies, passkey rpID, OAuth issuer and MCP resource. A tunnel sign-in is a separate session,
    and an access token issued on one origin is refused on the other origin's `/mcp` ([auth](auth.md) §2.2).
@@ -1535,6 +1565,124 @@ strict     placement: only nodes reporting applied with revision ≥ requiredRev
    node resolver's own queries ([security](security.md) §9). `scantor dev run --remote` and the editor's `dev run`
    are test runs: they get the master's URL, are covered by the built-in node's table and wait in strict mode.
 
+### 11.12 Parquet exports and export links
+
+```
+exportScan {format: parquet, filter?, afterSeq?}         (UI export dialog, CLI export --format parquet, MCP export_scan)
+  → fields refused (400) → filter checked → queued, running or ready parquet exports of the scan
+    ≥ SCANTOR_EXPORT_PARQUET_MAX_PER_SCAN → 409 exportLimitReached
+  → exports.insert (queued, key exports/<scanId>/<exportId>/, linkEpoch 0, empty parquet state)
+    + job export (maxAttempts 8) → 201
+jobs runner (reconciler, export kind; stopping the runner refunds the attempt)
+  → running → first start only: source-<id>.json (the revision's analysisConfig and result schemas and fileRefPaths,
+    or none; the scan's secretPaths; a random id per write, guarded commit, the loser deletes its own) and untilSeq =
+    the scan's highest seq; later starts check the snapshot's SHA-256
+  → per part n, resuming at parquet.partCount after parquet.lastSeq:
+       export writer slot (ExportWriterSlots.tryAcquire; none → place in the FIFO, cursor saved, JobDeferredError 15 s;
+       a released slot wakes the job of the export at the head)
+       → analyses after lastSeq up to untilSeq that match the filter, as masked rows (Analysis − userId,
+         files[].path for listed files), until SCANTOR_EXPORT_PARQUET_PART_ROWS rows, 1 GiB of row lines
+         or SCANTOR_EXPORT_PARQUET_PART_FILES listed files, or the end of a seq range after half the part's hour of
+         reading (feed budget; parquet.lastSeq = the read-through seq)
+       → scantor exports write-parquet - --output-fd 3 --files-fd 4 --events ndjson   (stdin: header, rows)
+            fd 3 → tables/analyses/part-<n5>-<writeId>.parquet   fd 4 → tables/files/part-<n5>-<writeId>.parquet
+       → lists/files-<n5>-<writeId>.{txt,aria2,sha256} (only for a part with listed files)
+       → registerPart: $push guarded by $size n and state running, totals $inc
+            (refused → own objects deleted, lease checked, the export read again: stop when not running,
+             continue after another handler's parts, else retry)
+  → finalize: parquet.manifestInputs frozen once → manifest.json → SHA256SUMS → index.txt, index.aria2
+    (a lease check before each and before the ready update) → ready
+getExportLinks (web UI "Download links", CLI exports links | download; x-mcp false) → the caller's link, logged
+wget, aria2c, scantor exports download
+  → GET|HEAD <public URL>/dl/<exportId>/sdl_<token>/{o/<object path> | <file seal>/files/<seq>/<fileId>/<safeName>}
+  → /dl: limiter (429) → method (405) → grammar, token MAC, object path or file seal MAC (404, no read yet)
+  → access decision, cached 5 s (410 exportGone) → 302, empty body
+  → presigned GET or HEAD of SCANTOR_S3_PUBLIC_URL, 10 minutes, attachment → bytes from RustFS
+```
+
+1. **Schema snapshot.** The first start of a parquet export stores `source-<id>.json` under its prefix (a random id
+   per write, committed with a guarded update; a handler that loses the commit deletes its own key and uses the
+   winner's): the analysis
+   config and result schemas and the FileRef paths of the scan's revision (`schemaSource: none` without a revision or
+   describe output), the scan's own secret paths, and the scan's highest seq as `untilSeq`. Every part types its
+   columns from this snapshot, so all parts of an export share one Parquet schema even when the revision is deleted
+   meanwhile, and analyses added after the first start are never exported ([data model](data-model.md) §4.14.2). The
+   snapshot is internal and never served.
+2. **Parts and fencing.** A part covers one seq range of both export tables and closes after the analysis at which a
+   bound is reached (`SCANTOR_EXPORT_PARQUET_PART_ROWS`, 1 GiB of row lines, `SCANTOR_EXPORT_PARQUET_PART_FILES` listed
+   files), or at the end of a seq range once it has read analyses for half its hour (the feed budget), and the next
+   part starts after that range (`parquet.lastSeq` is the read-through seq), so a sparse unindexed filter never scans
+   the same range again; an export without analyses writes one empty part 0. Every object of a write carries a random
+   `writeId`, and a part counts only once `registerPart` pushed it with the number of committed parts as its guard
+   (and the export still `running`), so a handler that lost its lease can neither overwrite nor commit a part a newer
+   handler committed; it deletes what it wrote, checks its lease and reads the export again: it stops when the export
+   is no longer running, continues after the parts another handler committed, and retries otherwise. The document's
+   parts are the truth and the job cursor `{afterSeq, part}` is advisory: a restarted job resumes at the next part,
+   and a half-written part is written again under a new `writeId`. Deleting an export, its scan or its user first
+   stops its writes (`stopExportWrites`: `queued` and `running` become `failed`, their jobs are cancelled), so no
+   late handler commits or turns `ready` after its objects went; a failed parquet export loses its objects at once
+   (`onFailed`; the lifecycle rule is the backstop).
+3. **Export writer.** One `scantor exports write-parquet` subprocess per part (a hidden command of the one binary,
+   D1), in at most `SCANTOR_EXPORT_PARQUET_WRITERS` writer slots per orchestrator process; an export without a free
+   slot keeps its place in a FIFO and a released slot wakes the job of the export that waited longest, so the parts of
+   different exports interleave; JSONL and CSV exports never wait for a writer slot and keep 4 export job slots (the
+   kind runs `SCANTOR_EXPORT_PARQUET_WRITERS` + 4 jobs per process). Rows are masked in the orchestrator before the writer
+   sees them, the writer gets no key or credential, runs with `GOMEMLIMIT` (`SCANTOR_EXPORT_PARQUET_WRITER_MEMORY`) and
+   two threads, and an hour of wall clock per part. Invalid input (exit 2 with the writer's failed result) fails the
+   export (`exportWriterFailed`), and
+   so does a part whose column tree differs from part 0's; a kill, a timeout, a count mismatch, an S3 or MongoDB error
+   retries the part (eight attempts, the last failure naming `SCANTOR_EXPORT_PARQUET_WRITER_MEMORY` when the writer was
+   killed).
+4. **Finalize and the chain of trust.** The export manifest, then `SHA256SUMS` (the hash of the manifest, every table
+   part and every download list), then the index lists, which name `SHA256SUMS` with its hash. `getExportLinks.sums`
+   (an authenticated API answer) anchors `SHA256SUMS`, and `getExport.parquet.manifest.sha256` anchors the manifest;
+   everything else is verified from them. Nothing of the finalize step's time enters these objects, and the first
+   finalize freezes what the manifest takes from outside the document (the scan block, `confirmed`, the build version,
+   the part bounds, the files origin) into `parquet.manifestInputs`, so a finalize that runs again writes the same
+   bytes. A lease check precedes the `ready` update.
+5. **Export links.** `getExportLinks` mints the caller's link token for the export's current `linkEpoch` on every
+   call (deterministic, never stored) and logs the issuance with the user. The token carries the user id and the epoch
+   under a 128-bit MAC (HKDF label `export-link`, §9); the MAC's domain also records whether the caller had admin
+   power (`export-link-admin/v1`). Below the link, `o/<path>` names the export's own objects
+   (the schema snapshot never) and `<seal>/files/<seq>/<fileId>/<safeName>` one listed file: the file seal, minted only by
+   the job for files of the export's selection, carries the file's `executionId` under a MAC over export, seq,
+   execution, file and safe name. Links appear nowhere else: not in `getExport`, `listExports`, MCP, the tables, the
+   export manifest or the download lists, whose lines are relative.
+6. **`/dl`.** A method-less catch-all route outside `/api`, so no principal, operation registry or OpenAPI entry is
+   involved. It checks every MAC before any database read: a malformed or forged link is 404 (`no download at this
+   link`, the path never echoed) and costs no read. Then the access decision, made with fresh reads and cached for
+   5 s per export, user, epoch and admin power, negative answers too: the export is a ready parquet export whose
+   `expiresAt` has not passed, whose epoch is the token's and whose stored key is its own prefix under its own scan,
+   its scan is not being deleted, its space is active (a personal space whose user exists and is not banned, a group
+   that is not being deleted), and the token's user exists, is not banned and is the personal owner, a live member of
+   the group, or an admin whose link was minted with admin power (`loadOwned`'s rule: an admin's editor key mints a
+   plain link). A link that fails it is 410 `exportGone`; only a
+   holder of a once-valid link can tell 404 from 410. Success is an empty-body 302 to a presigned GET (attachment,
+   `application/octet-stream`) or HEAD of the key built from MAC-verified parts and the export's prefix or scan, valid
+   10 minutes; the object's existence is not checked, RustFS answers 404 itself. 404 and 410 count as failures of the
+   client network (IPv4 address, IPv6 /64): beyond 60 a minute it gets 429.
+7. **Revocation.** `revokeExportLinks` increments `linkEpoch`, which ends every link of the export at its next
+   request; a group removal, a group deletion, a scan move out of the user's spaces, an export or scan deletion, a ban
+   and an admin demotion end a link at its next access decision. The membership and lockout hooks `export-links`,
+   `revokeExportLinks` and `deleteExport` flush the decisions cached in their process at once; elsewhere the cache's 5 s TTL (plus the 30 s user cache for bans
+   and role changes) bounds the lag, and presigned URLs already handed out live up to 10 minutes
+   ([security](security.md) R43).
+8. **Download lists and tools.** The lists are static, relative and free of secrets, so a downloaded or republished
+   tree never holds a working link, revocation never rewrites a list, and a changed `SCANTOR_PUBLIC_URL` does not
+   stale them. wget gets the secret base with `-B` and `--cut-dirs=4`, aria2c through `sed`, and `scantor exports
+   download` fetches the links itself, checks every object against `SHA256SUMS` and resumes partial files with HTTP
+   ranges. Every list line is built from a fixed alphabet and checked against one grammar (`shared/utils/export-paths.ts`,
+   Go `internal/exporttables/paths.go`, corpus `tests/corpora/export-paths.json`), so no list carries a URL, an option
+   or a dot segment; forged FileRefs (a stored key the server did not derive, a file id that is not a uuid v4, a
+   duplicate id) stay unlisted.
+9. **Tunnel.** `/dl` is refused through the tunnel (404): Cloudflare's 100 MB and 125 s limits do not fit downloads,
+   and the redirect targets the S3 public URL anyway. `getExportLinks` works there and returns links on the public URL;
+   the UI says where they work.
+10. **Deletion and retention.** A parquet export's stored key is its prefix: `deleteExport`, the `scanDelete` job and
+    the user purge delete the whole prefix, and only after it matched `exports/<scanId>/<exportId>/` with the export's
+    own id. The scan's files stay until the scan is deleted. `expiresAt` counts from the creation, like the `exports/`
+    lifecycle rule, so a long export has less time left once ready ([data model](data-model.md) §4.14, §9).
+
 ## 12. Key decisions
 
 | # | Decision | Rationale |
@@ -1571,6 +1719,7 @@ strict     placement: only nodes reporting applied with revision ≥ requiredRev
 | D30 | Opt-out enforcement: the orchestrator compiles the opt-out list into one blocklist (aggregated prefixes and domain names with a `revision`, a `requiredRevision` that advances only when the address coverage grows, and a `sha256`), delivers its descriptor with the assignments and the list at `GET /api/node/opt-out`; every node daemon installs it as the nftables table `inet scantor_optout` on its worker bridges through the netpol helper (input on stdin) and hands the domains to its node resolver, which refuses them; daemons report `info.optOut`. `SCANTOR_OPT_OUT_ENFORCEMENT=strict` gates placement (`optOutNotApplied`), worker starts on the daemon and test runs on the nodes' reports; `bestEffort` only warns. | One compile in one place keeps every node on the same, bounded list, and a revision makes "enforces at least this list" a single comparison in placement and in the daemon. nftables interval sets match hundreds of thousands of prefixes in one lookup and replace atomically in one transaction, which `DOCKER-USER` rules per prefix cannot. Matching the worker bridges, not addresses or containers, covers every container on them, including editors and test runs, and leaves the host and the platform's own traffic alone; the exempt sets and the compile's subtraction of the master's addresses keep an opt-out from cutting the platform off. Gating only on growing coverage means a removal never stops a scan. `strict` closes every window in which a node that does not enforce the list could scan, because a deployment must never scan a target that opted out; `bestEffort` serves deployments with nodes that cannot apply nftables (rootless Docker with a detached network namespace). |
 | D31 | Node metrics: every node daemon measures its host (CPU, memory and load from its own `/proc`, which no namespace virtualises, read with `prometheus/procfs`, the parser of the Prometheus node_exporter; the engine's storage filesystem through `statfs("/")`) and its workers (one-shot calls of the Docker stats API, at most every 10 s), and sends the result with each status (`metrics`, `workerMetrics`) from a snapshot the heartbeat only loads. The host's network traffic comes from the metrics helper, one host-network container of the daemon's own image (`scantor node metrics serve`, user 65534, no capability, mount, port or credential), which prints its samples to its log, where the daemon reads them; it is removed when the daemon stops. On the master, the orchestrator parses the `metrics` and `workerMetrics` of a status apart from the heartbeat (an invalid report is stored as null, never a refused status), keeps the latest sample on the node (`Node.metrics`, written in the status's lease-conditional update), adds one document per new sample to the TTL collection `nodeMetrics` (`SCANTOR_NODE_METRICS_RETENTION`), keeps the usage of each worker in the memory of the `api` component, serves the history averaged per time step (`getNodeMetrics`) and everything the node canvas shows in one read (`getNodeOverview`, including the master's compose services read through its Docker socket), asks every node for the live interval (`SCANTOR_NODE_LIVE_STATUS_INTERVAL`) for a minute after such a read, and re-exports the latest values as Prometheus gauges ([nodes](nodes.md) §7.2, [api](api.md) §4.17). | Every node, also behind a firewall, reports its load with a daemon upgrade alone: no join or compose change, no new image or registry, no listener a worker could reach on the host's addresses, and no host mount (node_exporter's `/` bind with `rslave` fails on Docker Desktop). Reading `/proc` in Go costs no binary size (procfs is linked through zdns already), and the host part of a status is about a kilobyte instead of node_exporter's 100 KB of text per scrape of a large host. Only the network counters need the host network namespace, so only they need a helper, and one without any privilege; a helper without state is cheaper to recreate than to adopt. The values describe what containers of the node's engine see, which differs per setup (rootless, DinD, LXC, Docker Desktop, [nodes](nodes.md) §6.13.4). Riding the status needs no new route, lease check or body limit, and the lenient parse keeps a malformed report from taking a node offline. A TTL collection survives orchestrator restarts and bounds itself without a pruner, and averaging in MongoDB bounds every read whatever the status interval was. Worker usage changes with every status and matters only while someone looks, so it never reaches MongoDB. The live interval gives a watched canvas fresh samples without raising the load of deployments nobody watches. The Prometheus families let operators chart every node with their own tools without reaching the nodes. |
 | D32 | Node allocations and scan node limits: per scan and node, an admin keeps a number of the scan's runners on the node (node allocation) and caps them there (scan node limit), in the top-level scan field `nodeAllocations` (≤ 64 nodes, set through `updateScanNodeAllocations` or an admin's `startScan`, never copied by a restart). Placement fills the allocations with allocated runners that wait for their nodes instead of falling back, keeps every other runner within the limits, applies every filter to both, and drains the runners above a lowered limit and, when an allocation grows or moves, the floating runners beyond `settings.workers` minus the allocations (lowering an allocation alone drains nothing; a scan node limit moves runners off a node), the one intent-driven exception to "no rebalancing". | Operators split a scan across chosen nodes (a measurement from several vantage points, a node with a better uplink, a node kept free for other work) without separate pools per scan, while automatic placement keeps the rest. Admin intent stays out of `settings`, which members set, restarts clone and manifests and bundles carry. Waiting instead of falling back keeps an allocation meaningful; running every filter for allocated runners keeps pools separating trust levels ([security](security.md) MC-7) and the space caps in force; draining (never moving) healthy workers keeps `nodeId` set once. |
+| D33 | Parquet exports type the analyses from a schema snapshot and link the scan's files instead of copying them: a hidden `scantor exports write-parquet` subprocess (parquet-go, only importer `internal/exporttables`) writes resumable, fenced parts; per-user export links (HKDF `export-link`, MAC checked before any read, access checked at request time) and job-minted file seals redirect to fresh 10-minute presigned URLs; download lists are relative and secret-free (§11.12). | Millions of analyses with hundreds of GB of files need typed, columnar tables for DuckDB, Polars and pandas and a download that resumes, verifies and runs with stock tools; copying the files would double the storage. The writer runs in the one static binary (D1), off the API event loop and outside the orchestrator's heap, streams to non-seekable outputs and returns its memory at exit, at the cost of about 6 MB per binary instead of DuckDB's native library in the process that holds the Docker socket. The snapshot keeps every part's Parquet schema identical even when the revision is deleted mid-export, and values that do not fit their typed column keep their whole masked value in `configJson`/`resultJson`, so nothing is lost. Committing parts with a guarded `$push` under per-write object names makes an export of hours resumable and safe against a handler that lost its lease. Per-user tokens carrying their own user and epoch let `/dl` reject forgeries before any read and decide access at the moment of each request, so a removal, ban, move or revocation needs no hook for correctness and leaves other members' links working; file seals restrict a link to the files of the export's selection and let `/dl` build the S3 key without reading an analysis. Relative lists keep the secret out of every downloaded or republished tree, and only `getExportLinks` (not MCP) returns links, so bearer credentials stay out of agent transcripts. |
 
 ## 13. Decisions made in this document
 
@@ -1720,6 +1869,22 @@ items stand as written. Items 13–16 record round-1 rulings that this document 
 28. **Opt-out list export and import** (§11.11): the admin routes `exportOptOuts` and `importOptOuts` (no MCP tools),
     the import's bounds in `shared/utils/opt-out-targets.ts` (10 000 entries, 100 reported issues, a 16 MiB body: the
     first JSON route whose cap may lie above `SCANTOR_MAX_REQUEST_BYTES`), and `scantor opt-outs export | import`.
+29. **Parquet exports and export links** (D33, §2.9, §11.12): the export format `parquet` (background only;
+    `exportScanInline` stays `jsonl`/`csv`), the `exports` fields `linkEpoch` and `parquet` and the prefix `key`
+    ([data model](data-model.md) §4.14), the S3 objects below `exports/<scanId>/<exportId>/`, the canonical schemas
+    `schemas/export-writer.schema.json` and `schemas/export-manifest.schema.json` (`formatVersion` 1), the package
+    `internal/exporttables` (the only importer of `github.com/parquet-go/parquet-go`) and the hidden command
+    `scantor exports write-parquet`, the operations `getExportLinks` and `revokeExportLinks` (owner, no MCP tools), the
+    moved routes `exports/[exportId]/index.{get,delete}.ts`, the non-API route `/dl/*` (method-less, refused through
+    the tunnel, its errors in the JSON envelope, its access lines with `exportId` and `linkUserId`, its metric route
+    label `/dl/*`), the error codes `exportLimitReached` (409) and `exportGone` (410), the HKDF label `export-link`, the
+    redaction of `sdl_` tokens (TS and Go), the plugin `52.export-links.ts` (membership and lockout hooks
+    `export-links`, order 45, which only flush cached decisions), the path grammar `shared/utils/export-paths.ts` with
+    its Go twin and the corpus `tests/corpora/export-paths.json`, `refundAttemptOnStop` for the `export` job kind,
+    `ExportWriterSlots.tryAcquire(exportId, jobId)` (`services/exports/writer-slots.ts`), the variables `SCANTOR_EXPORT_PARQUET_WRITERS`, `SCANTOR_EXPORT_PARQUET_WRITER_MEMORY`,
+    `SCANTOR_EXPORT_PARQUET_MAX_PER_SCAN`, `SCANTOR_EXPORT_PARQUET_PART_ROWS` and `SCANTOR_EXPORT_PARQUET_PART_FILES`,
+    and the CLI commands `scantor exports links | revoke-links | download`. No new collection, index, migration,
+    principal, scope, container kind, network or compose change exists.
 
 ## 14. Future extensions
 
@@ -1752,4 +1917,5 @@ items stand as written. Items 13–16 record round-1 rulings that this document 
 | Opt-outs per scan or per space, and scheduler-side skipping | Opt-outs are master-wide; a `spaceId` on `optOuts` and a second, per-space blocklist would scope them, and the runtime could skip opted-out analysis configs before `run` from a list in the bootstrap (today the network decides, [nodes](nodes.md) §16). |
 | Verified opt-out requests (a confirmation mail, a DNS TXT or `/.well-known` proof of control) | Requests already have a state machine with `pending`; a `verifiedAt` field and a verification step in the form flow would add proof without changing approvals. |
 | Other prefix sources for AS numbers (BGP feeds, RPKI, a local mirror) | AS numbers are expanded through one seam (`AsnSource`, `services/opt-outs/sources.ts`) whose base URL is already a variable. |
+| Export extensions (browser readers such as duckdb-wasm with CORS on `/dl`, raw BSON instead of JSON lines to the export writer, extending an export's retention, export links for JSONL and CSV exports, an option to omit platform ids from the tables) | `/dl` sets its headers in one handler and decides access in one function (`services/exports/link-access.ts`); the writer's input is one row per line behind a versioned header (`schemas/export-writer.schema.json`); `expiresAt` and the `exports/` lifecycle rule are the only clocks; links already name objects by path below `o/`, which a single-object export would reuse; the column tree is planned in one place (`internal/exporttables/plan.go`) and recorded in the export manifest (`formatVersion`). |
 | Per-node resolution of opted-out domains | Domains are resolved once on the master; a node could resolve its own view and add the addresses to its table, since the daemon already holds the domain list and installs the table itself. |

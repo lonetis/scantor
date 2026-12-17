@@ -63,6 +63,15 @@ MCP resource) uses the request's origin.
 MCP OAuth access tokens are not principals of the REST API. They are verified only on `/mcp`, which turns
 them into `user` principals via `mcp` ([mcp](mcp.md)).
 
+Export links (`/dl/*`, [api](api.md) §9) pass `00.request`, `01.path` and `01.tunnel` (refused through the tunnel)
+but never `10.auth`: they are outside `/api`, carry no principal and authenticate themselves. The link token in the
+path names its user and the export's link epoch under a MAC (HKDF label `export-link`, §3) that the route verifies
+before any database read, and the route then decides access at request time from the current export, scan, space,
+user and membership, with `loadOwned`'s rule for the token's user: the personal owner, live members, and admins only
+for a link minted with admin power (the token's MAC domain records the minting principal's `isAdmin`, so an admin's
+editor key mints a plain link). A removal, a ban or a demotion therefore ends a link without any revocation step
+([security](security.md) DL-8, DL-9).
+
 Authorization is by **space** ([architecture](architecture.md) §2.7). Every task, script, scan, upload and git
 credential lives in exactly one space, and everything derived from them lives in their parent's space. A space is
 the **personal space** of one user or the **group space** of a **group**, an admin-managed set of users (its
@@ -387,6 +396,7 @@ key(label) = HKDF-SHA256(ikm = UTF-8(SCANTOR_SECRET), salt = UTF-8("scantor-v1")
 | `better-auth` | better-auth `secret` (cookie signing, encryption of `jwks` private keys and OAuth secrets) | lowercase hex (64 chars) |
 | `worker-token` | worker token MAC (§10.2) | raw key for HMAC-SHA256 |
 | `script-run-token` | script-run token MAC (§10.5) | raw key for HMAC-SHA256 |
+| `export-link` | export link token and file seal MACs ([api](api.md) §9, [architecture](architecture.md) §9) | raw key for HMAC-SHA256, truncated to 16 bytes |
 | `amqp` | per-scan RabbitMQ password (§10.3) | raw key for HMAC-SHA256 |
 | `builtin-node` | built-in node token (§10.1) | `snt_` + base64url(key) |
 | `registry-signing` | registry token ES256 key (§10.4) | P-256 private scalar `d = (k mod (n − 1)) + 1`, `k` = the key read big-endian, `n` = the order of P-256 ([architecture](architecture.md) §9) |
@@ -402,14 +412,15 @@ Implementations: `orchestrator/server/utils/keys.ts` (`deriveKey(label): Buffer`
 `tests/corpora/keys-vectors.json` (Go reads the file by relative path, [testing](testing.md) §4.1): an
 `hkdf` array of `{secret, label, hex}` triples for every label and several secrets (including non-ASCII
 ones), one section per derived credential format (better-auth secret, registry push password and HTTP
-secret, `mongo-query` password, built-in node token and node token hash, worker token, script-run token, AMQP password,
-editor cookie, tools-cookie signature, registry signing key with `d`, `x`, `y` and `kid`), and
+secret, `mongo-query` password, built-in node token and node token hash, worker token, script-run token, export link token, file seal, AMQP
+password, editor cookie, tools-cookie signature, registry signing key with `d`, `x`, `y` and `kid`), and
 AES-256-GCM `enc:v1` vectors. `go test ./internal/keys -run TestVectors -update` regenerates it. Keys
 are derived once at boot and kept in memory; they are never logged.
 
 Rotation: changing `SCANTOR_SECRET` invalidates every session, every OAuth access token (the `jwks` private keys
 can no longer be decrypted, so better-auth must generate new ones and clients re-authorise), every worker
-token, script-run token and AMQP password, the registry signing key and HTTP secret, the tools and editor cookies, the built-in node token, and
+token, script-run token, export link (and the file seals in the download lists of existing parquet exports, whose
+files then answer 404 until the export is created again) and AMQP password, the registry signing key and HTTP secret, the tools and editor cookies, the built-in node token, and
 every encrypted git credential, config secret and script-run secret (a run whose secrets no longer open fails at
 bootstrap). API keys and node tokens are stored as hashes and survive. It
 is a disaster-recovery procedure ([security](security.md) §10).
@@ -616,12 +627,14 @@ instead `00.request` warns with the kind (tunnel host from another peer, or anot
 ([ui](ui.md) §13) and the `wait` cap.
 
 **Refused prefixes.** On a tunnel request, `01.tunnel` answers 404 `notFound` (the [api](api.md) §1.7 envelope, as
-for deny by default, §5.4) for `/api/node`, `/api/runtime`, `/api/script-runtime`, `/api/tools`, `/api/registry`
-and `/api/editor` and every path below them (`TUNNEL_REFUSED_PREFIXES`, `isTunnelRefusedPath`; `/api/nodes` is not
-below `/api/node`). It runs after `01.path` and before the body limit and `10.auth`, so no body is read and no
+for deny by default, §5.4) for `/api/node`, `/api/runtime`, `/api/script-runtime`, `/api/tools`, `/api/registry`,
+`/api/editor` and the export links `/dl` and every path below them (`TUNNEL_REFUSED_PREFIXES`, `isTunnelRefusedPath`;
+`/api/nodes` is not below `/api/node`); a `/dl` path gets the fixed message `no download at this link`, so its token is
+never echoed. It runs after `01.path` and before the body limit and `10.auth`, so no body is read and no
 credential parsed, and the answer is the same with or without a credential. Nodes, workers and script runs never
 use the tunnel URL; the registry realm and the admin tools stay on the public URL and the Traefik hosts; the editor
-origin is not served through the tunnel. Page paths of these features (`/editor`, `/admin/tools`) are left to the
+origin is not served through the tunnel; export links always name the public URL, and their redirects lead to the S3
+public URL, which a tunnel client usually cannot reach anyway. Page paths of these features (`/editor`, `/admin/tools`) are left to the
 UI ([ui](ui.md) §4.1).
 
 Through the tunnel the API clamps `wait` to 90 s (`TUNNEL_WAIT_MAX_SECONDS`), because Cloudflare answers 524 when
@@ -718,11 +731,12 @@ parsed. Credentials of another kind are ignored, so a missing credential and a w
 | `/api/auth/*` | none by the middleware (better-auth's own handling, limited to the HTTP allowlist of §2.5); API-key headers rejected (§5.2) |
 | every other `/api/*` | internal capability, API key, session cookie (`/api/disclaimer`, `/api/opt-outs`, `/api/opt-out-requests` and the paths below them hold admin operations only: scope admin, so a non-admin user gets 403 `adminRequired`) |
 | `/mcp` | not handled by the middleware; `/mcp` authenticates itself ([mcp](mcp.md) §3) |
+| `/dl/*` | not handled by the middleware (outside `/api`); the export link in the path authenticates itself (§1, [api](api.md) §9) |
 | editor origin (`Host` = host of `SCANTOR_EDITOR_URL`) | never reaches this middleware: the dashboard listener answers 421 for the editor host, and the dedicated editor listener (container port 3001) checks `scantor_editor` itself (§12) |
 | disclaimer host (`Host` host name = that of `SCANTOR_DISCLAIMER_URL`) | never reaches this middleware: the dashboard listener answers 421 for it (§4.5), and the disclaimer listener (container port 3002) serves the page and the opt-out form anonymously, without any credential |
 
-On a tunnel request, `/api/node/*`, `/api/runtime/*`, `/api/script-runtime/*`, `/api/registry/*`, `/api/tools/*`
-and `/api/editor/*` never reach this middleware either: `01.tunnel` answers 404 `notFound` first (§4.5). Through the
+On a tunnel request, `/api/node/*`, `/api/runtime/*`, `/api/script-runtime/*`, `/api/registry/*`, `/api/tools/*`,
+`/api/editor/*` and `/dl/*` never reach this middleware either: `01.tunnel` answers 404 `notFound` first (§4.5). Through the
 tunnel only user routes, `/api/auth/*`, `/api/setup/*` and the public routes remain.
 
 ### 5.4 Operation registry and scope enforcement
@@ -825,7 +839,8 @@ isAdmin = user.role === 'admin'
 
 - The `editor` API key never carries admin power. It lives inside a container that runs workspace code, which
   may come from untrusted git repositories or from another member of a group. An admin's editor key therefore acts
-  as a plain user: no admin routes, no ownership bypass, only the admin's personal space and groups.
+  as a plain user: no admin routes, no ownership bypass, only the admin's personal space and groups; export links it
+  fetches carry no admin power either ([security](security.md) DL-8, DL-9).
 - MCP sessions get admin power only with the OAuth scope `scantor:admin` (or with a `default` API key of an
   admin, [mcp](mcp.md) §3.7).
 - Sessions and `default` API keys of admins carry full admin power.
@@ -845,7 +860,9 @@ Every user request reads them anew (§5.5), so a removal from a group takes effe
 Requests already in flight keep the memberships they started with until they end, a bounded window: a `wait`
 long-poll ([api](api.md) §1.9, at most 120 s), an open `streamTestRun` (until its test run ends), an inline export or
 a download stream that has started (until it is sent), and presigned URLs handed out before the removal (10 minutes,
-[security](security.md) DL-1). The editor is the one long-lived access that no request-level check covers: its bind
+[security](security.md) DL-1). Export links are checked per request instead: a former member's link answers 410 at
+its next access decision, at once in the process that removed the member and within the 5 s decision cache
+elsewhere ([security](security.md) DL-9, R43). The editor is the one long-lived access that no request-level check covers: its bind
 mounts outlive a membership, so losing a group stops it (§6.5).
 
 Effects of `banUser` (`POST /api/users/{userId}/ban`), all done by `server/utils/users.ts` in this order:
@@ -858,7 +875,9 @@ Effects of `banUser` (`POST /api/users/{userId}/ban`), all done by `server/utils
 6. cancel the active script runs of the user's personal space;
 7. if `cancelScans: true`, cancel every non-terminal scan of the user's personal space (the UI pre-checks this option).
 
-Steps 5–7 are lockout hooks that domain plugins register (`registerUserLockoutHook`, orders 50, 55 and 60). Every
+Steps 5–7 are lockout hooks that domain plugins register (`registerUserLockoutHook`, orders 50, 55 and 60); the hook
+`export-links` (order 45) only flushes the user's cached `/dl` decisions, which the request-time check would refuse
+anyway (a banned or deleted user's links answer 410). Every
 hook runs, also when an earlier one failed. A failed hook makes `banUser` answer 500 after all of them ran; the ban
 itself and steps 1–4 are in place, and repeating the ban runs the hooks again. `deleteUser` runs steps 1–6 with
 `banReason: "deleted"`; a failed hook there is logged and does not stop the deletion, because the `userPurge` job's
@@ -969,8 +988,9 @@ mark.
 
 Membership hooks (`registerGroupMembershipHook({name, order, run(userId, groupId, change)})` in
 `server/utils/groups.ts`, `change` = `removed` or `deleted`) run when a user loses a group. Every hook runs, also after
-an earlier one failed, and a failure fails the request or the job, so repeating it retries. The editor registers the
-one hook today (order 50). What losing a group means:
+an earlier one failed, and a failure fails the request or the job, so repeating it retries. The editor registers a
+hook (order 50), and so do export links (`export-links`, order 45), whose hook only flushes the user's cached `/dl`
+decisions: the request-time check stops a former member's links anyway. What losing a group means:
 
 | Path | Effect |
 |---|---|
@@ -978,6 +998,7 @@ one hook today (order 50). What losing a group means:
 | the editor | stopped by the hook before the removal answers (reason `groupsChanged`) when it mounts the group, which also deletes its `editor` key, sessions and pending one-time codes; the reaper stops an editor whose mounted groups are not all current memberships within 60 s, as a backstop ([editor](editor.md) §6.5) |
 | requests in flight | keep the memberships they started with until they end (§5.7) |
 | work the user started in the group | continues: scans, test runs, script runs, exports and jobs belong to the group space, and a group script run's token does not depend on its starter (§10.5) |
+| the user's export links of the group's exports | answer 410 `exportGone` at their next request (a decision cached in another process lives up to 5 s); the other members' links keep working ([api](api.md) §9) |
 | notifications | none for the group any more: delivery checks the recipient's access again ([security](security.md) NTF-3) |
 | the user's account | unchanged: sessions, API keys, OAuth grants, notification settings and the personal space are the user's own |
 
@@ -1155,7 +1176,7 @@ the helpers filter on `spaceId`. `userId` names the creator, never changes and a
 | `resolveTargetSpace(p, group)` | where a create or a move lands: `undefined` or `null` → the caller's personal space `{spaceId: p.user.id, groupId: null}`, also for admins; an id or a name → `resolveGroup` → `{spaceId: G, groupId: G, group}` |
 | `accessFilter(p, {group?, userId?, mine?})` | the space filter of every list of spaced resources; at most one selector (400 `validationFailed`). Users: `{spaceId: {$in: spacesOf(p)}}`; `userId` = their own id → their personal space `{spaceId, groupId: null}`; another id → 403 `adminRequired`; `group` → `{spaceId: G}` of a member group, else 404. Admins: `{}`, or the selected space (any user's personal space, any live group), or with `mine=true` their own spaces. A `userId` that is not a uuid is 400 before any filter. |
 | `referenceFilter(p, {group?, userId?})` | the reference lists `listCredentials` and `listUploads`: the items of **one** space, by default the caller's personal space (admins too), with `group` a member group (admins: any live group), else 404, with `userId` that user's personal space (admins: any user, so they can pick the references of another user's personal task; users: only their own id, else 403 `adminRequired`; a non-uuid is 400). Both selectors are 400 `validationFailed`. They list exactly what a create in that space may reference. Listing only: `spaceRef` and `resolveTargetSpace` are unchanged, so a create still lands only in the caller's personal space or a group. |
-| `loadOwned(coll, id, p, opts?)` | validates `id` as a uuid (malformed gives 404), runs **one** query `{_id: id}` (admin) or `{_id: id, spaceId: {$in: spacesOf(p)}}` (user), applies `opts.visible(doc)` (for example tasks with `deletingAt` are invisible), else 404 `notFound`. A document with `spaceId: null` (a system job) matches no user's spaces. |
+| `loadOwned(coll, id, p, opts?)` | validates `id` as a uuid (malformed gives 404), runs **one** query `{_id: id}` (admin) or `{_id: id, spaceId: {$in: spacesOf(p)}}` (user), applies `opts.visible(doc)` (for example tasks with `deletingAt` are invisible), else 404 `notFound`; `opts.projection` leaves out fields the caller never uses (the export routes leave out `parquet.parts` and `parquet.columnTree`). A document with `spaceId: null` (a system job) matches no user's spaces. |
 | `spaceRef(coll, id, targetSpaceId, what)` | a reference inside a create body: `{_id: id, spaceId: targetSpaceId}`, where `targetSpaceId` is the space of the resource being created; anything else 404. Never "anything the caller can see" and never widened by admin power. Scan start and restart (uploads), test runs (uploads) and git import and pull (`credentialForGit`) apply the same `{_id, spaceId}` filter. |
 | `resolveTask(p, ref)` | uuid → `loadOwned(tasks)`; `<group>/<name>` (split at the first `/`, both parts slugs) → the group as in `resolveGroup` (members; admins any live group), then `{spaceId: G, name, deletingAt: null}`; a bare name → `{spaceId: p.user.id, name, deletingAt: null}`, the personal space only, also for admins (they address other spaces by id or qualified name). A group the caller cannot see gives the same 404 as an unknown name. |
 | `resolveScript(p, ref)` | like `resolveTask` for `scripts` (scripts with `deletingAt` invisible) |
@@ -1369,7 +1390,7 @@ Specified in [mcp](mcp.md) §3:
 | `orchestrator/server/utils/operations.ts` | operation registry and matcher |
 | `orchestrator/server/utils/authz.ts` | `requireUser`, `requireAdmin`, `requireSession`, `requireNode`, `requireWorker`, `requireScriptRun`, `requireTools`, `requireSetup`, `spacesOf`, `resolveGroup`, `resolveTargetSpace`, `accessFilter`, `referenceFilter`, `loadOwned`, `spaceRef`, `resolveTask`, `resolveScript`, `resolveTaskRevision`, `resolveRevisionRef`, `loadOwnedScan`, `loadOwnedAnalysis`, `loadOwnedScriptRun`, `loadScansForScriptRun`, `loadRunScan`, `loadRunAnalysis` |
 | `orchestrator/server/utils/groups.ts` | `groupIdsOf` (the memberships of a request, §5.5), `isLiveGroup`, the membership hooks (`registerGroupMembershipHook`, `runGroupMembershipHooks`) |
-| `orchestrator/server/utils/spaces.ts` | `spacePolicy`: `canRunPrivileged` and `maxWorkers` of a space (§6.2) |
+| `orchestrator/server/utils/spaces.ts` | `spacePolicy`: `canRunPrivileged` and `maxWorkers` of a space (§6.2); `isSpaceActive` (a personal space whose user exists and is not banned, a group that is not being deleted; used by script-run tokens and export links) |
 | `orchestrator/server/services/groups/` | group management (§6.5), `groupUsage`, the `groupDelete` job, purge step 5 (leave every group) |
 | `orchestrator/server/services/revisions/resolve.ts` | revision references of creates: only tasks in a space the caller may create in (§9 rule 5) |
 | `orchestrator/server/utils/user-cache.ts` | 30 s user cache with in-process invalidation |
@@ -1382,6 +1403,7 @@ Specified in [mcp](mcp.md) §3:
 | `orchestrator/server/utils/client-ip.ts`, `trusted-proxy.ts` | client IP from the socket peer or a trusted proxy's `X-Forwarded-For`; the trusted proxy addresses (`SCANTOR_TRUSTED_PROXIES`, `cloudflared`) and their refresh (§4.3), `isHostPeer` (§4.5) |
 | `orchestrator/server/middleware/01.path.ts`, `orchestrator/server/utils/request-path.ts` | canonical request paths (§5.5) |
 | `orchestrator/server/middleware/01.tunnel.ts` | 404 for the refused prefixes on tunnel requests (§4.5) |
+| `orchestrator/server/utils/export-links.ts`, `server/services/exports/{link-route,link-access,links}.ts`, `server/routes/dl/[...path].ts`, `server/plugins/52.export-links.ts` | export link tokens and file seals (mint, verify), `/dl` (MACs before any read, the access decision and its cache, the failure limiter), `getExportLinks`/`revokeExportLinks`, the membership and lockout hooks `export-links` (§1) |
 | `orchestrator/server/middleware/10.auth.ts`, `orchestrator/server/utils/credential-lookup.ts` | §5.5 (with the memberships of user principals); session and API key lookups on the request origin's instance (`lookupSession(credential, origin)`; 401 only for a rejected credential, §5.2) |
 | `orchestrator/server/middleware/11.passkey-guard.ts` | §6.4 |
 | `orchestrator/server/services/registry/token.ts` | registry token server |

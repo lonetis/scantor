@@ -64,7 +64,9 @@ shows the URLs of the address it was opened on; opened on the public URL it also
 
 Every tool works through the tunnel URL. Download links (the `download.url` of an export) point at the instance's
 storage, which the tunnel does not serve: read files with `read_analysis_file`, `read_test_run_file` and
-`read_script_run_output` instead, and download exports from the web UI on the public URL.
+`read_script_run_output` instead, and download exports from the web UI on the public URL. Parquet exports are
+downloaded with the commands of the web UI's **Download links** or with `scantor exports download` where the public
+URL is reachable ([exports](exports.md)); no tool returns their export links.
 
 ### Inside the browser editor
 
@@ -138,8 +140,8 @@ worker of the instance away from the targets.
 
 **Resources.** `scantor://guide` is the server instructions below. `scantor://guide/authoring/{language}`
 serves the authoring guide of `python`, `typescript`, `javascript` and `go`, and `scantor://guide/{name}`
-the guides `templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles` and
-`responsible-scanning`. For clients that do not read resources, the tool `get_authoring_guide` returns the authoring
+the guides `templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`,
+`exports` and `responsible-scanning`. For clients that do not read resources, the tool `get_authoring_guide` returns the authoring
 guides of tasks (`{"language": "python"}`) and the scripts guide
 (`{"language": "python", "kind": "script"}`).
 
@@ -321,5 +323,5 @@ daemon until it restarts) and the opt-out tools (approve or create opt-outs only
 
 `scantor://guide` (this text), `scantor://guide/authoring/{language}` (`python`, `typescript`,
 `javascript`, `go`) and `scantor://guide/{name}` with `templates`, `manifest`, `errors-and-retries`,
-`cli`, `mcp`, `remote-nodes`, `scripts`, `bundles` and `responsible-scanning`.
+`cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`, `exports` and `responsible-scanning`.
 <!-- scantor:mcp-instructions:end -->

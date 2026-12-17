@@ -169,6 +169,15 @@ get_export {"exportId": "…", "wait": 50}      # repeat until state is ready or
 - A `ready` export has `download.url`, a presigned link valid for 10 minutes; `get_export` returns a
   fresh one on every call. Give the link to the user instead of pasting large content. Exports expire
   after the instance's retention period.
+- `format: "parquet"` is for the user, not for you: typed Parquet tables of the analyses and of their files
+  for DuckDB, Polars, pandas or a dashboard, plus download lists of every file of the selected analyses (without
+  `fields`; a scan keeps only a few parquet exports, 409 `exportLimitReached` asks to delete an older one). A
+  ready one carries `rows` and `parquet` (`parts`, `tables.analyses.rows`, `files`, `complete`) and
+  `parquet.manifest.download.url` of its export manifest instead of `download`. Its download links are secrets bound to the user and come only from the web UI
+  (**Download links** on the scan's Exports tab) or the CLI (`scantor exports links <export>`, or
+  `scantor exports download <export> --files`, which downloads the tables and every file); no tool returns them.
+  Read results yourself with `query_analyses` or a `jsonl` export. The resource `scantor://guide/exports`
+  explains the tables and downloads.
 - Files attached to analyses: `get_analysis` lists them in `files` (`id`, `name`, `size`, `contentType`;
   FileRefs inside a result carry the same `id`). `read_analysis_file {"analysisId": "<scanId>-<seq>",
   "fileId": "…"}` returns the content inline, at most 96 KiB per call: text as `encoding` `utf8`, anything

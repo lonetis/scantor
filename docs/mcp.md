@@ -352,8 +352,10 @@ The client's OAuth token is never forwarded to REST routes: it is audience-bound
 A capability carries no origin, and requests of the loopback listener always classify as public
 ([auth](auth.md) §4.5), so a tool call through the tunnel runs its REST operation as a public request. That is
 sound only while no `x-mcp` operation returns a URL that depends on the origin: `getInstanceInfo` and
-`getSetupStatus` are no tools, and the presigned URLs of exports point at `SCANTOR_S3_PUBLIC_URL` on both origins.
-A tool that ever needs the caller's origin must carry it in the capability.
+`getSetupStatus` are no tools, and the presigned URLs of exports (also `parquet.manifest.download` of a parquet
+export) point at `SCANTOR_S3_PUBLIC_URL` on both origins. Export links never reach MCP: they always name
+`SCANTOR_PUBLIC_URL`, and `getExportLinks` is no tool (§5). A tool that ever needs the caller's origin must carry it
+in the capability.
 
 ### 4.4 Response mapping
 
@@ -369,7 +371,9 @@ No tool returns binary content blocks. `read_analysis_file` and `read_test_run_f
 inside JSON, as UTF-8 text or base64, at most 96 KiB per call and paged with `offset`/`nextOffset`
 ([api](api.md) §4.15), so agents read files without reaching `SCANTOR_S3_PUBLIC_URL`. Exports return
 presigned download URLs, not data; they point at `SCANTOR_S3_PUBLIC_URL`, which a client that came through the
-tunnel URL may not reach.
+tunnel URL may not reach. A ready parquet export carries `parquet.manifest` (the export manifest's presigned URL,
+its size and its SHA-256, the anchor of `SHA256SUMS`) instead of `download`; its tables and files are fetched
+through export links, which no tool returns, so agents read `jsonl` exports or query the analyses.
 
 ### 4.5 Response cap and truncation
 
@@ -590,6 +594,7 @@ without asking (decision 18). Deliberately excluded and why:
 | group administration (`getGroup`, `createGroup`, `updateGroup`, `deleteGroup`, `addGroupMember`, `removeGroupMember`) | membership decides who can read and run a space's tasks, scripts, scans, uploads and credentials, so it is identity management, which no tool drives (MCP-8); admins manage groups in the UI or with `scantor groups`. `getGroup` also returns the members' names (admins: emails), which an agent does not need: `list_groups` carries the names for qualified references without member identities |
 | moves (`moveTask`, `moveScript`, `moveScan`, `moveUpload`, `moveCredential`) | a move revokes access of everyone in the current space and rebinds credentials and uploads (`x-destructive`); a prompt-injected agent could pull a group's work into the caller's personal space or hand personal work to a group, so the user moves in the UI or with `scantor <kind> move` |
 | `previewDisclaimer`, `getOptOut`, `refreshOptOuts`, `deleteOptOutRequest`, `deleteOptOutRequests` | the preview returns a whole HTML document for the dashboard's frame, while `get_disclaimer` already carries the content an agent edits; `list_opt_outs` carries every field an agent needs except the full prefix list of an AS number; the daily refresh runs by itself and every change starts one; deleting requests erases the submitters' data and is a clean-up an admin does in the UI or with `scantor opt-outs requests delete` |
+| `getExportLinks`, `revokeExportLinks` | an export link is a bearer credential bound to its user that works until the export expires, its links are revoked or the user loses access; in a tool result it would persist in agent transcripts and client logs, and a prompt-injected agent could hand it on. The user gets the links in the web UI (**Download links**) or with `scantor exports links` and `scantor exports download`; `get_export` returns only the export manifest's 10-minute presigned URL and the hashes ([api](api.md) §9, [security](security.md) DL-13) |
 | `exportOptOuts`, `importOptOuts` | the export is a file of the whole list for an admin to keep or move to another master, which an agent can neither store nor hand on; an import adds up to 10 000 targets in one call, more coverage for every worker than an agent should add without a human reading each target, while `create_opt_out` adds one target at a time (decision 18). Admins use **Export opt-outs** and **Import opt-outs** in the UI or `scantor opt-outs export` and `import` |
 | setup, node (also `getNodeOptOut`), runtime, script runtime, registry, forward-auth | machine or bootstrap principals |
 
@@ -604,7 +609,7 @@ copied into the image at build time, [deployment](deployment.md) §4.1).
 | MCP `instructions` (sent at initialisation) | the agent overview: what scantor is, core terms, the agent loop of §7 with tool names, rules (untrusted data, `wait` ≤ 50, confirm destructive operations with the user, use `name@latest` references and `<group>/<name>` for group resources, 404 means "not found or not yours", errors are JSON with `code`), pointers to the resources | the section of `docs/guide/mcp.md` between `<!-- scantor:mcp-instructions:start -->` and `<!-- scantor:mcp-instructions:end -->` (≤ 8 KiB; a test enforces the size) |
 | resource `scantor://guide` | the same text | as above |
 | resource template `scantor://guide/authoring/{language}` | authoring guide per language (`list` enumerates `schemas/languages.json`) | `docs/guide/authoring-<language>.md` |
-| resource template `scantor://guide/{name}` | `templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`, `responsible-scanning` | `docs/guide/<name>.md` |
+| resource template `scantor://guide/{name}` | `templates`, `manifest`, `errors-and-retries`, `cli`, `mcp`, `remote-nodes`, `scripts`, `bundles`, `exports`, `responsible-scanning` | `docs/guide/<name>.md` |
 | tool `get_authoring_guide` | the per-language task guide, and with `kind: "script"` the scripts guide of a language with script support (for clients that do not surface resources) | REST `getAuthoringGuide` (same assets) |
 
 Resources have `mimeType: "text/markdown"` and are read-only and public to every authenticated level. A drift
@@ -683,9 +688,9 @@ completion, query and aggregate, export ([testing](testing.md) §8.4).
    task or script reference takes `maxLength` `QUALIFIED_NAME_MAX_LENGTH`, §4.9), `x-scantor-scope`, and
    `x-mcp: true`. Add `x-read-only: true` for side-effect-free non-GET operations, `x-admin-only: true` for admin
    operations, and `x-destructive: true` for non-DELETE operations that discard work or data.
-2. Keep the response compact: support `limit`/`fields`/`projection` for anything list-shaped. Return URLs
-   for exports, and page large content (`offset`/`nextOffset`, as `read_analysis_file`) so one page always fits
-   the cap of §4.5.
+2. Keep the response compact: support `limit`/`fields`/`projection` for anything list-shaped. Return short-lived
+   presigned URLs for downloads, never long-lived bearer credentials such as export links (§5), and page large
+   content (`offset`/`nextOffset`, as `read_analysis_file`) so one page always fits the cap of §4.5.
 3. If the response can contain target-, code- or third-party-derived values, or free text another user wrote
    (a name or description a co-member of a group can set), add the paths to
    `orchestrator/server/services/mcp/untrusted.ts`.
@@ -708,7 +713,7 @@ Spec files follow the layout of [testing](testing.md) §2 (MCP specs in `tests/m
 | Spec | Covers |
 |---|---|
 | `tests/mcp/oauth.spec.ts` | discovery documents; DCR with allowed and rejected redirect URIs (`SCANTOR_MCP_ALLOWED_REDIRECT_ORIGINS`); a CIMD `client_id` whose metadata host is private is refused (the positive CIMD path is a vitest unit test with an injected fetcher, [testing](testing.md) §4.2); PKCE code flow; consent level selection; `scantor:admin` stripped for non-admins; refresh; `revokeOAuthApp` → next call 401; banned user → 401 |
-| `tests/mcp/tools.spec.ts` | catalogue equals §5 (names, levels, annotations); level filtering of `tools/list` and `tools/call`; `untrusted_data` wrapping; structured errors; `wait` clamp; inline file reads with paging; `confirmationRequired` of `start_script_run` without `settings.limit`; the disclaimer page and opt-out tools: admin-only, request text (with `optOuts[].value`) and opt-out values wrapped, `destructiveHint` on the four write tools, the bounds and `confirm` of approvals (decision 18); the `UNTRUSTED_NOTE` text and its first sentence in the instructions |
+| `tests/mcp/tools.spec.ts` | catalogue equals §5 (names, levels, annotations); level filtering of `tools/list` and `tools/call`; `untrusted_data` wrapping; structured errors; `wait` clamp; inline file reads with paging; `confirmationRequired` of `start_script_run` without `settings.limit`; the disclaimer page and opt-out tools: admin-only, request text (with `optOuts[].value`) and opt-out values wrapped, `destructiveHint` on the four write tools, the bounds and `confirm` of approvals (decision 18); `export_scan` and `get_export` of a parquet export with its `parquet` summary and no export link in any tool result (decision 19); the `UNTRUSTED_NOTE` text and its first sentence in the instructions |
 | `tests/mcp/limits.spec.ts` | 256 KiB cap and truncation (§4.5) with a large fixture result, including the note block |
 | `tests/mcp/guides.spec.ts` | instructions section present and ≤ 8 KiB; guide resources; `get_authoring_guide` for every language |
 | `tests/mcp/drift.spec.ts` | every tool named in the instructions, `docs/guide/` and `skills/` exists |
@@ -798,6 +803,11 @@ Made in this document and flagged for lead review:
     blocking otherwise needs a delete and a new opt-out, which unblocks the target in between and loses the link to
     its request. The preview, deleting requests and refreshing stay in the UI and the CLI (§5). Every decision
     records the admin's id on the request or opt-out ([security](security.md) MCP-8, MCP-9).
+19. **No export links through MCP** (§5): `export_scan` accepts `parquet` and `get_export` returns its summary with
+    the export manifest's presigned URL, but no tool returns or revokes export links. A link is a bearer credential
+    that outlives the conversation, and an agent needs neither the tables nor every file of a scan: it reads results
+    with `query_analyses`, `read_analysis_file` and `jsonl` exports. The user downloads parquet exports from the web
+    UI or with the CLI.
 
 ## 11. Future extensions
 

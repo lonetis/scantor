@@ -11,6 +11,7 @@
 | [MCP](mcp.md) | connect Claude Code or another MCP client, and let an agent author, run and analyse scans and write and run scripts |
 | [Remote nodes](remote-nodes.md) | add Docker hosts as nodes, also behind firewalls: tokens, TLS, private networks, egress rules, Docker-in-Docker, the node's DNS resolver, daemon overrides and troubleshooting |
 | [Bundles](bundles.md) | share a revision as one file that runs with only Docker: create and download a bundle, then load and run it anywhere, with configs, local files, settings, the results directory, exit codes and a hardened command |
+| [Exports](exports.md) | export a scan's analyses as JSON Lines, CSV or Parquet: the typed tables of a parquet export and how config and result columns are typed, the export manifest, downloading the tables and every file with wget, aria2c or `scantor exports download`, resuming and verifying, reading with DuckDB, Polars or pandas, and the secrecy, lifetime and revocation of export links |
 | [Responsible scanning](responsible-scanning.md) | tell the operators of scanned hosts who scans them and let them opt out: the disclaimer page and its opt-out form, reviewing opt-out requests, the opt-out list and its bounds, enforcement on the nodes and what it does not cover, and the disclaimer URL in task code |
 
 The guides address tasks and scripts of your personal space by their name (`echo`, `echo@3`). Those of a group

@@ -43,7 +43,7 @@ layout, and a summary of the RabbitMQ objects. The REST representation of these 
 | `events` | the subject's (nullable) | timeline of scans, workers, nodes, revisions, moves | TTL `at` |
 | `jobs` | the subject's (nullable) | resumable background work | TTL `expiresAt` after finish |
 | `locks` | – | lease locks for singleton loops | renewed leases |
-| `exports` | the scan's | background export results | TTL `expiresAt` |
+| `exports` | the scan's | background exports: one JSONL or CSV object, or a parquet export's parts, totals and final objects | TTL `expiresAt` |
 | `editors` | – (`_id` = userId) | per-user editor container state | permanent (small) |
 | `notificationSettings` | – (`_id` = userId) | per-user push notification channels (ntfy) | until the user is purged |
 | `scripts` | own, chosen at create | script identity, workspace cache, describe, latest run | until script delete |
@@ -943,9 +943,9 @@ without a space.
 |---|---|---|---|---|---|
 | `revisionBuild` | api | revision | `{revisionId}` | `{phase: "build"\|"push"\|"waitRegistry"\|"finalize"}`, set as in [tasks](tasks.md) §9.7; registry GC waits while any job has `phase: "push"` ([deployment](deployment.md) §14.1); restarts from scratch (from the stored snapshot) after a lease expiry | `SCANTOR_BUILD_CONCURRENCY` (shared with test-run builds), FIFO |
 | `testRun` | api | testRun | `{testRunId}` | `{phase, optOutWaitSince?}`; `optOutWaitSince` (ms) is when the job first deferred itself because the built-in node did not enforce the opt-out list in strict mode (deferrals every 5 s, then a `platform` failure after 120 s, [architecture](architecture.md) §11.11) | `SCANTOR_TEST_RUN_CONCURRENCY` |
-| `scanDelete` | reconciler | scan | `{}` | `{phase: "scriptRuns"\|"broker"\|"workers"\|"analyses"\|"files"\|"exports"\|"events"\|"settle"\|"sweep"\|"finish", afterSeq, settleUntil}`; `broker` sets `settleUntil` (ms) to the ingestor's settle delay after the broker objects are gone, and `settle` defers the job until then, so the wait holds no slot; after 10 s of `analyses` batches the job defers itself to now while another `scanDelete` job is due, so the waiting deletions run first and a large scan holds no slot for minutes ahead of them; `finish` first deletes the uploads a user purge kept for the scan (in the personal space of a user who is gone or being deleted, §5 step 90) once no other live scan references them, then writes the tombstone | 2 |
+| `scanDelete` | reconciler | scan | `{}` | `{phase: "scriptRuns"\|"exportJobs"\|"broker"\|"workers"\|"analyses"\|"files"\|"exports"\|"events"\|"settle"\|"sweep"\|"finish", afterSeq, settleUntil}`; `broker` sets `settleUntil` (ms) to the ingestor's settle delay after the broker objects are gone, and `settle` defers the job until then, so the wait holds no slot; after 10 s of `analyses` batches the job defers itself to now while another `scanDelete` job is due, so the waiting deletions run first and a large scan holds no slot for minutes ahead of them; `finish` first deletes the uploads a user purge kept for the scan (in the personal space of a user who is gone or being deleted, §5 step 90) once no other live scan references them, then writes the tombstone | 2 |
 | `scanRetryFailed` | reconciler | scan | `{round, materialize, cancelledAt?}` (`materialize`: the scan was cancelled, so the job lets the cancelled round settle from `cancelledAt`, then inserts never-run seqs as `cancelled`, [queue](queue.md) §8) | `{phase: "materialize"\|"reset"\|"publish"\|"finish", afterSeq}` | 2 |
-| `export` | reconciler | export | `{exportId}` | `{afterSeq, part}` | `SCANTOR_USER_MAX_CONCURRENT_QUERIES` per space |
+| `export` | reconciler | export | `{exportId}` | `{afterSeq, part}`: JSONL and CSV write their object again from the start after a lease expiry (`part` stays 0); for a parquet export the cursor is advisory, because the document's `parquet.parts` is the truth: a new attempt resumes at part `parquet.partCount` after `parquet.lastSeq` (§4.14). JSONL and CSV `maxAttempts` 3, parquet 8 (`PARQUET_EXPORT_MAX_ATTEMPTS`); `refundAttemptOnStop`, so orchestrator restarts never use up the attempts of a long export; a parquet export without a free export writer slot saves its cursor, keeps its place in a FIFO of the waiting exports and defers itself by 15 s; a released slot goes to the export that waited longest, whose job is woken (`notBefore` = now), so the parts of different exports interleave ([architecture](architecture.md) §11.12) | `SCANTOR_EXPORT_PARQUET_WRITERS` + 4 per process (a parquet export runs only while it holds a writer slot, so JSONL and CSV keep 4) and `SCANTOR_USER_MAX_CONCURRENT_QUERIES` per space; each part of a parquet export also takes one of `SCANTOR_EXPORT_PARQUET_WRITERS` writer slots per process |
 | `taskDelete` | reconciler | task | `{}` | `{phase: "stop"\|"testRuns"\|"images"\|"storage"\|"revisions"\|"workspace"\|"task"}`; `images` sweeps the registry for untracked manifests of builds that the deletion stopped after they started (read from the revisions failed with "the task was deleted", so a restarted job and userPurge step 60 still know them); before `images` and `revisions` it defers itself (60 s) while a non-terminal or deleting scan uses the task, which only a start that resolved its revision just before `deletingAt` can create | 2 |
 | `scriptRun` | api | scriptRun | `{scriptRunId}` | none: the handler resumes from the run's state (`queued`/`building` → build, `running` → adopt the recorded container, [scripts](scripts.md) §6); `maxAttempts` 10, backoff 5 s … 30 s, `refundAttemptOnStop` (§6.8); `onFailed` fails the run (`platform`) and removes its container | `SCANTOR_SCRIPT_RUN_CONCURRENCY` per process, `SCANTOR_SCRIPT_RUN_CONCURRENCY_PER_USER` per space |
 | `scriptDelete` | reconciler | script | `{}` | `{phase: "stop"\|"runs"\|"images"\|"workspace"\|"script"}`; `stop` cancels the active runs and defers itself (20 s after cancelling, then every 5 s while a run job of the script is active); a run inserted after `stop` sends the job back to it before the document goes | 2 |
@@ -1011,17 +1011,56 @@ holds it. Release: `deleteOne({_id, owner: me})`. No extra indexes.
 |---|---|---|---|
 | `_id`, `userId`, `scanId` | uuid | ✓ | `userId` = creator: the user who requested the export |
 | `spaceId`, `groupId` | uuid, uuid \| null | ✓ | the scan's space, copied at create and cascaded by a scan move; `spaceId` *internal* |
-| `format` | `jsonl`\|`csv` | ✓ | |
+| `format` | `jsonl`\|`csv`\|`parquet` | ✓ | `parquet` only through `exportScan` (background) |
 | `filter` | object | ✓ | validated query filter (same allowlist as `queryAnalyses`); `{}` = all |
-| `fields` | string[] \| null | ✓ | dot paths to include; null = whole docs (jsonl) / default columns (csv) |
+| `fields` | string[] \| null | ✓ | dot paths to include; null = whole docs (jsonl) / default columns (csv); always null for parquet (refused at create) |
 | `afterSeq` | int \| null | ✓ | start after this seq |
 | `state` | `queued`\|`running`\|`ready`\|`failed` | ✓ | §6.9 |
-| `key` | string | ✓ | *internal*; `exports/<scanId>/<exportId>.<format>`, independent of space and creator. Exports created before schema version 2 keep `exports/<userId>/<exportId>.<format>` (§9) |
-| `bytes`, `rows` | int | ✓ | |
+| `key` | string | ✓ | *internal*; jsonl and csv: the object `exports/<scanId>/<exportId>.<format>`, independent of space and creator (exports created before schema version 2 keep `exports/<userId>/<exportId>.<format>`, §9); parquet: the export's own prefix `exports/<scanId>/<exportId>/` (always ends with `/`) |
+| `bytes`, `rows` | int | ✓ | jsonl and csv: set when `ready`; parquet: grown with every committed part (`rows` = analyses rows, `bytes` = the export's own objects: tables and lists, then the four final objects; the schema snapshot not counted) |
 | `error` | `{code, message}` \| null | ✓ | |
 | `jobId` | uuid | ✓ | |
+| `linkEpoch` | int | – | *internal*; parquet only: 0 at insert, incremented by `revokeExportLinks`; part of every export link, so an increment ends every link issued before ([architecture](architecture.md) §11.12) |
+| `parquet` | object | – | *internal*; parquet only, initialised at insert with nulls, zeros and no parts (below) |
 | `createdAt`, `finishedAt`, `updatedAt` | Date \| null | ✓ | |
-| `expiresAt` | Date | ✓ | `createdAt + SCANTOR_EXPORT_RETENTION_DAYS` (TTL; the S3 lifecycle rule uses the same days) |
+| `expiresAt` | Date | ✓ | `createdAt + SCANTOR_EXPORT_RETENTION_DAYS` (TTL; the S3 lifecycle rule uses the same days, counted from the objects' creation, so every object outlives its document); `/dl` compares it itself, because the TTL monitor deletes late |
+
+`parquet` (the state of a parquet export, [architecture](architecture.md) §11.12; representations and the ownership
+reads of the export routes project out `parquet.parts` and `parquet.columnTree`, and `/dl` reads none of it):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `source` | `ObjectRef` \| null | `source-<id>.json`, the schema snapshot (§4.14.3), written at the first start under a key of its own per write (`<id>` 8 random lowercase hex characters) and committed with a guarded update (`parquet.source: null`); a handler that loses the commit deletes its own key and uses the winner's. Later starts read it back and compare its SHA-256 (a mismatch fails the export with `internal`) |
+| `snapshotAt` | Date \| null | the first start |
+| `scanStateAtStart` | scan state \| null | the scan's state at the first start (the export manifest's `completeness`) |
+| `untilSeq` | int \| null | the scan's highest seq at the first start; `-1` when it had none. No analysis above it is exported |
+| `schemaSource` | `revision`\|`none` \| null | `none`: the revision or its describe output was gone at the first start, so `config` and `result` are JSON columns |
+| `columns` | `{config, result, configJsonPaths, resultJsonPaths}` \| null | the column modes (`typed`\|`json`) and the sorted JSON paths inside typed roots, from part 0 (§4.14.2) |
+| `columnTree` | `{structFieldOrder, analyses: ColumnNode[], files: ColumnNode[]}` \| null | the column tree of both tables, from part 0; every later part must report the same tree, else the export fails with `internal` |
+| `partCount` | int | committed parts |
+| `lastSeq` | int \| null | the seq the next part starts after: the last part's `lastSeq`, or the end of the seq range it read when it closed at its feed budget (§8) |
+| `parts` | `ExportPart[]` | the committed parts in order, at most `EXPORT_MAX_PARTS` (10 000, about 1 KB each); never in representations |
+| `totals` | object | sums over the committed parts: `analysesBytes`, `filesTableBytes`, `listsBytes`, `filesRows`, `fileCount`, `fileBytes`, `listed`, `listedBytes`, `unlisted`, `unverifiable`, `nonconformingConfig`, `nonconformingResult`, `statuses {<status>: n}` |
+| `manifestInputs` | object \| null | *frozen by the first finalize step* with a guarded write (`parquet.manifestInputs: null`): what the export manifest takes from outside the document, i.e. its `scan` block (picked from the masked Scan representation), the scan's `scheduling.confirmed`, `scantorVersion`, the part bounds and `filesOrigin`; every later finalize builds the manifest from it, so a rerun writes the same bytes. Projected out of representations |
+| `final` | `{manifest, sums, index, indexAria2}` of `ObjectRef` \| null | the objects of the finalize step, set together with `ready` |
+| `complete` | bool \| null | set when `ready`: the selection is the whole scan, the scan was terminal at the first start, the rows equal the scan's confirmed analyses and the seqs are dense (§4.14.3) |
+
+`ObjectRef` = `{path, bytes, sha256}` with `path` relative to the prefix and `sha256` lowercase hex. `ExportPart` =
+`{n, writeId, firstSeq, lastSeq, rows, inputBytes, statuses, nonconforming {config, result}, analyses: ObjectRef,
+files: ObjectRef + {rows, fileBytes, listed, listedBytes, unlisted, unverifiable}, lists: {txt, aria2, sha256} |
+null, writtenAt}`: `n` is 0-based, `writeId` 8 lowercase hex characters drawn per write attempt (it is in every
+object name of the part), `firstSeq`/`lastSeq` are null only for an empty part 0, `inputBytes` counts the UTF-8 row
+lines fed to the writer, `files.rows` every `files[]` entry of the part's analyses, and each list `ObjectRef` adds
+`lines`, the files it names; `lists` is null for a part without listed files.
+
+A part is committed with one conditional update that only the handler holding the job can win:
+`updateOne({_id, state: "running", "parquet.parts": {$size: n}}, {$push: {"parquet.parts": part}, $inc: {rows, bytes,
+"parquet.partCount": 1, "parquet.totals.<field>": …, "parquet.totals.statuses.<status>": …}, $set: {"parquet.lastSeq",
+updatedAt, and for part 0 "parquet.columns", "parquet.columnTree"}})`. A handler whose update matches nothing (a newer
+handler committed part `n`, or the export was deleted or failed) deletes the objects of its own `writeId`, checks its
+lease (a lost lease ends the attempt) and reads the export again: it stops when the export is no longer `running`,
+continues after the parts another handler committed, and otherwise retries.
+More than `EXPORT_MAX_PARTS` parts fail the export with `exportTooLarge`.
 
 ```json
 {
@@ -1047,7 +1086,282 @@ holds it. Release: `deleteOne({_id, owner: me})`. No extra indexes.
 }
 ```
 
-Indexes: `{spaceId: 1, createdAt: -1, _id: -1}` (list), `{scanId: 1}`, `{expiresAt: 1}` with `expireAfterSeconds: 0`.
+A ready parquet export (one part shown, `totals` abbreviated):
+
+```json
+{
+  "_id": "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+  "userId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "spaceId": "0b6f6f0e-3c0e-4a6e-9f0e-5d1f8b0a7c11",
+  "groupId": null,
+  "scanId": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
+  "format": "parquet",
+  "filter": {},
+  "fields": null,
+  "afterSeq": null,
+  "state": "ready",
+  "key": "exports/5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f/0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b/",
+  "bytes": 48213977,
+  "rows": 1000000,
+  "error": null,
+  "jobId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+  "linkEpoch": 0,
+  "parquet": {
+    "source": { "path": "source-7c41d0e2.json", "bytes": 18211, "sha256": "c0de…41" },
+    "snapshotAt": { "$date": "2026-12-17T10:00:02.000Z" },
+    "scanStateAtStart": "completed",
+    "untilSeq": 999999,
+    "schemaSource": "revision",
+    "columns": { "config": "typed", "result": "typed", "configJsonPaths": [], "resultJsonPaths": ["/methods/*/details"] },
+    "columnTree": { "structFieldOrder": "schema", "analyses": ["…"], "files": ["…"] },
+    "partCount": 41,
+    "lastSeq": 999999,
+    "parts": [
+      {
+        "n": 0,
+        "writeId": "3f2a9c1e",
+        "firstSeq": 0,
+        "lastSeq": 24999,
+        "rows": 25000,
+        "inputBytes": 401234567,
+        "statuses": { "succeeded": 24800, "failed": 200 },
+        "nonconforming": { "config": 0, "result": 3 },
+        "analyses": { "path": "tables/analyses/part-00000-3f2a9c1e.parquet", "bytes": 981234, "sha256": "9e1d…07" },
+        "files": { "path": "tables/files/part-00000-3f2a9c1e.parquet", "bytes": 151234, "sha256": "41aa…d2", "rows": 99998, "fileBytes": 5123456789, "listed": 99998, "listedBytes": 5123456789, "unlisted": 0, "unverifiable": 0 },
+        "lists": {
+          "txt": { "path": "lists/files-00000-3f2a9c1e.txt", "bytes": 15899682, "sha256": "77b0…3c", "lines": 99998 },
+          "aria2": { "path": "lists/files-00000-3f2a9c1e.aria2", "bytes": 31899362, "sha256": "e3f9…8a", "lines": 99998 },
+          "sha256": { "path": "lists/files-00000-3f2a9c1e.sha256", "bytes": 12699746, "sha256": "08c2…5f", "lines": 99998 }
+        },
+        "writtenAt": { "$date": "2026-12-17T10:01:10.000Z" }
+      }
+    ],
+    "totals": { "analysesBytes": 40123456, "filesTableBytes": 6123456, "listsBytes": 1967065, "filesRows": 4012345, "fileCount": 4012345, "fileBytes": 201234567890, "listed": 4012345, "listedBytes": 201234567890, "unlisted": 0, "unverifiable": 0, "nonconformingConfig": 0, "nonconformingResult": 12, "statuses": { "succeeded": 990000, "failed": 10000 } },
+    "final": {
+      "manifest": { "path": "manifest.json", "bytes": 81234, "sha256": "4f1c…a9" },
+      "sums": { "path": "SHA256SUMS", "bytes": 21877, "sha256": "b7e2…04" },
+      "index": { "path": "index.txt", "bytes": 6912, "sha256": "2d4e…90" },
+      "indexAria2": { "path": "index.aria2", "bytes": 18877, "sha256": "a1b3…6e" }
+    },
+    "complete": true
+  },
+  "createdAt": { "$date": "2026-12-17T10:00:00.000Z" },
+  "finishedAt": { "$date": "2026-12-17T10:41:12.000Z" },
+  "updatedAt": { "$date": "2026-12-17T10:41:12.000Z" },
+  "expiresAt": { "$date": "2026-12-24T10:00:00.000Z" }
+}
+```
+
+Indexes: `{spaceId: 1, createdAt: -1, _id: -1}` (list), `{scanId: 1}` (also the per-scan cap of parquet exports),
+`{expiresAt: 1}` with `expireAfterSeconds: 0`. Parquet exports add no index and need no migration: their fields are
+optional, and no document written before them has `format: "parquet"`.
+
+#### 4.14.1 Export tables
+
+A part of a parquet export is one file of each export table, sorted by `seq`, written by one run of the export
+writer (`scantor exports write-parquet`, `internal/exporttables`) from row lines the job built: the masked `Analysis`
+representation (secret paths as `"***"`, [security](security.md) SEC-2) without `userId`, with a `path` on every
+file. Part *n* of both tables covers the same seq range, so the tables join part by part.
+
+`tables/analyses/part-<n5>-<writeId>.parquet`, one row per analysis, top-level columns in this order (names are
+scantor's camelCase JSON keys, so `error.type` or `timings.durationMs` are the same paths in DuckDB, the query API,
+CSV `fields` and JSONL):
+
+| Column | Parquet type | Nullable |
+|---|---|---|
+| `id` | STRING (`<scanId>-<seq>`) | no |
+| `seq` | INT64 | no |
+| `scanId` | STRING, dictionary | no |
+| `status` | STRING, dictionary | no |
+| `round`, `attempt` | INT32 | no |
+| `config` | §4.14.2 | yes |
+| `configJson` | JSON (typed mode only) | yes |
+| `result` | §4.14.2 | yes |
+| `resultJson` | JSON (typed mode only) | yes |
+| `error` | `STRUCT{type STRING dictionary, message STRING, retryable BOOLEAN, phase STRING dictionary, attempt INT32, stack STRING, details JSON, at TIMESTAMP}` | yes |
+| `attempts` | `LIST<STRUCT{attempt INT32, round INT32, executionId STRING, workerId STRING, nodeId STRING, startedAt TIMESTAMP, finishedAt TIMESTAMP, durationMs INT64, error <error struct>, logTail STRING}>` | yes |
+| `files` | `LIST<STRUCT{id STRING, name STRING, size INT64, sha256 STRING, contentType STRING dictionary, path STRING}>` | yes |
+| `logTail` | STRING | yes |
+| `timings` | `STRUCT{scheduledAt TIMESTAMP, startedAt TIMESTAMP, finishedAt TIMESTAMP, durationMs INT64}` | yes |
+| `workerId`, `nodeId` | STRING, dictionary | yes |
+| `executionId` | STRING | yes |
+| `createdAt`, `updatedAt` | TIMESTAMP | no |
+
+TIMESTAMP is `TIMESTAMP(MILLIS, isAdjustedToUTC=true)` (DuckDB `TIMESTAMP WITH TIME ZONE`), parsed from the ISO strings
+of the representation. Inside `error`, `attempts` elements and `timings` every field is optional; list elements are
+required; in a `files` element `id`, `name`, `size`, `sha256` and `contentType` are required and `path` is optional.
+`userId` (the scan's creator, constant per scan) is omitted; `workerId`, `nodeId` and `executionId` stay.
+
+`tables/files/part-<n5>-<writeId>.parquet`, one row per `files[]` entry of the part's analyses, listed or not, ordered
+by `seq` and then by array position; every column is required except `path`:
+
+| `seq` INT64 | `analysisId` STRING | `fileId` STRING | `name` STRING | `size` INT64 | `sha256` STRING | `contentType` STRING, dictionary | `path` STRING |
+|---|---|---|---|---|---|---|---|
+
+`name` is the original name: untrusted text, never a path. Join `files.fileId` to a FileRef's `id` (for example
+`result.gallery[1].id`) and `files.seq` to `analyses.seq`.
+
+**Listed files.** A `files[]` entry is *listed* when its stored `key` equals the key the server derives for it
+(`analysisFileKey`, [architecture](architecture.md) §11.5), the analysis' `executionId` is a lowercase uuid, the file
+id a lowercase uuid v4, and the id occurs first at this position of the analysis. A listed file has `path` =
+`files/<seq>/<fileId>/<safeName>` (§9), a file seal and lines in the part's download lists (§4.14.3); every other
+entry is *unlisted* (`path` null, no list line), so a forged or duplicate FileRef never puts a path into a list. A
+listed file whose stored `sha256` is not 64 lowercase hex digits is *unverifiable*: it is listed without a checksum.
+
+**Writer settings** (both tables): zstd at the default level, column chunk statistics and the page index on, no
+statistics in page headers, and no min/max (`SkipPageBounds`) for JSON columns, free text (R3 strings, `error.message`,
+`error.stack`, `logTail`, the same fields of `attempts[]`) and map keys, whose bounds parquet-go would copy whole into
+the footer of every row group; dictionary encoding
+only on the columns marked above (plus string enums of the schemas, R4), split-block bloom filters (10 bits per value)
+on `files.fileId` and `files.sha256`, and `sorting_columns = [seq ASC]` in both tables (parquet-go records it without
+sorting or buffering). Struct fields keep the order of the schema's `properties` (`structFieldOrder: "schema"`, through
+an ordered group node). Row groups close after 65 536 rows or 32 MiB of input row lines (`analyses`) and after 262 144
+rows (`files`, exactly at the bound, even when one analysis's files cross it). The footer's key-value metadata holds `scantor.export` = `{formatVersion, exportId, scanId, table,
+part, writeId}` (in this key order) and `scantor.columns` = the table's `ColumnNode` list. An empty part 0 is a valid
+file with no rows, so a glob over the parts always matches.
+
+**Writer input.** stdin line 1 is the header (`schemas/export-writer.schema.json`: `v`, export and scan id, part,
+`writeId`, the snapshot's schemas and secret paths, and the bounds: row groups, `maxLeafColumns` 1 024, `maxDepth` 16,
+`maxLineBytes` 8 MiB); then one row per line with `seq` strictly increasing. The writer exits 2 (invalid input, the
+export fails) for a bad header, a malformed or over-long line, a decreasing `seq`, a `scanId` other than the header's,
+an `id` other than `<scanId>-<seq>`, an envelope value of the wrong type or a `files[]` entry without `id`, `name`,
+`size`, `sha256` or `contentType`; unknown envelope keys are ignored. A panic of the writer is a platform failure (exit
+3, its stack on stderr), and so is an exit 2 without a result event (a crash of the Go runtime): the job retries both. Its final `result` event carries `rows`, `files`
+(every `files[]` entry), `nonconforming`, `columns`, `tree` and `warnings` (`{column, pointer, reason}` of every JSON node,
+`column` `config` or `result`), and
+the job checks `rows` and `files` against what it sent.
+
+#### 4.14.2 Column mapping
+
+The writer maps `schemas.analysisConfig` (input mode) to the `config` column and `schemas.result` (output mode) to
+`result`, with the snapshot's secret pointers of that root (`internal/exporttables/plan.go`). Rules apply in order at
+every node after `$ref` resolution. A *path* is an RFC 6901 pointer relative to the root with `*` for array items and
+map values (the notation of `secretPaths` and `fileRefPaths`); "JSON" is a `BYTE_ARRAY` leaf with the Parquet `JSON`
+logical type holding the raw JSON text of the masked value. Every schema-derived node is optional (absent and `null`
+both read as NULL).
+
+| Rule | Schema node | Parquet node | `reason` when JSON |
+|---|---|---|---|
+| R0 secrets | node at a secret pointer of the root (`*` matches any property, item or map value) | replaced by `{type: string}` before mapping (the masked `"***"` fits); the pointer `""` makes the whole root JSON | `secretRoot` |
+| R1 FileRef | `x-scantor: "file"`, directly or through `$ref` (checked before other keywords next to the `$ref`) | fixed `STRUCT{id STRING, name STRING, size INT64, sha256 STRING, contentType STRING}`, `fileRef: true`; exempt from the depth limit | |
+| R2 nullable | `type: [X, "null"]`; `anyOf`/`oneOf: [S, {type: "null"}]` | the mapping of X or S; `type: "null"` alone → JSON | `nullOnly` |
+| R3 scalars | `string` (any `format`; `date-time` stays text) / `integer` / `number` / `boolean`; `type: [integer, number]` | STRING / INT64 / DOUBLE / BOOLEAN; DOUBLE | |
+| R4 enum, const | all strings / all integers within ±2^63 / all numbers / all booleans (a `null` member ignored) | STRING (dictionary) / INT64 / DOUBLE / BOOLEAN; mixed → JSON | `mixedEnum` |
+| R5 object | non-empty `properties`, `additionalProperties` absent, `true` or `false` | STRUCT of the properties in declaration order | |
+| R6 object with extras | non-empty `properties` plus an `additionalProperties` schema, `patternProperties`, `propertyNames`, `dependentSchemas` or `unevaluatedProperties` | JSON | `openObject` |
+| R7 map | no `properties` (an empty `properties: {}` counts as none), `additionalProperties: S` that does not map to JSON, optionally `propertyNames` (zod records emit it) | `MAP<STRING, map(S)>` (3-level) | |
+| R8 open object | no `properties` and no map per R7 (`additionalProperties` absent, `true`, `false`, `{}` or JSON-mapped; or `patternProperties`, `dependentSchemas`, `unevaluatedProperties`) | JSON | `openObject` |
+| R9 array | `items: S` | `LIST<map(S)>` (3-level); `prefixItems`, `items: true`/`false`, a missing `items` or `contains` alone → JSON | `tuple` |
+| R10 union | `anyOf`/`oneOf` with ≥ 2 non-null branches | all STRUCT → one merged STRUCT (fields in first-seen order, merged recursively; a field whose types cannot merge becomes JSON `mixedUnion`; two JSON nodes of the same reason merge into that node (both branches' `details: {type: object}` stay `openObject`)); LISTs and MAPs merge their element or value; all one scalar kind → that kind; INT64 + DOUBLE → DOUBLE; merged field names equal ignoring case, or anything else → JSON | `mixedUnion` |
+| R11 `allOf`, `not`, `if` | `allOf` with one element → that element; more → JSON; `not`, `if`/`then`/`else` next to a type are ignored, alone → JSON | | `unsupported` |
+| R12 `$ref` | a local `#/…` is resolved (`internal/schema.ResolveLocalRef`; an unresolvable one → JSON `unsupported`); a ref already on the resolution stack → JSON; a remote ref → JSON; sibling keywords next to a `$ref` are ignored (except R1) | | `recursive`, `remoteRef` |
+| R13 anything else | `{}`, `true`, `false`, a multi-type `type: [A, B]` (non-null), no `type` and no structural keyword | JSON | `unsupported` |
+| R14 limits | depth > 16 → that node JSON; an object, list or map whose property, item or value pointer would exceed 1 024 bytes (the `maxLength` of a pointer) → that node JSON (`tooDeep`); > 1 024 leaves under the root, or more than 64 × 1 024 schema nodes visited (fan-out without recursion), or a column tree that would add more than 1 MiB to the writer result (tree, warnings and jsonPaths, JSON-encoded) → the whole root JSON (`tooManyLeaves`); a STRUCT with no field → JSON; property names equal ignoring case, or an empty name → that object JSON | | `tooDeep`, `tooManyLeaves`, `emptyStruct`, `caseCollision`, `emptyName` |
+| no schema | schema null (`schemaSource: none`) | the whole root JSON | `noSchema` |
+
+**Column modes.** A root that maps to JSON as a whole has mode `json`, and its table has no overflow column;
+otherwise the mode is `typed`, and the table also has the overflow column `configJson` or `resultJson` (JSON).
+`jsonPaths` lists every path inside a typed root that became JSON (sorted). Modes, paths and the whole tree are
+deterministic for a given schema snapshot (`source-<id>.json`), so all parts of an export have the same Parquet schema.
+
+**Value conversion** (plan-driven, decoded with `encoding/json/jsontext`):
+- A value *conforms* when every present leaf fits its node: a string a STRING; an integral number within int64 (also
+  written as `1.0` or `1e3`, exponents beyond ±1000 never count) an INT64; any finite number a DOUBLE; a boolean a
+  BOOLEAN; an object with only declared keys and no duplicate key a STRUCT; an array a LIST; an object a MAP; `null`
+  or absent anywhere.
+- A nonconforming value is written typed with the non-fitting leaves NULL (unknown STRUCT keys dropped), **and** its
+  whole masked value goes into `configJson`/`resultJson`; the part's `nonconforming` counter grows. For conforming
+  values the overflow column is NULL. `COALESCE(resultJson, to_json(result))` therefore reproduces every masked result,
+  up to `null` = absent and number formatting (DuckDB prints DOUBLE `120` as `120.0`).
+- JSON nodes accept anything and are never nonconforming; their text is the raw JSON span of the input line (key order
+  and number text kept; invalid UTF-8 becomes U+FFFD).
+
+**`ColumnNode`** (the writer's result, stored once in `parquet.columnTree`, copied into the export manifest and into
+each table's `scantor.columns` footer): `{name, type, nullable, source, pointer?, reason?, fileRef?, fields?, element?,
+value?}` with `type` one of `string`, `int32`, `int64`, `double`, `boolean`, `timestamp`, `json`, `struct`, `list`,
+`map`, `source` one of `envelope`, `schema`, `secret`, `fallback`, `pointer` the path of a config or result node,
+`reason` one of the reasons above (JSON nodes from a schema only), `fileRef: true` on R1 structs, and the children
+`fields` (STRUCT), `element` (LIST) and `value` (MAP; keys are always strings). Root nodes are named `config` and
+`result`, list children `element` and map children `value`.
+
+Examples (DuckDB `DESCRIBE` of the analyses table, nested parts only):
+
+1. The `tasks/files` result (`item: str`, `length: int`, `data|image|notes: FileRef`, `nested: {data, image: FileRef}`,
+   `gallery: list[FileRef]`) → `result STRUCT(item VARCHAR, length BIGINT, data STRUCT(id VARCHAR, name VARCHAR, size
+   BIGINT, sha256 VARCHAR, contentType VARCHAR), image STRUCT(…), notes STRUCT(…), nested STRUCT(data STRUCT(…), image
+   STRUCT(…)), gallery STRUCT(id VARCHAR, …)[])`, `resultJson JSON`; mode typed, `jsonPaths: []`. `config` of the
+   `list` template: `STRUCT(item VARCHAR, index BIGINT)`.
+2. A result with `methods: array of {kind: enum, confidence: number, details: record<string, unknown>}`,
+   `attributes: record<string, string>`, `steps: array of oneOf[{action: const 'goto', url: string}, {action: const
+   'click', locator: {…}}]`, `status: integer | null`, `value: string | integer` (zod emits `anyOf`) → `methods
+   STRUCT(kind VARCHAR, confidence DOUBLE, details JSON)[]`, `attributes MAP(VARCHAR, VARCHAR)`, `steps STRUCT(action
+   VARCHAR, url VARCHAR, locator STRUCT(…))[]`, `status BIGINT`, `value JSON`; `jsonPaths: ["/methods/*/details",
+   "/value"]` with the reasons `openObject` and `mixedUnion`.
+3. The secret pointer `/auth/*/password` on `auth: {additionalProperties: {type: object, properties: {password: {type:
+   integer}}}}` → `auth MAP(VARCHAR, STRUCT(password VARCHAR))`, values `***`.
+4. The value `{"length": "12", "extra": 1}` against example 1 → `result.length` NULL, the row is nonconforming, and
+   `resultJson` holds `{"item":…,"length":"12","extra":1,…}`.
+5. A revision deleted before the first start → `config JSON`, `result JSON`, no `configJson`/`resultJson` columns,
+   `schemaSource: "none"`.
+
+A breaking change of the tables, the mapping or the export manifest increments `formatVersion` (export manifest,
+footer metadata).
+
+#### 4.14.3 Download lists, export manifest and snapshot
+
+Every object of a parquet export lies below its prefix ([architecture](architecture.md) §11.12, layout in §9). The
+lists are ASCII with LF line endings and a final newline, served as `text/plain; charset=utf-8` without
+`Content-Encoding`; their lines are relative to an export link and hold no secret. `<P>` is a file path
+`files/<seq>/<fileId>/<safeName>`, `<S>` its 44-character file seal. Every byte of a list line is in `[A-Za-z0-9._/-]`
+(plus `=`, `:` and the two leading spaces of the fixed aria2 option lines), and every line is checked against the
+grammar of `shared/utils/export-paths.ts` before it is written, so no list can carry a URL, an option or a dot segment.
+
+| Object | Content |
+|---|---|
+| `lists/files-<n5>-<writeId>.txt` | one line `<S>/<P>` per listed file of part *n*, in files-table order (wget `-i`) |
+| `lists/files-<n5>-<writeId>.aria2` | per listed file the line `<S>/<P>`, then `  out=<P>` and `  checksum=sha-256=<sha256>` (the checksum line omitted for an unverifiable file; aria2c `-i`) |
+| `lists/files-<n5>-<writeId>.sha256` | `<sha256>  <P>` per verifiable listed file (GNU `sha256sum -c`) |
+| `SHA256SUMS` | `<sha256>  <path>` of `manifest.json`, every table part and every list, sorted by path; neither itself nor the index lists |
+| `index.txt` | one line `o/<path>` per own object: `manifest.json`, `SHA256SUMS`, then per part its analyses table, files table and `.txt`, `.aria2`, `.sha256` lists |
+| `index.aria2` | the same entries, each followed by `  out=<path>` and `  checksum=sha-256=<sha256>` (every entry has one: the index lists are written last) |
+| `manifest.json` | the export manifest (below), `application/json` |
+| `source-<id>.json` | the schema snapshot (below), `application/json`; never served |
+
+A list's `lines` counts the files it names: one per listed file in `.txt` and `.aria2` (the option lines not counted),
+one per verifiable listed file in `.sha256`. wget saves a remote `-i` list into the download tree; `index.txt` holds
+only relative paths of objects that `SHA256SUMS` covers, so that is harmless. The chain of trust is
+`getExportLinks.sums.sha256` (authenticated API) → `SHA256SUMS` → everything else; `getExport.parquet.manifest.sha256`
+anchors the manifest too.
+
+**`source-<id>.json`**, the schema snapshot (committed once at the first start, sha256-checked by every later start): `{formatVersion: 1,
+schemaSource, revision: {id, number}, capturedAt, schemas: {analysisConfig, result}, secretPaths: {analysisConfig,
+result}, fileRefPaths}`. The schemas come from the revision's `description` (`schemas.analysisConfig`,
+`schemas.result`, `fileRefPaths`); a missing revision or description gives `schemaSource: none`, both schemas null
+and no FileRef paths. `secretPaths` are the scan's own copy, never the revision's, and the rows are masked with the same
+patterns.
+
+**The export manifest** (`manifest.json`, canonical `schemas/export-manifest.schema.json`, `formatVersion` 1, built in
+`services/exports/manifest.ts`, pretty-printed with a final newline) is deterministic for a given export document: it
+is built only from the document (with the inputs the first finalize froze into `parquet.manifestInputs`) and the
+schema snapshot, so a finalize that runs again after a crash writes the same bytes; it holds no time of the finalize step, no export link, file seal or secret, and no URL but `downloads.filesOrigin`. Its
+keys:
+
+| Key | Content |
+|---|---|
+| `formatVersion`, `kind`, `scantorVersion` | 1, `scantor-parquet-export`, the orchestrator's build version |
+| `export` | `{id, createdAt, expiresAt, snapshotAt, filter, afterSeq, untilSeq, complete, completeness}`; `completeness` = `{selection: "all"\|"filtered", scanStateAtStart, scanTerminal, confirmed, rows, seqDense}` |
+| `scan` | picked from the `Scan` representation, so masking follows the API: `{id, name, state, round, createdAt, startedAt, completedAt, task {id, name}, revision {id, number, ref, language}, scanConfig, settings, scheduling {confirmed, resolved}, stats}`; `ref` is always the bare `<task>@<n>`, `settings` lack `nodeSelector`, `stats` are the six counters and `recountedAt`; the task config, node allocations, conditions, user, space and node data are left out |
+| `schemas` | `{source, analysisConfig, result, fileRefPaths, secretPaths}` of the schema snapshot |
+| `layout` | `{sortedBy: ["seq"], compression: "zstd", structFieldOrder, rowGroup {analysesMaxRows, analysesMaxInputBytes, filesMaxRows}, part {maxRows, maxFiles, maxInputBytes}, filePath: "files/{seq}/{fileId}/{safeName}", omittedColumns: ["userId"]}`; `part` records the bounds configured when the export was finalized |
+| `columns` | `{config {mode, jsonPaths}, result {mode, jsonPaths}, analyses: ColumnNode[], files: ColumnNode[]}` |
+| `tables` | `analyses` `{rows, bytes, nonconforming, parts: [{part, path, rows, bytes, sha256, firstSeq, lastSeq, statuses, nonconforming}]}` and `files` `{rows, bytes, parts: [{part, path, rows, bytes, sha256, firstSeq, lastSeq, fileBytes, listed, unlisted, unverifiable}]}` |
+| `statuses`, `files` | the analyses by status; `{count, bytes, listed, listedBytes, unlisted, unverifiable}` of the scan files |
+| `lists` | `[{part, kind: "txt"\|"aria2"\|"sha256", path, lines, bytes, sha256}]` of the parts with listed files |
+| `downloads` | `{filesOrigin, cutDirs: 4, index: "index.txt", indexAria2: "index.aria2"}`; `filesOrigin` is the origin of `SCANTOR_S3_PUBLIC_URL`, where every link redirects to |
+
+`complete` is true when `selection` is `all` (filter `{}` and `afterSeq` null), the scan was terminal at the first start
+(`completed`, `failed` or `cancelled`), `rows` equals the scan's `scheduling.confirmed` when the export was finalized,
+and the seqs are dense (no rows, or the first part starts at seq 0 and the last ends at `rows − 1`).
 
 ### 4.15 `editors`
 
@@ -1677,7 +1991,7 @@ being deleted is 404, like an unknown one.
 |---|---|---|
 | task | revisions, test runs, bundles and the jobs of all of them; the folder `<name>/` moves with the workspace helper `move` (§6.14, [tasks](tasks.md) §13.1) | the task is being moved, the name is taken in the target, or a folder of that name exists in the target workspace |
 | script | script runs and the jobs of the script and its runs; the folder `.scripts/<name>/` (§6.14, [scripts](scripts.md) §6.10) | the script is being moved, a run of it has an active job, the name or the folder is taken in the target |
-| scan | workers, exports, the jobs of the scan and its exports, the scan's events; analyses, S3 files and RabbitMQ objects are keyed by scan id and stay | the scan is `deleting` or `deleted`, or an unfinished script run reads it (counted before the scan's space changes and again after it: a run inserted meanwhile rolls the move back, and a run created at the same time re-checks its scans after its insert, so one of the two always sees the other) |
+| scan | workers, exports, the jobs of the scan and its exports, the scan's events; analyses, S3 files, export objects and RabbitMQ objects are keyed by scan id and stay. Export links follow the new space at their next request: a holder who cannot read it gets 410 ([architecture](architecture.md) §11.12) | the scan is `deleting` or `deleted`, or an unfinished script run reads it (counted before the scan's space changes and again after it: a run inserted meanwhile rolls the move back, and a run created at the same time re-checks its scans after its insert, so one of the two always sees the other) |
 | upload | – (metadata only) | the target holds the same content, or a scan that is not `deleted` or an unfinished test run outside the target references it (`uploadInUse`) |
 | credential | – (metadata only) | the name is taken in the target, or a task outside the target pulls with it |
 
@@ -1694,8 +2008,8 @@ workspaces and the jobs and events of group spaces stay. The steps run in order,
 | 5 | the user leaves every group |
 | 10, 15 | cancels the personal space's scans and active script runs |
 | 20 | deletes the editor, its API key and its `editors` document |
-| 30 | deletes the exports (object by key, then document) |
-| 40 | marks the personal scans `deleting` first, then reads them (`moveScan` refuses deleting scans, so no scan leaves the space between the read and the deletion); deletes them with the scan-delete logic (broker objects, workers, analyses, files, exports, events); before deleting the scan documents (no tombstone) it deletes the uploads of deleted users that only these scans still referenced (step 90) |
+| 30 | first stops the writes of the personal exports (queued and running ones become `failed` with `exportDeleted`, their jobs are cancelled), then deletes the exports by their stored key (the object of a JSONL or CSV export, the prefix of a parquet export after the exact-prefix guard of §9), then the documents |
+| 40 | marks the personal scans `deleting` first, then reads them (`moveScan` refuses deleting scans, so no scan leaves the space between the read and the deletion); stops the writes of their exports (`scanUnavailable`, jobs cancelled) before any of their analyses go; deletes them with the scan-delete logic (broker objects, workers, analyses, files, exports, events); before deleting the scan documents (no tombstone) it deletes the uploads of deleted users that only these scans still referenced (step 90) |
 | 50 | deletes the test runs of the personal tasks |
 | 60 | deletes their revisions, bundles, task images, snapshots and build logs. It first defers itself (`JobDeferredError`, rechecked every 60 s, not counted as an attempt) while a scan that is not finished or is being deleted uses a personal task (a scan started into a group from a personal revision, or moved there), then resumes at step 60. A paused group scan of a personal revision therefore holds the purge until a member or an admin cancels it or it finishes |
 | 65 | deletes the scripts with their runs (S3 `script-runs/<id>/`, log chunks, documents) and script images |
@@ -1857,7 +2171,7 @@ Active states (count against node capacity and the worker cap of the scan's spac
 | – | `queued` | created by an API handler (`active: true`) |
 | `queued` | `running` | claimed with a lease (`attempts += 1`) |
 | `running` | `succeeded` / `failed` | finished / non-retryable error or `attempts == maxAttempts` (`active: false`, `expiresAt` set) |
-| `running` | `queued` | the runner stopped, the lease expired or a retryable error (`notBefore` = backoff); the kind's `onRequeued` hook resets the subject; a kind with `refundAttemptOnStop` (`scriptRun`) gets the attempt back when the runner stopped (`attempts = max(0, attempts − 1)`), so orchestrator restarts never use up its attempts |
+| `running` | `queued` | the runner stopped, the lease expired or a retryable error (`notBefore` = backoff); the kind's `onRequeued` hook resets the subject; a kind with `refundAttemptOnStop` (`scriptRun`, `export`) gets the attempt back when the runner stopped (`attempts = max(0, attempts − 1)`), so orchestrator restarts never use up its attempts |
 | `running` | `queued` | the handler deferred itself (`JobDeferredError`, for example the settle delay of `scanDelete`): `notBefore` = the time it waits for, the cursor stays, the attempt is given back (`attempts -= 1`) and `onRequeued` does not run, so a waiting job holds no concurrency slot |
 | `queued`, `running` | `cancelled` | subject deleted or cancelled |
 
@@ -1865,6 +2179,21 @@ Active states (count against node capacity and the worker cap of the scan's spac
 
 `queued → running → ready | failed`; `ready` documents disappear by TTL (`expiresAt`) together with the S3
 object (lifecycle rule).
+
+A parquet export stays `running` while its parts are committed one by one: `rows`, `bytes`, `parquet.partCount`,
+`parquet.lastSeq` and `parquet.totals` grow with each commit, which is the progress the API reports. A part is
+committed only with the `$size` guard of §4.14, so a handler that lost its lease never commits; a deferral (no free
+export writer slot) and a retry keep `running`, and the next attempt resumes at the next part. A handler whose commit is
+refused deletes its own write, checks its lease and reads the export again: it stops when the export is no longer
+`running`, continues after the parts another handler committed, and retries otherwise. The finalize step freezes
+`parquet.manifestInputs` once, checks its lease and then sets `ready`, `parquet.final`, `parquet.complete`, the final
+`bytes` and `finishedAt` in one update conditional on `running`. `failed` comes from the job's `onFailed`, whose
+`error.code` is the job's (`exportWriterFailed`, `exportTooLarge`, `queryRejected`, …); the objects of a failed parquet
+export are deleted when it fails (`onFailed`; the lifecycle rule is the backstop). `deleteExport`, `scanDelete` (phases
+`exportJobs` and `exports`) and `userPurge` first stop an export's writes (`stopExportWrites`: `queued` and `running`
+become `failed` with `exportDeleted` or `scanUnavailable`, their jobs are cancelled) and only then delete its objects,
+so a late handler's commit or `ready` update, which require `running`, is refused and it deletes its own write.
+`expiresAt` counts from `createdAt`, aligned with the lifecycle rule.
 
 ### 6.10 Editor state
 
@@ -2069,6 +2398,10 @@ All limits are enforced at the earliest point listed. Values come from the named
 | running editors | `SCANTOR_EDITOR_MAX_RUNNING` | editor manager (429) |
 | concurrent workspace helpers | `SCANTOR_HELPER_CONCURRENCY` (a request waits ≤ 30 s for a slot, then 503); per acting user `SCANTOR_HELPER_CONCURRENCY_PER_USER` across the personal and every group workspace (≤ 30 s, then 429) | helper runner |
 | inline export size | `SCANTOR_EXPORT_INLINE_MAX` analyses | export API |
+| parquet exports per scan | `SCANTOR_EXPORT_PARQUET_MAX_PER_SCAN` queued, running or ready; counted before the insert, so concurrent creates may exceed it by one (the cap bounds storage, not access) | `exportScan` (409 `exportLimitReached`) |
+| part of a parquet export | closes after the analysis at which `SCANTOR_EXPORT_PARQUET_PART_ROWS` rows, `EXPORT_PART_MAX_INPUT_BYTES` (1 GiB) of row lines or `SCANTOR_EXPORT_PARQUET_PART_FILES` (1 … 200 000) listed files are reached, or at the end of a seq range once it has read analyses for `EXPORT_PART_FEED_BUDGET_MS` (30 minutes, half its hour), and the next part starts after that range; at most `EXPORT_MAX_PARTS` (10 000) parts (`exportTooLarge`); one hour of wall clock per part, reading the analyses included | `export` job |
+| export writers | `SCANTOR_EXPORT_PARQUET_WRITERS` subprocesses per orchestrator process (a parquet export without a free one keeps its place in a FIFO and defers itself by 15 s; a released slot wakes the job of the export that waited longest), `SCANTOR_EXPORT_PARQUET_WRITERS` + 4 export jobs per process, each with `GOMEMLIMIT` `SCANTOR_EXPORT_PARQUET_WRITER_MEMORY` and `GOMAXPROCS` 2; row groups 65 536 rows or 32 MiB of input (analyses), 262 144 rows (files); schema limits depth 16 and 1 024 leaves per root, pointers of at most 1 024 bytes and at most 1 MiB of column tree per root; input lines ≤ 8 MiB | `export` job, export writer |
+| export links | decisions cached 5 s per export, user, link epoch and admin power (at most 4 096); 60 failed `/dl` requests (404, 410) per client network (IPv4 address, IPv6 /64) per minute, then 429; presigned redirects valid 10 minutes | `/dl` ([api](api.md) §9) |
 | test run | `limit` ≤ 50, `maxAttempts` ≤ 5, total `SCANTOR_TEST_RUN_TIMEOUT` (API, job); the job keeps one result per seq `0 … limit-1` and bounds each stored analysis (result `SCANTOR_MAX_RESULT_BYTES`, else failed; config `SCANTOR_MAX_ANALYSIS_CONFIG_BYTES`, else left out; log tail 64 KiB, attempt log tails 4 KiB, error details 16 KiB, files §4.4), since the container's output is untrusted | API, job |
 | names | task/script/group/node slugs ≤ 64, qualified names `<group>/<name>` ≤ 129, scan name ≤ 100, credential name ≤ 64, upload name ≤ 255, group description ≤ 500 | API |
 | conditions per scan | 16 | reconciler |
@@ -2115,7 +2448,8 @@ One private bucket `SCANTOR_S3_BUCKET`. Keys are generated by the server only; u
 as a sanitised last segment (`safeName`: NFC, characters outside `[A-Za-z0-9._-]` replaced by `_`, at most
 128 characters, never `.` or `..`, no empty segments) and as object metadata. Keys never name a space or a creator:
 they are keyed by the document they belong to (or its scan, task or run), so moves never touch S3 and objects are
-deleted per document by their stored key or by a prefix of their parent, never by a prefix that names a user.
+deleted per document by their stored key (a parquet export's stored key is its own prefix) or by a prefix of their
+parent, never by a prefix that names a user.
 Objects written before schema version 2 keep their stored keys (§2.3), which the per-document deletes still reach.
 
 | Prefix / key | Content | Written by | Deleted by |
@@ -2125,7 +2459,8 @@ Objects written before schema version 2 keep their stored keys (§2.3), which th
 | `build-logs/<revisionId>.ndjson` | task-pipeline NDJSON events | `revisionBuild` job | `taskDelete` |
 | `files/<scanId>/<seq>/<executionId>/<fileId>/<safeName>` | analysis files; metadata `x-amz-meta-file-id`, `x-amz-meta-name` (`encodeURIComponent` of the name), signed as headers of the presigned PUT and returned in its `headers` ([api](api.md) §8.3) | runtime via presigned PUT | `scanDelete` (whole `files/<scanId>/` prefix) |
 | `test-runs/<testRunId>/build.ndjson`, `test-runs/<testRunId>/log.ndjson`, `test-runs/<testRunId>/files/<seq>/<fileId>/<safeName>` | test-run logs and files | `testRun` job | lifecycle rule after `SCANTOR_TEST_RUN_RETENTION_DAYS` |
-| `exports/<scanId>/<exportId>.<jsonl\|csv>` (legacy `exports/<userId>/<exportId>.<format>`) | background exports | `export` job | lifecycle rule after `SCANTOR_EXPORT_RETENTION_DAYS`, `deleteExport`, `scanDelete` and `userPurge` (each by the export's stored key) |
+| `exports/<scanId>/<exportId>.<jsonl\|csv>` (legacy `exports/<userId>/<exportId>.<format>`) | background JSONL and CSV exports | `export` job | lifecycle rule after `SCANTOR_EXPORT_RETENTION_DAYS`, `deleteExport`, `scanDelete` and `userPurge` (each by the export's stored key) |
+| `exports/<scanId>/<exportId>/` with `source-<id>.json`, `manifest.json`, `SHA256SUMS`, `index.txt`, `index.aria2`, `tables/analyses/part-<n5>-<writeId>.parquet`, `tables/files/part-<n5>-<writeId>.parquet`, `lists/files-<n5>-<writeId>.{txt,aria2,sha256}` | a parquet export (§4.14): the schema snapshot (never served), the export manifest, the checksums, the index lists, both export tables per part and the download lists of the parts with listed files; parquet `application/vnd.apache.parquet`, JSON `application/json`, the rest `text/plain; charset=utf-8`, never `Content-Encoding`. The scan's files stay under `files/<scanId>/` and are only linked | `export` job (tables streamed from the export writer, lists and final objects with `putObject`); a write that lost its fence deletes its own objects by exact key | lifecycle rule after `SCANTOR_EXPORT_RETENTION_DAYS`; `deleteExport`, `scanDelete` and `userPurge` by the stored key, which for a parquet export is its prefix, deleted only after it matched `exports/<uuid>/<exportId>/` with the export's own id. Objects of uncommitted writes are never listed and go with the prefix |
 | `uploads/<uploadId>` (legacy `uploads/<userId>/<sha256>`) | uploaded list files (immutable, one object per upload document) | `createUpload` | `deleteUpload`, `userPurge` (step 90, and step 40 for the uploads an earlier purge kept), `scanDelete` (`finish`: the uploads a purge kept for the scan); each by the upload's stored key |
 | `script-runs/<scriptRunId>/source.tar.gz` | the script folder's pack at run start | `startScriptRun` / `restartScriptRun` (copied from `tmp/snapshots/`) | `scripts-gc` after `expiresAt`, `scriptDelete`, `userPurge` |
 | `script-runs/<scriptRunId>/outputs/<outputId>/<safeName>` | outputs; metadata `output-id`, `name` (`encodeURIComponent` of the name) | the script through presigned UploadPart URLs (multipart) | same as the source (whole `script-runs/<id>/` prefix) |
@@ -2231,9 +2566,12 @@ written. Item 14 records a round-1 ruling.
     MongoDB transaction covers. The document changes space first (the unique index reserves the name in the target),
     the folder follows, the derived documents last; a crash leaves the marker, and the GC finishes or rolls back.
     Scans, uploads and credentials own no folder and move as metadata only.
-23. **S3 keys independent of space and creator** (`uploads/<uploadId>`, `exports/<scanId>/<exportId>.<format>`):
-    moves never copy objects, and deletes go per document. Objects of older versions keep their stored keys instead
-    of being copied by the migration.
+23. **S3 keys independent of space and creator** (`uploads/<uploadId>`, `exports/<scanId>/<exportId>.<format>`,
+    `exports/<scanId>/<exportId>/` for a parquet export): moves never copy objects, and every delete goes by the stored
+    key of each document; a parquet export's stored key is its own prefix, deleted only after `EXPORT_PREFIX`
+    (`exports/<uuid>/<uuid>/`) matched and its last segment equals the export's id, so a corrupted key can never widen
+    a delete to other exports. Objects of older versions keep their stored keys instead of being copied by the
+    migration.
 24. **User purge deletes the personal space only**: group documents a user created belong to the group and outlive
     their creator, whose `userId` then names a deleted user. A personal upload that a live scan of another space still
     references is kept in the deleted user's personal space (admins only) instead of deleted, so the scan keeps running
@@ -2250,6 +2588,14 @@ written. Item 14 records a round-1 ruling.
     with their counts (`prefixCount`, `ipv4Addresses`), so lists never aggregate 50 000 prefixes per AS number, and
     `emptySince` and `changedAt` make the refresh's never-shrink rule and its automatic changes visible. The compiled
     blocklist is stored once with its `sha256`, so nodes compare one hash and fetch it only on change.
+26. **A parquet export keeps its parts in its own document** ([architecture](architecture.md) D33): `parquet.parts`
+    (at most 10 000 entries of about 1 KB, far below 16 MiB) instead of a part collection, so committing a part is one
+    conditional update whose `$size` guard is the fence, the totals grow in the same update, and deleting an export
+    stays one document plus one prefix. Representations and the ownership reads of the export routes (`loadOwned` with
+    a projection) project the parts and the column tree out, and `/dl` reads none of it. The schema snapshot is an S3 object (`source-<id>.json`) with its hash in the document rather than a copy of
+    the schemas in MongoDB, because it can be large and is read once per attempt. Export links are never stored: a
+    per-export `linkEpoch` is the only state they need, so revocation is one increment. No index and no migration are
+    added: the per-scan cap counts with `{scanId: 1}`, `/dl` reads by `_id`, and every new field is optional.
 
 ## 12. Future extensions
 
@@ -2269,5 +2615,6 @@ written. Item 14 records a round-1 ruling.
 | Editor kinds (JupyterLab, terminal) | an `editors.kind` field selecting image and flags; the cookie already binds `startedAt`. |
 | Scheduled scripts, queue reasons on runs | A schedule document calling the run start service; an optional `scriptRuns.queuedReason` ([scripts](scripts.md) §16). |
 | Bundle list, DELETE route, bundles with configs chosen at creation | Bundle documents already carry ids, space and task indexes; a `bundles` list route and `DELETE` need no data-model change, and configs baked at creation would be a field of the bundle info, not of the document. |
+| Parquet export extensions (a longer retention, export links for JSONL and CSV, an option to omit platform ids) | `expiresAt` is one field next to the `exports/` lifecycle rule; `linkEpoch` is independent of the format; the omitted columns are recorded in the export manifest (`layout.omittedColumns`), and a breaking change of the tables increments `formatVersion`. |
 | Idempotent output part reservations | `outputs[].parts: [{partNumber, bytes}]` replacing the single `reservedBytes` counter. |
 | Per-space opt-outs and verified requests | `optOuts` would gain space fields and the compile a list per space; a `verifiedAt` and a verification token on `optOutRequests` would record a proof of control without changing the state machine. |
