@@ -366,7 +366,7 @@ SELECT seq, resultJson FROM 'scantor-export-0f6c1a2b/tables/analyses/*.parquet' 
 Run them with `duckdb -c "…"` or in `duckdb` interactively; the dialog's DuckDB command is the first query. DuckDB
 reads only the columns and row groups a query needs, so queries over large exports stay fast.
 
-A downloaded file is at `files.path` relative to the export directory. DuckDB's `read_text` and `read_blob` take a
+A downloaded file is at `files.path` relative to the export directory. DuckDB's `read_text()` and `read_blob()` take a
 file name or a glob, never a column, so read the files with a glob and join them on `filename`, the path as the glob
 matched it, here with the export directory in front:
 
@@ -377,7 +377,7 @@ FROM 'scantor-export-0f6c1a2b/tables/files/*.parquet' f
 JOIN read_text('scantor-export-0f6c1a2b/files/*/*/*.json') t ON t.filename = 'scantor-export-0f6c1a2b/' || f.path;
 ```
 
-`read_text` fails on a file that is not UTF-8 text; `read_blob` reads any file as bytes. Both read every file the glob
+`read_text()` fails on a file that is not UTF-8 text; `read_blob()` reads any file as bytes. Both read every file the glob
 matches, so narrow it (`files/12/*/*` for the files of seq 12, `*.json` for one kind) or open the files in your own
 code.
 
