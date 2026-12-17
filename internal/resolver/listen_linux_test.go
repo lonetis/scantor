@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -259,35 +260,36 @@ func TestDepartingResolverSteersAway(t *testing.T) {
 	up := fakeDNS(t, rootNS())
 	n := &resolvertest.Network{}
 	n.Add(netip.MustParseAddr("198.51.100.1"), up)
-	// afterStop stops r and returns who answered the queries sent while r drains.
-	afterStop := func(r *running) (map[string]int, int) {
+	// afterStop stops r and returns who answered the queries sent while r drains: it waits until r has
+	// steered new queries away (its "draining" line), which a loaded machine can delay well past the stop.
+	afterStop := func(h *harness, r *running) (map[string]int, int) {
 		t.Helper()
 		done := make(chan struct{})
 		go func() {
 			stop(t, r)
 			close(done)
 		}()
-		time.Sleep(20 * time.Millisecond)
+		eventually(t, 5*time.Second, func() bool { return strings.Contains(h.logs.String(), "node resolver draining") })
 		served, failed := servedBy(t, addr, 40)
 		<-done
 		return served, failed
 	}
 	// The newer resolver stops (a replacement that the daemon removes again): the older keeps every
 	// query.
-	_, blue := startOn(t, addr, "sha256:blue", "198.51.100.1:53", n)
-	_, green := startOn(t, addr, "sha256:green", "198.51.100.1:53", n)
-	if served, failed := afterStop(green); failed != 0 || served["sha256:green"] != 0 {
+	blueH, blue := startOn(t, addr, "sha256:blue", "198.51.100.1:53", n)
+	greenH, green := startOn(t, addr, "sha256:green", "198.51.100.1:53", n)
+	if served, failed := afterStop(greenH, green); failed != 0 || served["sha256:green"] != 0 {
 		t.Errorf("the newer resolver departing: served %v, %d failed", served, failed)
 	}
 	// A replacement wins and the older resolver stops: the replacement takes every query.
-	_, red := startOn(t, addr, "sha256:red", "198.51.100.1:53", n)
-	if served, failed := afterStop(blue); failed != 0 || served["sha256:blue"] != 0 {
+	redH, red := startOn(t, addr, "sha256:red", "198.51.100.1:53", n)
+	if served, failed := afterStop(blueH, blue); failed != 0 || served["sha256:blue"] != 0 {
 		t.Errorf("the older resolver departing: served %v, %d failed", served, failed)
 	}
 	// The next replacement binds next to red, which bound second but is now the only (first) socket:
 	// when red stops, gold takes every query.
 	_, gold := startOn(t, addr, "sha256:gold", "198.51.100.1:53", n)
-	if served, failed := afterStop(red); failed != 0 || served["sha256:red"] != 0 || served["sha256:gold"] != 40 {
+	if served, failed := afterStop(redH, red); failed != 0 || served["sha256:red"] != 0 || served["sha256:gold"] != 40 {
 		t.Errorf("a former replacement departing: served %v, %d failed", served, failed)
 	}
 	_ = gold

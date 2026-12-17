@@ -1120,7 +1120,8 @@ servers; a daemon-level `dns` setting in `daemon.json` gives the resolver usable
   - On SIGTERM the departing resolver steers new queries away from itself: to index 0 while a socket that was bound
     when it bound is still there (it is the newer of the two), otherwise to index 1 when another socket exists (the
     resolver that bound after it), and attaches nothing when it is alone. Without the socket tables the bind order
-    decides (a resolver that bound second steers to 0, one that bound first to 1). It keeps serving until no
+    decides (a resolver that bound second steers to 0, one that bound first to 1). It then logs "node resolver
+    draining" (`steeredAway` false when it was alone or the kernel refused both programs), keeps serving until no
     request has been in flight for 300 ms or 3.5 s have passed, then closes its sockets directly and exits 0.
   - The indexes assume at most two resolvers per address (the kernel moves the last socket into the place of one
     that leaves), which holds because the manager runs at most one replacement next to the serving resolver

@@ -98,6 +98,7 @@ func (h *handover) depart() {
 	if h.udp == nil {
 		return
 	}
+	steered := false
 	for _, s := range []struct {
 		network string
 		conn    syscall.Conn
@@ -109,8 +110,11 @@ func (h *handover) depart() {
 		}
 		if err := steer(s.conn, target); err != nil {
 			h.log.Debug("steer new queries away", "network", s.network, "error", err)
+			continue
 		}
+		steered = true
 	}
+	h.log.Info("node resolver draining", "listen", h.addr.String(), "steeredAway", steered)
 }
 
 // departTarget returns the index a departing resolver steers to; false when it is alone.
