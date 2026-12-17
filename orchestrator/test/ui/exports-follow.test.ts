@@ -2,18 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useCursorList } from '../../app/composables/useCursorList'
 import type { Export } from '#shared/types/exports'
 import { EXPORT_POLL_MS, exportPollDelay, exportRows, useExports } from '../../app/composables/useExports'
+import { freshManifestUrl } from '../../app/utils/exports'
 
 // Following an export until it is ready (docs/ui.md §5.13.6, §9): every 2 s, doubling after failures up to 60 s, and
-// never after the export expired or the API refused it for good.
+// never after the export expired or the API refused it for good. A ready parquet export offers its download links,
+// also through the tunnel URL, while its export manifest follows a presigned link like every download.
 
 let answers: (() => unknown)[]
 let reads: number
 /** features.downloads of the stubbed instance info (false through the tunnel URL) */
 let downloads: boolean
 /** every toast the composable showed */
-let toasts: { title?: string; actions?: { label: string }[] }[]
+let toasts: { title?: string; description?: string; actions?: { label: string; onClick: () => void }[] }[]
 /** every presigned URL a download followed */
 let followed: string[]
+/** the props of every dialog opened through useOverlay */
+let opened: Record<string, unknown>[]
 
 function exportOf(id: string, state = 'running', expiresInMs = 3_600_000) {
   return { id, scanId: 'scan', state, format: 'jsonl', rows: 0, bytes: 0, error: null, expiresAt: new Date(Date.now() + expiresInMs).toISOString() }
@@ -32,11 +36,19 @@ beforeEach(() => {
   downloads = true
   toasts = []
   followed = []
+  opened = []
   vi.stubGlobal('useCursorList', useCursorList)
   vi.stubGlobal('apiQuery', (query: Record<string, unknown>) => query)
   vi.stubGlobal('toApiError', (cause: unknown) => cause)
   vi.stubGlobal('useToast', () => ({ add: (toast: (typeof toasts)[number]) => toasts.push(toast) }))
-  vi.stubGlobal('useOverlay', () => ({}))
+  vi.stubGlobal('useOverlay', () => ({
+    create: () => ({
+      open: async (props: Record<string, unknown>) => {
+        opened.push(props)
+      },
+    }),
+  }))
+  vi.stubGlobal('freshManifestUrl', freshManifestUrl)
   vi.stubGlobal('useInstance', () => ({ features: { value: { downloads } }, downloadsAvailable: async () => downloads }))
   vi.stubGlobal('navigateToDownload', (url: string) => followed.push(url))
   vi.stubGlobal('formatCount', String)
@@ -151,5 +163,68 @@ describe('exportRows (the exports tab)', () => {
     const followed = new Map([['other', item('other', 50, 'running', 'other-scan')], ['old', item('old', 5, 'running')]])
     expect(exportRows(listed, followed, 'scan').map((row) => row.id)).toEqual(['b'])
     expect(exportRows([], followed, 'scan').map((row) => row.id)).toEqual(['old'])
+  })
+})
+
+describe('parquet exports (UI-RES-024)', () => {
+  const MANIFEST = 'https://s3.example.com/p/manifest.json?X-Amz-Signature=m'
+
+  function readyParquet(id: string, manifestExpiresInMs = 600_000, url = MANIFEST) {
+    return {
+      ...exportOf(id, 'ready'),
+      format: 'parquet',
+      rows: 3,
+      bytes: 9000,
+      parquet: {
+        // One of the five entries is unlisted: `bytes` counts it, `listedBytes` only the four listed files.
+        files: { count: 5, bytes: 1234, listed: 4, listedBytes: 1000, unlisted: 1 },
+        manifest: { bytes: 800, sha256: 'a'.repeat(64), download: { url, expiresAt: new Date(Date.now() + manifestExpiresInMs).toISOString() } },
+      },
+    }
+  }
+
+  it('announces a ready parquet export with its listed files and their size and opens its download links from the toast', async () => {
+    answers.push(() => readyParquet('p1'))
+    await start('p1')
+    await vi.advanceTimersByTimeAsync(EXPORT_POLL_MS)
+    expect(toasts.map((toast) => [toast.title, toast.description, toast.actions?.map((action) => action.label)])).toEqual([
+      ['Export ready', '3 rows, 4 files (1000)', ['Show download links']],
+    ])
+    toasts[0]!.actions![0]!.onClick()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opened).toHaveLength(1)
+    expect((opened[0]!.item as Export).id).toBe('p1')
+    // The dialog reads the links itself; the toast never presigns or follows anything.
+    expect(followed).toEqual([])
+  })
+
+  it('offers the download links through the tunnel URL too', async () => {
+    downloads = false
+    answers.push(() => readyParquet('p2'))
+    await start('p2')
+    await vi.advanceTimersByTimeAsync(EXPORT_POLL_MS)
+    expect(toasts.map((toast) => toast.actions?.map((action) => action.label))).toEqual([['Show download links']])
+    toasts[0]!.actions![0]!.onClick()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opened).toHaveLength(1)
+  })
+
+  it('follows the presigned link of the export manifest, read again when it expires within 30 s', async () => {
+    await useExports('scan').downloadManifest(readyParquet('p3') as never)
+    expect(followed).toEqual([MANIFEST])
+    expect(reads).toBe(0)
+
+    const renewed = 'https://s3.example.com/p/manifest.json?X-Amz-Signature=renewed'
+    answers.push(() => readyParquet('p3', 600_000, renewed))
+    await useExports('scan').downloadManifest(readyParquet('p3', 10_000) as never)
+    expect(reads).toBe(1)
+    expect(followed).toEqual([MANIFEST, renewed])
+  })
+
+  it('never follows the export manifest link through the tunnel URL', async () => {
+    downloads = false
+    await useExports('scan').downloadManifest(readyParquet('p4', 10_000) as never)
+    expect(followed).toEqual([])
+    expect(reads).toBe(0)
   })
 })

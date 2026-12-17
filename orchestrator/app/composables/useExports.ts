@@ -1,15 +1,18 @@
 import { computed, defineAsyncComponent, shallowRef, toValue, type MaybeRefOrGetter } from 'vue'
 import type { Page } from '#shared/types/common'
+import type { ExportLinks } from '#shared/types/export-links'
 import type { Export } from '#shared/types/exports'
 import type { Scan } from '#shared/types/scans'
 import type { AnalysisStatus, ExportFormat } from '#shared/utils/enums'
 
 // Background exports of a scan (docs/ui.md §5.13.6; docs/api.md §4.15). The UI always uses exportScan (never the
 // inline export). A created export is followed with getExport every 2 s until it is ready or failed, then a toast
-// offers the download (without the downloads feature it only announces the export). Following is module-wide, so an
-// export started from the scan controls is still followed when the exports tab is not open; like every poll
-// (docs/ui.md §9) it pauses while the tab is hidden and doubles its interval after each failure up to 60 s, and it ends
-// when the export expired or was deleted or the API refuses it.
+// offers the download (without the downloads feature it only announces the export), or for a parquet export its
+// download links (also through the tunnel URL: the links name the public URL, ExportLinksModal says so). Following is
+// module-wide, so an export started from the scan controls is still followed when the exports tab is not open; like
+// every poll (docs/ui.md §9) it pauses while the tab is hidden and doubles its interval after each failure up to 60 s,
+// and it ends when the export expired or was deleted or the API refuses it. Export links are read only by the open
+// ExportLinksModal (getExportLinks on every open) and never kept here: they are a secret bound to the signed-in user.
 
 export const EXPORT_POLL_MS = 2000
 const EXPORT_POLL_MAX_MS = 60_000
@@ -107,7 +110,18 @@ export function useExports(scanId: MaybeRefOrGetter<string | null | undefined> =
   const items = computed(() => (list.loaded.value ? exportRows(list.items.value, followed.value, toValue(scanId) ?? null) : []))
 
   function announce(item: Export): void {
-    if (item.state === 'ready') {
+    if (item.state === 'ready' && item.format === 'parquet') {
+      const files = item.parquet?.files
+      toast.add({
+        title: 'Export ready',
+        description: files
+          ? `${formatCount(item.rows)} rows, ${formatCount(files.listed)} files (${formatBytes(files.listedBytes)})`
+          : `${formatCount(item.rows)} rows`,
+        color: 'success',
+        icon: 'i-lucide-link',
+        actions: [{ label: 'Show download links', icon: 'i-lucide-link', color: 'neutral', variant: 'outline', onClick: () => void openLinks(item) }],
+      })
+    } else if (item.state === 'ready') {
       toast.add({
         title: 'Export ready',
         description: `${formatCount(item.rows)} rows, ${formatBytes(item.bytes)}`,
@@ -178,6 +192,36 @@ export function useExports(scanId: MaybeRefOrGetter<string | null | undefined> =
     return result ?? null
   }
 
+  /**
+   * Opens the download links dialog of a ready parquet export, which reads the links itself; available through the
+   * tunnel URL too. Resolves when the dialog closed.
+   */
+  async function openLinks(item: Export): Promise<void> {
+    // Loaded lazily: the dialog itself uses this composable.
+    const modal = overlay.create(
+      defineAsyncComponent(() => import('~/components/ExportLinksModal.vue')),
+      { destroyOnClose: true },
+    )
+    await modal.open({ item })
+  }
+
+  /** getExportLinks: minted for the signed-in user on every call; errors are shown by the caller. */
+  function links(item: Pick<Export, 'id'>): Promise<ExportLinks> {
+    return api<ExportLinks>(`/api/exports/${encodeURIComponent(item.id)}/links`, { toast: false })
+  }
+
+  /** revokeExportLinks: every link of the export stops working, also those other members hold. */
+  async function revokeLinks(item: Pick<Export, 'id'>): Promise<void> {
+    await api(`/api/exports/${encodeURIComponent(item.id)}/links`, { method: 'DELETE' })
+  }
+
+  /** Downloads the export manifest of a ready parquet export; its presigned link is read again when it expires soon. */
+  async function downloadManifest(item: Export): Promise<void> {
+    if (!(await downloadsAvailable())) return
+    const url = freshManifestUrl(item) ?? (await api<Export>(`/api/exports/${encodeURIComponent(item.id)}`)).parquet?.manifest?.download.url
+    if (url) navigateToDownload(url)
+  }
+
   /** Downloads a ready export; the link is presigned anew on every getExport. */
   async function download(item: Export): Promise<void> {
     if (!(await downloadsAvailable())) return
@@ -217,6 +261,10 @@ export function useExports(scanId: MaybeRefOrGetter<string | null | undefined> =
     create,
     remove,
     download,
+    downloadManifest,
     openExportModal,
+    openLinks,
+    links,
+    revokeLinks,
   }
 }

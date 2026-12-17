@@ -5,9 +5,11 @@ import type { Scan } from '#shared/types/scans'
 import { ANALYSIS_STATUSES, type AnalysisStatus, type ExportFormat } from '#shared/utils/enums'
 
 // Starts a background export of a scan (docs/ui.md §5.13.6): format, a status quick filter or a JSON filter, and
-// optional fields (comma-separated dot paths) → exportScan (never the inline export). The created export is followed
-// by useExports until it is ready (then a toast offers the download). Use it with `v-model:open` or through
-// useExports().openExportModal (useOverlay); it emits `close` with the created export, or null when cancelled.
+// optional fields (comma-separated dot paths; not for parquet, whose tables hold every field) → exportScan (never the
+// inline export). The created export is followed by useExports until it is ready (then a toast offers the download, or
+// the download links of a parquet export). A refusal without a field (exportLimitReached: the scan has as many parquet
+// exports as allowed) shows as the form's alert. Use it with `v-model:open` or through useExports().openExportModal
+// (useOverlay); it emits `close` with the created export, or null when cancelled.
 const props = withDefaults(defineProps<{
   scan: Pick<Scan, 'id' | 'name'>
   filter?: Record<string, unknown>
@@ -27,9 +29,16 @@ function finish(created: Export | null): void {
 
 const format = ref<ExportFormat>('jsonl')
 const formatItems = [
-  { label: 'JSON Lines (.jsonl)', value: 'jsonl', description: 'One masked analysis document per line, or only the chosen fields.' },
-  { label: 'CSV (.csv)', value: 'csv', description: 'One row per analysis; nested values JSON-encoded.' },
+  { label: `${exportFormatLabel('jsonl')} (.jsonl)`, value: 'jsonl', description: 'One masked analysis document per line, or only the chosen fields.' },
+  { label: `${exportFormatLabel('csv')} (.csv)`, value: 'csv', description: 'One row per analysis; nested values JSON-encoded.' },
+  {
+    label: `${exportFormatLabel('parquet')} (tables and download lists)`,
+    value: 'parquet',
+    description: 'Typed tables for DuckDB, Polars or pandas, plus wget and aria2c lists of every file of the selected analyses. Files are linked, not copied.',
+  },
 ]
+/** Fields choose JSON Lines or CSV columns; a parquet export always holds every field. */
+const takesFields = computed(() => format.value !== 'parquet')
 const filterMode = ref<'status' | 'json'>(props.filter ? 'json' : 'status')
 const filterModeItems = [
   { label: 'Status', value: 'status' },
@@ -43,7 +52,14 @@ const submitting = ref(false)
 const apiError = shallowRef<ApiError | null>(null)
 
 const filterParse = computed(() => (filterMode.value === 'json' ? parseEditor(filterText.value, 'object', false) : {}))
-const fields = computed(() => fieldsText.value.split(',').map((field) => field.trim()).filter((field) => field.length > 0))
+const fields = computed(() =>
+  takesFields.value
+    ? fieldsText.value
+        .split(',')
+        .map((field) => field.trim())
+        .filter((field) => field.length > 0)
+    : [],
+)
 const fieldsError = computed(() => {
   if (fields.value.length > 64) return 'At most 64 fields.'
   const bad = fields.value.find((field) => field.split('.').some((segment) => segment === '' || segment.startsWith('$')))
@@ -57,6 +73,8 @@ const filterError = computed(() => {
   return typeof path === 'string' && path.startsWith('filter') ? `${apiError.value!.message} (at ${path})` : undefined
 })
 const fieldsApiError = computed(() => {
+  // Without the Fields input (parquet) every API error shows as the form's alert.
+  if (!takesFields.value) return undefined
   const issue = apiError.value ? errorIssues(apiError.value).find((entry) => entry.path.startsWith('fields')) : undefined
   return fieldsError.value ?? issue?.message
 })
@@ -93,7 +111,7 @@ async function submit(): Promise<void> {
   <UModal
     v-model:open="open"
     :title="`Export results of ${scan.name || shortId(scan.id)}`"
-    description="A background export writes a file you can download for the retention period."
+    description="A background export writes files you can download for the retention period."
     :ui="{ content: 'sm:max-w-xl' }"
     :content="dialogContent"
   >
@@ -122,6 +140,7 @@ async function submit(): Promise<void> {
           <UTextarea v-model="filterText" :rows="4" autoresize class="w-full font-mono text-xs" spellcheck="false" />
         </UFormField>
         <UFormField
+          v-if="takesFields"
           label="Fields"
           name="fields"
           :error="fieldsApiError"

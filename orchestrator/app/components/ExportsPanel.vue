@@ -3,10 +3,13 @@ import type { TableColumn } from '@nuxt/ui'
 import type { Export } from '#shared/types/exports'
 import type { Scan } from '#shared/types/scans'
 
-// The exports tab of a scan (docs/ui.md §5.13.6): listExports?scanId= with format, state, rows, size, created and
-// expiry; "Download" follows a fresh presigned link (disabled without the downloads feature), delete asks first.
-// Unsettled exports are followed every 2 s by useExports, which also announces ready exports with a toast. New exports
-// start in the ExportModal; one started from the scan controls or the query console joins the table as it is followed.
+// The exports tab of a scan (docs/ui.md §5.13.6): listExports?scanId= with format, state (a running parquet export
+// with its progress), rows, size, files (parquet: the listed files and their bytes, linked, not copied), created and
+// expiry; "Download" follows a fresh presigned link of a JSON Lines or CSV export (disabled without the downloads
+// feature), "Download links" opens the ExportLinksModal of a ready parquet export (also through the tunnel URL, whose
+// links name the public URL), delete asks first. Unsettled exports are followed every 2 s by useExports, which also
+// announces ready exports with a toast. New exports start in the ExportModal; one started from the scan controls or the
+// query console joins the table as it is followed.
 const props = defineProps<{
   scan: Pick<Scan, 'id' | 'name' | 'state'>
 }>()
@@ -45,7 +48,7 @@ async function download(item: Export): Promise<void> {
 async function remove(item: Export): Promise<void> {
   const confirmed = await confirm({
     title: 'Delete export?',
-    description: `The ${item.format.toUpperCase()} export of ${formatCount(item.rows)} rows and its file are deleted. Download links handed out earlier stop working.`,
+    description: exportDeleteText(item),
     confirmLabel: 'Delete export',
   })
   if (!confirmed) return
@@ -66,6 +69,7 @@ const columns: TableColumn<Export>[] = [
   { accessorKey: 'state', header: 'State' },
   { accessorKey: 'rows', header: 'Rows' },
   { accessorKey: 'bytes', header: 'Size' },
+  { id: 'files', header: 'Files' },
   { id: 'selection', header: 'Selection' },
   { accessorKey: 'createdAt', header: 'Created' },
   { accessorKey: 'expiresAt', header: 'Expires' },
@@ -97,7 +101,10 @@ const columns: TableColumn<Export>[] = [
       </template>
       <template #state-cell="{ row }">
         <div class="flex flex-col gap-0.5">
-          <StatusBadge kind="export" :state="row.original.state" />
+          <div class="flex items-center gap-1.5">
+            <StatusBadge kind="export" :state="row.original.state" />
+            <span v-if="exportProgressPercent(row.original) !== null" class="text-xs tabular-nums text-muted">{{ exportProgressPercent(row.original) }}%</span>
+          </div>
           <span v-if="row.original.error" class="max-w-56 truncate text-xs text-error">{{ row.original.error.message }}</span>
         </div>
       </template>
@@ -105,7 +112,17 @@ const columns: TableColumn<Export>[] = [
         <span class="tabular-nums">{{ formatCount(row.original.rows) }}</span>
       </template>
       <template #bytes-cell="{ row }">
-        <BytesText :bytes="row.original.bytes" />
+        <UTooltip v-if="row.original.format === 'parquet'" :text="exportSizeTooltip(row.original.bytes)">
+          <span class="whitespace-nowrap tabular-nums">{{ formatBytes(row.original.bytes) }}</span>
+        </UTooltip>
+        <BytesText v-else :bytes="row.original.bytes" />
+      </template>
+      <template #files-cell="{ row }">
+        <div v-if="row.original.parquet" class="flex flex-col">
+          <span class="tabular-nums">{{ formatCount(row.original.parquet.files.listed) }}</span>
+          <BytesText :bytes="row.original.parquet.files.listedBytes" class="text-xs text-muted" />
+        </div>
+        <span v-else class="text-dimmed">–</span>
       </template>
       <template #selection-cell="{ row }">
         <UTooltip :text="JSON.stringify(row.original.filter)">
@@ -117,7 +134,17 @@ const columns: TableColumn<Export>[] = [
       <template #expiresAt-cell="{ row }"><RelativeTime :value="row.original.expiresAt" /></template>
       <template #actions-cell="{ row }">
         <div class="flex justify-end gap-1">
-          <UTooltip v-if="row.original.state === 'ready'" :text="downloadsUnavailableText(publicUrl)" :disabled="features.downloads">
+          <UButton
+            v-if="row.original.state === 'ready' && row.original.format === 'parquet'"
+            label="Download links"
+            icon="i-lucide-link"
+            color="neutral"
+            variant="outline"
+            size="xs"
+            :aria-label="`Download links of ${describe(row.original)}`"
+            @click="exports.openLinks(row.original)"
+          />
+          <UTooltip v-else-if="row.original.state === 'ready'" :text="downloadsUnavailableText(publicUrl)" :disabled="features.downloads">
             <span>
               <UButton
                 label="Download"

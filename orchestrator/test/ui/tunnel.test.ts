@@ -71,6 +71,7 @@ describe('presigned download controls', () => {
     ['components/TestRunAnalysisSlideover.vue', 'icon="i-lucide-file-down"'],
     ['components/ExportsPanel.vue', 'label="Download"'],
     ['components/BundleModal.vue', 'label="Download bundle"'],
+    ['components/ExportLinksModal.vue', 'label="Download export manifest"'],
     ['pages/tasks/[taskId]/revisions/[revision].vue', 'label="Download source"'],
     ['pages/scripts/[scriptId]/runs/[runId].vue', 'label="Download source"'],
     ['pages/scripts/[scriptId]/runs/[runId].vue', ':label="`Download ${stripEscapes(output.name)}`"'],
@@ -86,6 +87,18 @@ describe('presigned download controls', () => {
       expect(source(file)).toContain('if (!(await downloadsAvailable())) return')
     },
   )
+
+  // The export links of a parquet export always name the public URL (getExportLinks works through the tunnel URL), so
+  // the dialog that shows them stays available there and only says where the commands work.
+  it('"Download links" of a parquet export is never gated by the downloads feature', () => {
+    const button = buttonWith('components/ExportsPanel.vue', 'label="Download links"')
+    expect(button).not.toContain('features.downloads')
+    expect(button).not.toContain(':disabled=')
+    const dialog = source('components/ExportLinksModal.vue')
+    expect(dialog).toMatch(/<p v-if="isTunnel" data-testid="export-links-tunnel-hint"/)
+    // The toast action that opens the dialog is offered whatever the downloads feature says.
+    expect(source('composables/useExports.ts')).toMatch(/actions: \[\{ label: 'Show download links',[^\n]*onClick: \(\) => void openLinks\(item\) \}\]/)
+  })
 
   it('FileChip loads a preview only once the instance info allows downloads, and loads the info itself while it is missing', () => {
     const chip = source('components/FileChip.vue')
