@@ -62,15 +62,31 @@ func validResolverConfig(t *testing.T, addr string) string {
 	return string(cfg)
 }
 
+// freeUDPAndTCPAddr is a loopback address whose port is free for UDP and for TCP: the resolver binds both, and a port
+// that is only free for UDP (another test's TCP socket holds it) fails the bind until its retry.
+func freeUDPAndTCPAddr(t *testing.T) string {
+	t.Helper()
+	for range 20 {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		pc, err := net.ListenPacket("udp4", addr)
+		_ = ln.Close()
+		if err == nil {
+			_ = pc.Close()
+			return addr
+		}
+	}
+	t.Fatal("no loopback port is free for both UDP and TCP")
+	return ""
+}
+
 // serve answers until SIGINT/SIGTERM, then drains and exits 0; it refuses the domains of its repeated
 // --opt-out-domains flags.
 func TestNodeResolverServeStopsOnSignal(t *testing.T) {
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := pc.LocalAddr().String()
-	_ = pc.Close()
+	addr := freeUDPAndTCPAddr(t)
 	cfg := validResolverConfig(t, addr)
 	app, out, errOut := testApp(nil)
 	done := make(chan int, 1)
@@ -80,14 +96,15 @@ func TestNodeResolverServeStopsOnSignal(t *testing.T) {
 	}()
 	q := new(dns.Msg)
 	q.SetQuestion(resolver.ProbeName, dns.TypeTXT)
-	deadline := time.Now().Add(5 * time.Second)
+	// Longer than one bind retry (5 s): a port another test's socket holds for a moment delays the bind once.
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		r, _, err := (&dns.Client{Timeout: 200 * time.Millisecond}).Exchange(q, addr)
 		if err == nil && len(r.Answer) == 1 && strings.Contains(r.Answer[0].String(), "spec=sha256:abc") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the resolver did not answer: %v (stderr %q)", err, errOut.String())
+			t.Fatalf("the resolver did not answer: %v (stderr %q, log %q)", err, errOut.String(), out.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
