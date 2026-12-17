@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Account } from '#shared/types/account'
 import type { JobAccepted, Page } from '#shared/types/common'
 import type { Credential } from '#shared/types/credentials'
+import type { ExportLinks } from '#shared/types/export-links'
 import type { Export } from '#shared/types/exports'
 import type { Group, GroupSummary } from '#shared/types/groups'
 import type { Job } from '#shared/types/jobs'
@@ -19,6 +20,7 @@ import { cancelIfActive, eventTypes, getScan, scanOps, UNPLACEABLE_SETTINGS, wai
 import { exampleWithDefaults, lifecycleTask } from '../helpers/api-scans-tasks'
 import { runInWorkspace, writeTaskFiles } from '../helpers/api-tasks-support'
 import { GIT_REPOS, ntfyMessages } from '../helpers/fixtures-server'
+import { dlRequest, fetchExportObject, readyParquetExport } from '../helpers/parquet'
 import { SMALL_SETTINGS, waitForScanState } from '../helpers/scans'
 import { probeScriptFiles, startRun, waitForScriptRun, type ProbeResult } from '../helpers/scripts'
 import { exampleTaskDir, fixtureTaskDir, removeDir, waitForRevision, type UploadedTask } from '../helpers/tasks'
@@ -150,6 +152,16 @@ function startIdle(api: ApiClient, body: Record<string, unknown>) {
 
 function exportScan(api: ApiClient, scanId: string) {
   return api.call<Export>('exportScan', { path: { scanId }, body: { format: 'jsonl' }, query: { wait: 60 } })
+}
+
+/**
+ * The status of an export link's export manifest, requested without any credential. A 429 (the failure limit of /dl,
+ * which every spec's client network shares) is waited out once.
+ */
+async function linkStatus(links: ExportLinks): Promise<number> {
+  const response = await dlRequest(`${links.base}o/manifest.json`)
+  if (response.status === 410) expect(response.json<{ error: { code: string } }>().error.code).toBe('exportGone')
+  return response.status
 }
 
 test.describe('group administration', () => {
@@ -760,6 +772,43 @@ test.describe('moves', () => {
         scriptRef: `${group.name}/${script.name}`,
         ...inGroup(group),
       })
+    },
+  )
+})
+
+test.describe('export links of a group space', () => {
+  test(
+    'a removed member’s export link answers 410 while a remaining member’s works, and a scan move ends the links of those who cannot read its new space',
+    { tag: ['@GROUP-023'] },
+    async ({ adminApi, alice, bob, carol, groups, space, cleanup }) => {
+      test.setTimeout(300_000)
+      const [shared, group] = await Promise.all([space.task(), groups.create({ members: [alice, bob, carol] })])
+
+      // A scan of alice's that never ran (cancelled, no analyses), moved into the group, and bob's parquet export of it.
+      const scan = ok(await startIdle(alice.api, { revision: shared.revision.ref, group: null }), 'startScan')
+      cleanup.defer(() => cancelIfActive(alice.api, scan.id))
+      ok(await alice.api.cancelScan(scan.id), 'cancelScan')
+      await waitForScanState(alice.api, scan.id, 'cancelled', 60_000)
+      expect(ok(await move<Scan>(alice.api, 'scan', scan.id, group.id), 'moveScan')).toMatchObject(inGroup(group))
+      const exported = await readyParquetExport(bob.api, scan.id)
+      expect(exported).toMatchObject({ ...inGroup(group), userId: bob.id, format: 'parquet' })
+
+      // Every member gets links of their own; each works.
+      const linksOf = async (member: Member) => ok(await member.api.call<ExportLinks>('getExportLinks', { path: { exportId: exported.id } }), 'getExportLinks')
+      const [aliceLinks, bobLinks, carolLinks] = await Promise.all([linksOf(alice), linksOf(bob), linksOf(carol)])
+      expect(new Set([aliceLinks.base, bobLinks.base, carolLinks.base]).size).toBe(3)
+      for (const links of [aliceLinks, bobLinks, carolLinks]) expect((await fetchExportObject(links, 'manifest.json')).length).toBe(links.manifest.bytes)
+
+      // Carol leaves the group: her link answers 410 at its next request, bob's keeps working.
+      ok(await removeMember(adminApi, group.id, carol.id), 'removeGroupMember')
+      await expect.poll(() => linkStatus(carolLinks), { timeout: 20_000, intervals: [1_000] }).toBe(410)
+      expect((await fetchExportObject(bobLinks, 'manifest.json')).length).toBe(bobLinks.manifest.bytes)
+      errorOf(await carol.api.call('getExportLinks', { path: { exportId: exported.id } }), 404, 'notFound')
+
+      // Alice moves the scan (and its export) into her personal space: bob can no longer read it, alice still can.
+      expect(ok(await move<Scan>(alice.api, 'scan', scan.id, null), 'moveScan')).toMatchObject(personalOf(alice.id))
+      await expect.poll(() => linkStatus(bobLinks), { timeout: 20_000, intervals: [1_000] }).toBe(410)
+      expect((await fetchExportObject(aliceLinks, 'manifest.json')).length).toBe(aliceLinks.manifest.bytes)
     },
   )
 })

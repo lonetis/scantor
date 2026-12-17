@@ -17,6 +17,7 @@
     "@playwright/test": "1.64.1",
     "ajv": "^8.20.0",
     "amqplib": "^2.2.0",
+    "hyparquet": "1.35.2",
     "tar-stream": "^3.2.2",
     "yaml": "^2.9.1"
   },

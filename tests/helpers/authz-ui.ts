@@ -16,6 +16,7 @@ import { GIT_REPOS } from './fixtures-server'
 import { createGroup, deleteGroup } from './groups'
 import type { OpenApiIndex } from './openapi'
 import { withDomainListChange } from './opt-outs'
+import { readyParquetExport } from './parquet'
 import { SMALL_SETTINGS, startScan, waitForScanState } from './scans'
 import { submitOptOutForm } from './singletons'
 import { exampleTaskDir, fixtureTaskDir, uploadAndPublish, type UploadedTask } from './tasks'
@@ -87,11 +88,15 @@ export interface UiWorld {
   /** schema-zoo: forms with every widget (secret, array, "Edit as JSON") and a completed test run */
   zoo: UploadedTask
   zooTestRun: TestRun
-  /** the `files` example with a completed two-analysis scan (results with file chips and image previews) and an export */
+  /**
+   * the `files` example with a completed two-analysis scan (results with file chips and image previews), a jsonl export
+   * and a ready parquet export (its "Download links" dialog)
+   */
   files: UploadedTask
   scan: Scan
   analysis: Analysis
   exportId: string
+  exportParquetId: string
   /** a scan whose workers can never be placed (condition workersPending) */
   pendingScan: Scan
   /** hostile-label: a revision that failed at static (build errors) */
@@ -177,16 +182,17 @@ export async function createWorld(api: ApiClient, label: string, options: { slee
         })
         .toContain('workersPending'),
     ])
-    const [analyses, exported, scripted] = await Promise.all([
+    const [analyses, exported, exportedParquet, scripted] = await Promise.all([
       api.call<ListPage<Analysis>>('listAnalyses', { path: { scanId: scan.id } }).then((r) => ok(r, 'listAnalyses')),
       api
         .call<{ id: string; state: string }>('exportScan', { path: { scanId: scan.id }, body: { format: 'jsonl' }, query: { wait: 60 } })
         .then((r) => ok(r, 'exportScan')),
+      readyParquetExport(api, scan.id),
       runScript(api, scriptCreated, completed),
     ])
     const analysis = analyses.items.find((a) => a.seq === 0) ?? analyses.items[0]
     if (!analysis) throw new Error(`the scan ${scan.id} of the world has no analyses`)
-    return { files, scan: completed, analysis, exportId: exported.id, pendingScan, ...scripted }
+    return { files, scan: completed, analysis, exportId: exported.id, exportParquetId: exportedParquet.id, pendingScan, ...scripted }
   })()
   const [zoo, files, failed, draft, git, sleep] = await Promise.all([
     zooChain,
@@ -376,7 +382,30 @@ export function uiPages(world: UiWorld, tenant: UiTenant, node: Node, uiGroup: U
       viewer: 'user',
       ready: (p) => expect(p.getByText('scan.created').first()).toBeVisible({ timeout: SLOW }),
     },
-    { name: 'scan exports', path: `/scans/${scan.id}?tab=exports`, viewer: 'user', ready: (p) => row(p, world.exportId) },
+    {
+      name: 'scan exports',
+      path: `/scans/${scan.id}?tab=exports`,
+      viewer: 'user',
+      ready: async (p) => {
+        await row(p, world.exportId)
+        await row(p, world.exportParquetId)
+      },
+    },
+    {
+      name: 'export links',
+      path: `/scans/${scan.id}?tab=exports`,
+      viewer: 'user',
+      // The dialog of the ready parquet export (it has no route of its own), once its links have loaded.
+      ready: async (p) => {
+        await p
+          .locator(`tr[data-row-id="${world.exportParquetId}"]`)
+          .getByRole('button', { name: /^Download links of / })
+          .click({ timeout: SLOW })
+        const dialog = p.getByRole('dialog', { name: /^Download links of parquet export / })
+        await expect(dialog.getByRole('region', { name: 'Tables and files with wget' })).toBeVisible({ timeout: SLOW })
+        await expect(dialog.getByRole('button', { name: 'Revoke links', exact: true })).toBeVisible({ timeout: SLOW })
+      },
+    },
     { name: 'analysis', path: `/scans/${scan.id}?tab=results&analysis=${world.analysis.seq}`, viewer: 'user', ready: (p) => testId(p, 'analysis-slideover') },
     { name: 'pending scan', path: `/scans/${world.pendingScan.id}`, viewer: 'user', ready: (p) => testId(p, 'condition-workersPending') },
     { name: 'templates', path: '/templates', viewer: 'user', ready: (p) => button(p, /^Estimate /) },

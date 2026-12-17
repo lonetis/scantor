@@ -111,9 +111,13 @@ function sessionCookie(state: string): string {
   return (JSON.parse(readFileSync(state, 'utf8')) as { cookies: { name: string; value: string }[] }).cookies.map((c) => `${c.name}=${c.value}`).join('; ')
 }
 
-/** Destructive operations in an order that keeps parents alive until their children were tried. */
+/**
+ * Destructive operations in an order that keeps parents alive until their children were tried: the deletions of a
+ * task, a scan, a script and an export (whose links revokeExportLinks addresses) come last.
+ */
+const PARENT_DELETIONS = new Set(['deleteTask', 'deleteScan', 'deleteScript', 'deleteExport'])
 function destructiveRank(op: OpenApiOperation): number {
-  if (op.operationId === 'deleteTask' || op.operationId === 'deleteScan' || op.operationId === 'deleteScript') return 3
+  if (PARENT_DELETIONS.has(op.operationId)) return 3
   return op.method === 'delete' ? 2 : 1
 }
 const byDestructiveOrder = (x: OpenApiOperation, y: OpenApiOperation) => destructiveRank(x) - destructiveRank(y) || x.operationId.localeCompare(y.operationId)
@@ -412,6 +416,7 @@ test.describe('authorization matrix', () => {
           'getFileDownload',
           'getTestRun',
           'getExport',
+          'getExportLinks',
           'getUpload',
           'getJob',
           'getScript',
@@ -467,6 +472,7 @@ test.describe('authorization matrix', () => {
               'retryFailedAnalyses',
               'cancelTestRun',
               'deleteExport',
+              'revokeExportLinks',
               'deleteUpload',
               'deleteCredential',
               'deleteApiKey',
@@ -734,6 +740,7 @@ test.describe('authorization matrix', () => {
       a.analysisId,
       a.testRunId,
       a.exportId,
+      a.exportParquetId,
       a.uploadId,
       a.credentialId,
       a.jobId,
@@ -1257,6 +1264,7 @@ test.describe('authorization matrix', () => {
         g.analysisId,
         g.testRunId,
         g.exportId,
+        g.exportParquetId,
         g.uploadId,
         g.xUploadId,
         g.credentialId,

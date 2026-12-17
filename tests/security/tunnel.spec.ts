@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { dashboardListenerUrl, rawRequest, type RawResponse } from '../helpers/api-auth'
 import { CONTAINERS, docker, DockerError } from '../helpers/docker'
@@ -21,8 +22,8 @@ import { expect, test as base, unique } from '../fixtures'
 
 // The tunnel's request classification (docs/auth.md §4.5, security.md TUN-1…TUN-3, TUN-7): a request is a tunnel
 // request only when its socket peer is the compose service `cloudflared` and its Host is the tunnel URL's host; exactly
-// one of the two is 421 Misdirected Request. Through the tunnel the machine, tools, registry and editor prefixes do not
-// exist, and the client IP is the rightmost X-Forwarded-For entry. The stack's stand-in tunnel (docs/testing.md §7.3)
+// one of the two is 421 Misdirected Request. Through the tunnel the machine, tools, registry and editor prefixes and the
+// export links (`/dl`) do not exist, and the client IP is the rightmost X-Forwarded-For entry. The stack's stand-in tunnel (docs/testing.md §7.3)
 // is the `cloudflared` peer; other peers are the runner on the dashboard listener and containers on scantor-sandbox and
 // scantor-scripts (a container there that claims the alias `cloudflared` is in chaos/tunnel.spec.ts, because it takes
 // the name over from the stand-in). The disclaimer host has a route of its own to the disclaimer listener (:3002) and
@@ -158,10 +159,13 @@ test.describe('tunnel requests', () => {
     }
   })
 
-  test('the refused prefixes answer 404 through the tunnel before any body or credential is read', { tag: ['@TUNNEL-003'] }, async ({ env }) => {
+  test('the refused prefixes answer 404 through the tunnel before any body or credential is read', { tag: ['@TUNNEL-003', '@TUNNEL-020'] }, async ({ env }) => {
     const since = new Date()
     const oversized = JSON.stringify({ padding: 'x'.repeat(1536 * 1024) })
-    const cases: { method: string; path: string; headers?: Record<string, string>; body?: string; publicStatus: number }[] = [
+    // A well-formed export link (of no export): on the public URL /dl answers a POST with 405 before it reads the path,
+    // so the tunnel's 404 comes first; its message never echoes the path, which holds the link token.
+    const exportLink = `/dl/${randomUUID()}/sdl_${'A'.repeat(48)}/o/manifest.json`
+    const cases: { method: string; path: string; headers?: Record<string, string>; body?: string; publicStatus: number; message?: string }[] = [
       // A runtime body above its 1 MiB cap: 413 on the public URL, so the tunnel's 404 came before the body limit.
       {
         method: 'POST',
@@ -179,18 +183,23 @@ test.describe('tunnel requests', () => {
       // The prefix itself and a trailing slash: anonymous requests are 401 on the public URL, which authenticates first.
       { method: 'GET', path: '/api/node', publicStatus: 401 },
       { method: 'GET', path: '/api/node/', publicStatus: 401 },
+      // Export links: /dl exists only on the public URL, where it never looks at a credential.
+      { method: 'POST', path: exportLink, headers: { Authorization: 'Bearer sk_scantor_invalid' }, publicStatus: 405, message: 'no download at this link' },
     ]
-    for (const { method, path, headers, body, publicStatus } of cases) {
+    for (const { method, path, headers, body, publicStatus, message } of cases) {
       const requestId = unique('tunnel-refused')
       const through = await rawRequest(`${env.tunnelUrl}${path}`, { method, headers: { ...headers, 'X-Request-Id': requestId }, body })
       const label = `${method} ${path} through the tunnel`
       expect(through.status, `${label}: ${through.text().slice(0, 200)}`).toBe(404)
       const error = through.json<{ error: { code: string; message: string } }>().error
       expect(error.code, label).toBe('notFound')
-      expect(error.message, label).toBe(`no operation at ${path.split('?')[0]}`)
+      expect(error.message, label).toBe(message ?? `no operation at ${path.split('?')[0]}`)
+      expect(through.text(), label).not.toContain('sdl_')
       const line = await waitForOrchestratorLog(since, (candidate) => candidate.msg === 'request' && candidate.requestId === requestId)
       expect(line, label).toMatchObject({ origin: 'tunnel', status: 404, code: 'notFound' })
       expect(line.principal, label).toBeUndefined()
+      // /dl never ran: the line names no export link.
+      expect(line.exportId, label).toBeUndefined()
 
       const direct = await rawRequest(`${env.publicUrl}${path}`, { method, headers, body })
       expect(direct.status, `${method} ${path} on the public URL: ${direct.text().slice(0, 200)}`).toBe(publicStatus)

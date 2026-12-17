@@ -35,6 +35,8 @@ export interface Ids {
   /** a stored output of the script run */
   outputId: string
   exportId: string
+  /** a ready parquet export (the export links operations); `exportId` is a jsonl or csv export, which has no links */
+  exportParquetId: string
   uploadId: string
   credentialId: string
   keyId: string
@@ -353,6 +355,11 @@ export const REQUESTS: Record<string, OperationRequests> = {
   listExports: { valid: none },
   getExport: { valid: none },
   deleteExport: { valid: none },
+  // The seeded ready parquet export; issuing links changes nothing stored.
+  getExportLinks: { valid: (ids) => ({ path: { exportId: ids.exportParquetId } }) },
+  // Revoking bumps the link epoch (and `updatedAt`) of the seeded parquet export; `safe` addresses the jsonl export,
+  // which has no links (409 invalidState after every scope check).
+  revokeExportLinks: { valid: (ids) => ({ path: { exportId: ids.exportParquetId } }), safe: (ids) => ({ path: { exportId: ids.exportId } }) },
   listJobs: { valid: none },
   getJob: { valid: none },
 

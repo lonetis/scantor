@@ -30,6 +30,7 @@ import {
 import { PRIVATE_GIT_CREDENTIAL } from '../helpers/fixtures-server'
 import { createGroup, deleteGroupAndResources, removeGroupMember } from '../helpers/groups'
 import { stackKeys } from '../helpers/keys'
+import { readyParquetExport } from '../helpers/parquet'
 import { SMALL_SETTINGS, startScan, waitForScanState } from '../helpers/scans'
 import {
   AUTHZ_SCRIPT_OUTPUT,
@@ -254,18 +255,22 @@ setup('seed tenants A and B and group G for the authorization matrix', async ({ 
     expect([scanG.groupId, scanG.userId], 'M’s scan of G’s revision lives in G').toEqual([group.id, seededM.user.id])
     expect([xScan.groupId, xScan.userId], 'X’s scan of G’s revision lives in G').toEqual([group.id, seededX.user.id])
 
-    // A: a ready export (its job is A's job) and a completed script run of the scan; G: A's export of M's scan and M's
-    // run of A's script on M's scan; in parallel. The workers drain and stop after the completion; the scans'
-    // representations (workers summary) and the workers' tokens (a stopped worker's token is refused) are final only then.
-    const [exported, scripted, exportedG, scriptedG] = await Promise.all([
+    // A: a ready jsonl export (its job is A's job), a ready parquet export and a completed script run of the scan; G: A's
+    // jsonl export of M's scan, M's parquet export of it and M's run of A's script on M's scan; in parallel. The workers
+    // drain and stop after the completion; the scans' representations (workers summary) and the workers' tokens (a
+    // stopped worker's token is refused) are final only then.
+    const [exported, exportedParquet, scripted, exportedG, exportedParquetG, scriptedG] = await Promise.all([
       aApi.call<Export>('exportScan', { path: { scanId: scan.id }, body: { format: 'jsonl' }, query: { wait: 120 } }).then((r) => ok(r, 'exportScan')),
+      readyParquetExport(aApi, scan.id),
       completedScriptRun(aApi, scriptA.id, scan.id),
       aApi.call<Export>('exportScan', { path: { scanId: scanG.id }, body: { format: 'jsonl' }, query: { wait: 120 } }).then((r) => ok(r, 'exportScan')),
+      readyParquetExport(mApi, scanG.id),
       completedScriptRun(mApi, scriptG.id, scanG.id),
       workersStopped(aApi, scan.id, 'A'),
       workersStopped(mApi, scanG.id, 'G'),
     ])
     expect([exported.state, exportedG.state]).toEqual(['ready', 'ready'])
+    expect([exportedParquet.groupId, exportedParquetG.groupId], 'the parquet exports live in their scans’ spaces').toEqual([null, group.id])
     const [analysis, analysisG] = await Promise.all([onlyAnalysis(aApi, scan.id), onlyAnalysis(mApi, scanG.id)])
 
     // The workers of A's scan (stopped now), with the tokens the orchestrator derived for them, and those of G's scan.
@@ -303,6 +308,7 @@ setup('seed tenants A and B and group G for the authorization matrix', async ({ 
       analysisId: analysis.id,
       fileId: analysis.files[0]!.id,
       exportId: exported.id,
+      exportParquetId: exportedParquet.id,
       uploadId: upload.id,
       credentialId: credential.id,
       jobId: exported.jobId,
@@ -337,6 +343,7 @@ setup('seed tenants A and B and group G for the authorization matrix', async ({ 
       analysisId: analysisG.id,
       fileId: analysisG.files[0]!.id,
       exportId: exportedG.id,
+      exportParquetId: exportedParquetG.id,
       uploadId: uploadG.id,
       credentialId: credentialG.id,
       jobId: exportedG.jobId,

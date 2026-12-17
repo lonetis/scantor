@@ -3,6 +3,8 @@ import { NODE_STATES, SCAN_STATES } from '#shared/utils/enums'
 import { ok } from '../helpers/api-client'
 import { metricValue, parseMetrics, scrapeMetrics, settleScan, UNPLACEABLE_SETTINGS, type MetricSample } from '../helpers/api-results'
 import { NodeTracker } from '../helpers/api-platform-nodes'
+import { env } from '../helpers/env'
+import { dlRequest } from '../helpers/parquet'
 import { expect, test as fixturesTest, unique } from '../fixtures'
 import { apiResultsTest } from '../helpers/api-results-fixtures'
 
@@ -67,8 +69,8 @@ function nodeMetricsOf(samples: readonly MetricSample[], node: string): Record<s
   )
 }
 
-/** Route labels of requests that match no operation (server/services/metrics/http.ts). */
-const FIXED_ROUTE_LABELS = ['/mcp', '/api/auth/*', '/api/docs', '/.well-known/*', 'unmatched']
+/** Route labels of requests that match no operation (server/services/metrics/http.ts); every export link is `/dl/*`. */
+const FIXED_ROUTE_LABELS = ['/mcp', '/api/auth/*', '/api/docs', '/.well-known/*', '/dl/*', 'unmatched']
 
 type ErrorBody = { error: { code: string; details?: { issues?: { path: string }[] } } }
 
@@ -188,10 +190,14 @@ test.describe('GET /api/metrics', () => {
     const unmatchedPath = `/api/${unique('no-such-route')}`
     const route = { method: 'GET', route: '/api/scans/{scanId}', status: '404' }
     const unmatched = { method: 'GET', route: 'unmatched', status: '404' }
+    // An export link that names no export: its path holds a link token, which no label may carry.
+    const linkExportId = randomUUID()
+    const link = { method: 'GET', route: '/dl/*', status: '404' }
     const before = await scrapeMetrics(adminApi)
 
     for (let n = 0; n < 3; n++) expect((await api.getScan(scanId)).status).toBe(404)
     expect((await api.request.get(unmatchedPath)).status()).toBe(404)
+    expect((await dlRequest(`${env.publicUrl}/dl/${linkExportId}/sdl_${'A'.repeat(48)}/o/manifest.json`)).status).toBe(404)
 
     // A request is recorded when its response closes, so the counter may trail the response by a moment.
     let after = before
@@ -207,6 +213,7 @@ test.describe('GET /api/metrics', () => {
     expect(metricValue(after, 'scantor_http_requests_total', unmatched) - metricValue(before, 'scantor_http_requests_total', unmatched)).toBeGreaterThanOrEqual(
       1,
     )
+    expect(metricValue(after, 'scantor_http_requests_total', link) - metricValue(before, 'scantor_http_requests_total', link)).toBeGreaterThanOrEqual(1)
     const durations = after.filter((sample) => sample.name === 'scantor_http_request_duration_seconds_count' && sample.labels.route === '/api/scans/{scanId}')
     expect(durations.map((sample) => sample.labels.method)).toContain('GET')
 
@@ -214,6 +221,8 @@ test.describe('GET /api/metrics', () => {
     const raw = (await adminApi.call('getMetrics')).raw.toString('utf8')
     expect(raw).not.toContain(scanId)
     expect(raw).not.toContain(unmatchedPath)
+    expect(raw).not.toContain(linkExportId)
+    expect(raw).not.toContain('sdl_')
     const templates = new Set([...Object.keys(openapi.document.paths), ...FIXED_ROUTE_LABELS])
     const routes = new Set(
       parseMetrics(raw)

@@ -1,13 +1,15 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { ProtocolError, type Client, type Tool } from '@modelcontextprotocol/client'
+import type { Export } from '#shared/types/exports'
 import type { Group } from '#shared/types/groups'
 import type { Node } from '#shared/types/nodes'
 import { ok } from '../helpers/api-client'
 import { NodeTracker } from '../helpers/api-platform-nodes'
+import { stackEnv } from '../helpers/docker'
 import { connectMcpWithKey } from '../helpers/mcp'
 import { createTemporaryKey, type TemporaryKey } from '../helpers/mcp-accounts'
 import { authorize } from '../helpers/mcp-oauth'
-import { callOk, callTool, callToolError, unwrap } from '../helpers/mcp-tools'
+import { callOk, callTool, callToolError, pollTool, unwrap } from '../helpers/mcp-tools'
 import { cancelScriptRunIfActive } from '../helpers/security-scripts'
 import { domainListChangeFixture } from '../helpers/opt-outs'
 import { DISCLAIMER_URL, submitOptOutForm, withDisclaimer } from '../helpers/singletons'
@@ -16,8 +18,8 @@ import { withMcpTenants, type SharedScans, type SharedTasks } from '../helpers/m
 import { expect, test as base, unique } from '../fixtures'
 
 // The MCP tool catalogue and the tool-call contract (docs/mcp.md §4, §5; docs/api.md §10): the curated table, the
-// annotations, level filtering, the `wait` parameters, structured errors, untrusted-data wrapping, masked secrets and
-// the confirmation of full script runs.
+// annotations, level filtering, the `wait` parameters, structured errors, untrusted-data wrapping, masked secrets, the
+// confirmation of full script runs, and parquet exports, whose export links never reach a tool.
 // The catalogue is read through API keys: an admin's `default` key has the admin level and sees every tool. The tool
 // calls inspect two scans of the schema-zoo fixture that each worker runs once: a completed one with a secret in its
 // task config, and one that stays pending because no node is in its pool.
@@ -650,6 +652,65 @@ test.describe('MCP tool calls', () => {
           ok(await api.deleteTask(taskId), 'deleteTask')
         }
         expect((await adminApi.call('deleteGroup', { path: { group: group.id } })).status).toBe(202)
+      }
+    },
+  )
+
+  test(
+    'export_scan with format parquet and get_export return the parquet summary with the manifest’s presigned URL and no link; no tool returns export links',
+    { tag: ['@MCP-024'] },
+    async ({ api, openapi, mcpKey, sharedTasks, sharedScans }) => {
+      // Export links are bearer credentials: getExportLinks and revokeExportLinks are no tools (docs/mcp.md §5).
+      const { tools } = await mcpKey.listTools()
+      expect(toolNames(tools).filter((name) => name.includes('link'))).toEqual([])
+      for (const operationId of ['getExportLinks', 'revokeExportLinks']) expect(openapi.get(operationId).extensions['x-mcp'], operationId).toBe(false)
+      const format = (tools.find((tool) => tool.name === 'export_scan')!.inputSchema.properties as Record<string, { enum?: string[] }>).format
+      expect(format?.enum).toEqual(['jsonl', 'csv', 'parquet'])
+
+      const { scan } = await completedScan(sharedTasks, sharedScans)
+      const started = await callTool<Export & { _wait?: string }>(mcpKey, 'export_scan', { scanId: scan.id, format: 'parquet', wait: 50 })
+      expect(started.result.isError, started.texts.join('\n')).toBeFalsy()
+      const exportId = started.json!.id
+      try {
+        expect(started.json).toMatchObject({ scanId: scan.id, format: 'parquet', fields: null })
+        expect(started.json).not.toHaveProperty('download')
+        await pollTool(mcpKey, 'get_export', { exportId }, (value) => value.state === 'ready' || value.state === 'failed', 240_000)
+        const got = await callTool<Export>(mcpKey, 'get_export', { exportId })
+        expect(got.result.isError, got.texts.join('\n')).toBeFalsy()
+        const exported = got.json!
+        expect(exported.state, JSON.stringify(exported.error)).toBe('ready')
+        expect(exported).not.toHaveProperty('download')
+        expect(exported.parquet).toMatchObject({
+          parts: expect.any(Number),
+          complete: true,
+          manifest: {
+            bytes: expect.any(Number),
+            sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+            download: { url: expect.any(String), expiresAt: expect.any(String) },
+          },
+        })
+        expect(exported.parquet!.parts).toBeGreaterThan(0)
+
+        // The manifest's URL is a presigned GET of the file storage (10 minutes, as every download), whose content has
+        // the summary's hash.
+        const manifest = exported.parquet!.manifest!
+        const url = new URL(manifest.download.url)
+        expect(url.origin).toBe(new URL(stackEnv().SCANTOR_S3_PUBLIC_URL!).origin)
+        expect(url.searchParams.get('X-Amz-Expires')).toBe('600')
+        const response = await fetch(url)
+        expect(response.status).toBe(200)
+        const body = Buffer.from(await response.arrayBuffer())
+        expect([body.length, createHash('sha256').update(body).digest('hex')]).toEqual([manifest.bytes, manifest.sha256])
+        expect(JSON.parse(body.toString('utf8'))).toMatchObject({ formatVersion: 1, kind: 'scantor-parquet-export', export: { id: exportId } })
+
+        // No tool result and no export manifest holds an export link.
+        for (const text of [...started.texts, ...got.texts, body.toString('utf8')]) {
+          expect(text).not.toContain('/dl/')
+          expect(text).not.toContain('sdl_')
+        }
+      } finally {
+        const deleted = await api.call('deleteExport', { path: { exportId } })
+        expect([204, 404]).toContain(deleted.status)
       }
     },
   )

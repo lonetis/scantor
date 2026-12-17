@@ -1,8 +1,12 @@
 import type { Locator, Page, Request } from '@playwright/test'
 import type { Analysis } from '#shared/types/analyses'
+import type { ExportLinks } from '#shared/types/export-links'
+import type { Export } from '#shared/types/exports'
+import type { InstanceInfo } from '#shared/types/instance'
 import type { Scan } from '#shared/types/scans'
 import { expect, test, unique } from '../fixtures'
 import { ok, type ApiClient } from '../helpers/api-client'
+import { env } from '../helpers/env'
 import type { OpenApiIndex } from '../helpers/openapi'
 import {
   SHARED_SETUP_TIMEOUT_MS,
@@ -591,6 +595,7 @@ test.describe('results of a finished scan', () => {
       await page.getByRole('button', { name: 'New export' }).click()
       const dialog = page.getByRole('dialog', { name: `Export results of ${scan.name}` })
       await expect(dialog.getByRole('radio', { name: /JSON Lines/ })).toBeChecked()
+      await expect(dialog.getByRole('radio', { name: /^Parquet/ })).not.toBeChecked()
       await dialog.getByRole('radio', { name: /CSV/ }).check()
       await expect(dialog).toContainText('Default columns:')
       const fields = dialog.getByRole('textbox', { name: 'Fields' })
@@ -621,9 +626,11 @@ test.describe('results of a finished scan', () => {
       const table = uTable(page, 'Exports')
       await page.getByRole('button', { name: 'Refresh exports' }).click()
       const exportRow = row(table, exported.id)
-      await expect(table.getByRole('columnheader')).toHaveText(['Format', 'State', 'Rows', 'Size', 'Selection', 'Created', 'Expires', ''])
+      await expect(table.getByRole('columnheader')).toHaveText(['Format', 'State', 'Rows', 'Size', 'Files', 'Selection', 'Created', 'Expires', ''])
       await expect(badges(exportRow)).toHaveText('ready')
       await expect(exportRow).toContainText('csv')
+      // Only a parquet export lists files (UI-RES-024); a CSV export shows a dash.
+      await expect(exportRow.getByRole('cell').nth(4)).toHaveText('–')
       await expect(exportRow).toContainText('{"status":{"$in":["succeeded"]}}')
       await expect(exportRow).toContainText('seq, status, result.value')
       await expect(exportRow).toContainText(/in \d+ days?/)
@@ -662,6 +669,117 @@ test.describe('results of a finished scan', () => {
       expect([200, 202, 204, 404]).toContain(deleted.status)
     }
   })
+
+  test(
+    'parquet exports: the dialog offers Parquet without Fields, and a ready one shows its files and a dialog of download links, which revokes them',
+    { tag: ['@UI-RES-024', '@UI-RES-022', '@UI-RES-023'] },
+    async ({ page, user, openapi }) => {
+      test.setTimeout(240_000)
+      const { scan } = await resultsScan(user, openapi)
+      const api = await tenantApi(user, openapi)
+      await openScanPage(page, scan.id, '?tab=exports')
+      await page.getByRole('button', { name: 'New export' }).click()
+      const dialog = page.getByRole('dialog', { name: `Export results of ${scan.name}` })
+      await expect(dialog.getByRole('textbox', { name: 'Fields' })).toBeVisible()
+      // A parquet export always holds every field: the dialog has no Fields input for it and sends none.
+      await dialog.getByRole('radio', { name: /^Parquet/ }).check()
+      await expect(dialog.getByRole('radio', { name: /^Parquet/ })).toBeChecked()
+      await expect(dialog.getByRole('textbox', { name: 'Fields' })).toHaveCount(0)
+      const created = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/api/scans/${scan.id}/exports`))
+      await dialog.getByRole('button', { name: 'Start export' }).click()
+      const response = await created
+      expect(response.request().postDataJSON()).toEqual({ format: 'parquet' })
+      const exported = (await response.json()) as Export
+      expect(exported.format).toBe('parquet')
+      const id8 = exported.id.slice(0, 8)
+      const isInstanceInfo = (url: URL) => url.pathname === '/api/info'
+      try {
+        await expectToast(page, 'Export started')
+        // The ready toast counts the rows and the listed files and offers the download links.
+        const readyToast = openToasts(page).filter({ hasText: 'Export ready' }).first()
+        await expect(readyToast).toBeVisible({ timeout: 120_000 })
+        await expect(readyToast.getByRole('button', { name: 'Show download links' })).toBeVisible()
+        const toastText = (await readyToast.textContent()) ?? ''
+        const ready = ok(await api.call<Export>('getExport', { path: { exportId: exported.id } }), 'getExport')
+        expect(ready.state).toBe('ready')
+        const listed = ready.parquet!.files.listed
+        expect(listed, 'the succeeded analyses of the scan store files').toBeGreaterThan(0)
+        expect(toastText).toContain(`${ready.rows} rows, ${listed} files`)
+
+        // The row: its listed files and "Download links" instead of "Download".
+        const table = uTable(page, 'Exports')
+        await page.getByRole('button', { name: 'Refresh exports' }).click()
+        const exportRow = row(table, exported.id)
+        await expect(badges(exportRow)).toHaveText('ready')
+        await expect(exportRow.getByRole('cell').nth(0)).toHaveText('parquet')
+        await expect(exportRow.getByRole('cell').nth(4)).toContainText(String(listed))
+        await expect(exportRow.getByRole('button', { name: `Download parquet export ${id8}`, exact: true })).toHaveCount(0)
+        const linksButton = exportRow.getByRole('button', { name: `Download links of parquet export ${id8}`, exact: true })
+        await linksButton.click()
+
+        // The dialog shows the caller's commands (those getExportLinks returns), each with its copy button; the three
+        // download commands name the export link below /dl/.
+        const links = page.getByRole('dialog', { name: `Download links of parquet export ${id8}` })
+        const issued = ok(await api.call<ExportLinks>('getExportLinks', { path: { exportId: exported.id } }), 'getExportLinks')
+        const blocks: [string, string, keyof ExportLinks['commands']][] = [
+          ['Tables with wget', 'Copy wget command for the tables', 'wgetTables'],
+          ['Verify the tables', 'Copy verify command for the tables', 'verifyTables'],
+          ['Tables and files with wget', 'Copy wget command', 'wget'],
+          ['Tables and files with aria2c', 'Copy aria2c command', 'aria2c'],
+          ['Verify the download', 'Copy verify command', 'verify'],
+          ['Query with DuckDB', 'Copy DuckDB command', 'duckdb'],
+          ['With the scantor CLI', 'Copy scantor command', 'cli'],
+        ]
+        for (const [title, copyLabel, key] of blocks) {
+          const block = links.getByRole('region', { name: title, exact: true })
+          await expect(block.locator('code')).toHaveText(issued.commands[key])
+          await expect(block.getByRole('button', { name: copyLabel, exact: true })).toBeVisible()
+        }
+        for (const key of ['wgetTables', 'wget', 'aria2c'] as const) expect(issued.commands[key]).toContain(`${env.publicUrl}/dl/${exported.id}/sdl_`)
+        await expect(links.getByText('Treat them like a password.')).toBeVisible()
+        await expect(links.getByTestId('export-links-tunnel-hint')).toHaveCount(0)
+
+        // The export manifest downloads as an attachment.
+        const download = page.waitForEvent('download')
+        await links.getByRole('button', { name: 'Download export manifest' }).click()
+        expect((await download).suggestedFilename()).toBe(`scantor-export-${id8}-manifest.json`)
+
+        // "Revoke links" asks first, then the dialog shows the new links.
+        await links.getByRole('button', { name: 'Revoke links', exact: true }).click()
+        const confirm = page.getByRole('dialog', { name: 'Revoke links?' })
+        await confirm.getByRole('button', { name: 'Revoke links', exact: true }).click()
+        await expectToast(page, 'Links revoked')
+        const renewed = ok(await api.call<ExportLinks>('getExportLinks', { path: { exportId: exported.id } }), 'getExportLinks')
+        expect(renewed.base).not.toBe(issued.base)
+        await expect(links.getByRole('region', { name: 'Tables and files with wget', exact: true }).locator('code')).toHaveText(renewed.commands.wget)
+        // Two buttons are named Close: the header's icon button and the footer's, which this closes with.
+        await links.getByRole('button', { name: 'Close', exact: true }).last().click()
+        await expect(links).toHaveCount(0)
+
+        // Through the tunnel URL (getInstanceInfo's origin, downloads off) the dialog still opens: it says where the
+        // commands work, which name the public URL, and the manifest download is disabled.
+        await page.route(isInstanceInfo, async (route) => {
+          const fetched = await route.fetch()
+          const info = (await fetched.json()) as InstanceInfo
+          await route.fulfill({ response: fetched, json: { ...info, origin: 'tunnel', features: { ...info.features, downloads: false } } })
+        })
+        await reloadApp(page)
+        await expect(linksButton).toBeEnabled({ timeout: 20_000 })
+        await linksButton.click()
+        const hint = links.getByTestId('export-links-tunnel-hint')
+        await expect(hint).toContainText(env.publicUrl)
+        await expect(hint).toContainText('not through the tunnel URL')
+        await expect(links.getByRole('button', { name: 'Download export manifest' })).toBeDisabled()
+        await expect(links.getByRole('region', { name: 'Tables and files with wget', exact: true }).locator('code')).toContainText(
+          `${env.publicUrl}/dl/${exported.id}/sdl_`,
+        )
+      } finally {
+        await page.unroute(isInstanceInfo)
+        const deleted = await api.call('deleteExport', { path: { exportId: exported.id } })
+        expect([200, 202, 204, 404]).toContain(deleted.status)
+      }
+    },
+  )
 
   test('a failed export is reported, and deleted scans offer no new export', { tag: ['@UI-RES-022', '@UI-RES-023'] }, async ({ page, user, openapi }) => {
     const { scan } = await resultsScan(user, openapi)

@@ -531,8 +531,11 @@ export async function startOrchestrator(): Promise<void> {
 }
 
 /**
- * Waits until the orchestrator answers API requests again: first its own listener (boot finished), then the public
- * URL through Traefik (which routes again once the container's health check passed).
+ * Waits until the orchestrator answers API requests again: first its own listener (boot finished), then its container's
+ * health check, then the public URL through Traefik. Traefik routes only healthy containers, and it applies Docker's
+ * events with a delay: right after a restart its old route to the same address can still answer, until it applies the
+ * `starting` state and answers 404 until the health check passed. So the public URL counts only once the container is
+ * healthy.
  */
 export async function waitForOrchestrator(apiKey: string, timeoutMs = 180_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -542,6 +545,12 @@ export async function waitForOrchestrator(apiKey: string, timeoutMs = 180_000): 
     () => directGet('/api/scans?limit=1', auth),
     (r) => r.status === 200,
     { timeoutMs, intervalMs: 500 },
+  )
+  await waitFor(
+    'the orchestrator container to be healthy',
+    async () => (await docker(['inspect', '--format', '{{if .State.Health}}{{.State.Health.Status}}{{end}}', CONTAINERS.orchestrator])).stdout.trim(),
+    (status) => status === 'healthy',
+    { timeoutMs: Math.max(10_000, deadline - Date.now()), intervalMs: 500 },
   )
   await waitFor(
     'the public URL to reach the orchestrator',

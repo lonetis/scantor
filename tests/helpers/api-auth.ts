@@ -407,6 +407,21 @@ export async function insertDelayedUserPurge(userId: string, adminId: string): P
 }
 
 /**
+ * Inserts a parquet export in a user's personal space as the export job leaves one whose finalize step failed: its
+ * stored key is its own prefix `exports/<scanId>/<exportId>/`, below which the objects it wrote stay until the export
+ * is deleted. `scanId` need not name a scan. The test writes the objects below the prefix itself (`stackS3Object`,
+ * helpers/security.ts). Returns the export id.
+ */
+export async function insertParquetExport(userId: string, scanId: string): Promise<string> {
+  const id = randomUUID()
+  const doc = `{_id: ${js(id)}, userId: ${js(userId)}, spaceId: ${js(userId)}, groupId: null, scanId: ${js(scanId)}, format: 'parquet', filter: {}, fields: null,
+    afterSeq: null, state: 'failed', key: ${js(`exports/${scanId}/${id}/`)}, bytes: 0, rows: 0, error: {code: 'internal', message: 'seeded by a test'},
+    jobId: ${js(randomUUID())}, linkEpoch: 0, createdAt: new Date(), finishedAt: new Date(), updatedAt: new Date(), expiresAt: new Date(Date.now() + 86400000)}`
+  expect(await mongoRoot(`print(db.exports.insertOne(${doc}).acknowledged)`), `parquet export of ${userId}`).toBe('true')
+  return id
+}
+
+/**
  * Lets the runner claim a job inserted by {@link insertDelayedUserPurge} next. userPurge runs one job at a time in
  * `notBefore` order, and the purges of every other worker's users and tenants queue up behind each other (a user with
  * scans takes the scan-delete settle delay), so the job goes to the front of that queue instead of behind it.

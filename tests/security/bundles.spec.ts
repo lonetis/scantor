@@ -35,6 +35,7 @@ const KEY_LABELS = Object.keys({
   'builtin-node': true,
   'mongo-query': true,
   'script-run-token': true,
+  'export-link': true,
 } satisfies Record<KeyLabel, true>) as KeyLabel[]
 
 /** The runtime healthcheck of long-running runtime containers (Go container.RuntimeHealthcheck, docs/nodes.md). */

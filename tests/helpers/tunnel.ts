@@ -18,8 +18,8 @@ import { unique } from './unique'
 /** The tunnel URL's `Host` (with its port, as clients send it). */
 export const TUNNEL_HOST = new URL(env.tunnelUrl).host
 
-/** The `/api` prefixes the orchestrator refuses through the tunnel (server/utils/tunnel.ts TUNNEL_REFUSED_PREFIXES). */
-export const TUNNEL_REFUSED_PREFIXES = ['/api/node', '/api/runtime', '/api/script-runtime', '/api/tools', '/api/registry', '/api/editor'] as const
+/** The prefixes the orchestrator refuses through the tunnel (server/utils/tunnel.ts TUNNEL_REFUSED_PREFIXES). */
+export const TUNNEL_REFUSED_PREFIXES = ['/api/node', '/api/runtime', '/api/script-runtime', '/api/tools', '/api/registry', '/api/editor', '/dl'] as const
 
 /** Whether a path (no query) lies at or below a refused prefix; `/api/nodes` does not. */
 export function isTunnelRefusedPath(path: string): boolean {

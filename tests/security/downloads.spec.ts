@@ -5,7 +5,8 @@ import type { Export, FileContent, FileDownload } from '#shared/types/exports'
 import type { FileRef } from '#shared/types/common'
 import { ok, type ApiClient } from '../helpers/api-client'
 import { stackEnv } from '../helpers/docker'
-import { presignS3Get } from '../helpers/security'
+import { readyParquetExport } from '../helpers/parquet'
+import { presignS3 } from '../helpers/security'
 import { FILE_TYPES } from '../helpers/security-tasks'
 import { withSecurityTenants, type SharedTasks } from '../helpers/security-tenants'
 import { expect, test as base } from '../fixtures'
@@ -156,9 +157,10 @@ test.describe('downloads', () => {
   )
 
   test(
-    'exports and revision sources download as attachments; unsigned, tampered and expired URLs are refused',
+    'exports, the export manifest of a parquet export and revision sources download as attachments; unsigned, tampered and expired URLs are refused',
     { tag: ['@RES-019', '@SEC-017'] },
     async ({ api, shared }) => {
+      test.setTimeout(300_000)
       const scan = await hostileScan(shared)
       const { task, revision } = await shared.fixture('hostile-output')
 
@@ -171,6 +173,20 @@ test.describe('downloads', () => {
       expect(csv.status()).toBe(200)
       expect(csv.headers()['content-disposition']).toMatch(/^attachment; /)
       expect(csv.headers()['content-type']).toBe('application/octet-stream')
+
+      // The export manifest of a parquet export downloads like an export: an octet-stream attachment named after the
+      // export, valid ten minutes.
+      const parquet = await readyParquetExport(api, scan.id)
+      const manifest = parquet.parquet!.manifest!.download
+      expect(new URL(manifest.url).origin).toBe(new URL(stackEnv().SCANTOR_S3_PUBLIC_URL!).origin)
+      expectTenMinutes(manifest.url, manifest.expiresAt)
+      const manifestFile = await bare.get(manifest.url)
+      expect(manifestFile.status()).toBe(200)
+      const manifestName = `scantor-export-${parquet.id.slice(0, 8)}-manifest.json`
+      expect(manifestFile.headers()['content-disposition']).toBe(`attachment; filename="${manifestName}"; filename*=UTF-8''${manifestName}`)
+      expect(manifestFile.headers()['content-type']).toBe('application/octet-stream')
+      expect(JSON.parse((await manifestFile.body()).toString('utf8'))).toMatchObject({ kind: 'scantor-parquet-export', export: { id: parquet.id } })
+      expect((await api.call('deleteExport', { path: { exportId: parquet.id } })).status).toBe(204)
 
       const source = await api.call<{ url: string; expiresAt: string }>('downloadRevisionSource', {
         path: { task: task.name, revision: revision.id },
@@ -200,9 +216,9 @@ test.describe('downloads', () => {
         secretKey: stack.SCANTOR_S3_SECRET_KEY!,
         path: signed.pathname,
       }
-      const fresh = await bare.get(presignS3Get({ ...credentials, expiresSeconds: DOWNLOAD_TTL_SECONDS }))
+      const fresh = await bare.get(presignS3({ ...credentials, expiresSeconds: DOWNLOAD_TTL_SECONDS }))
       expect(fresh.status(), 'the white-box signature is valid').toBe(200)
-      const expired = await bare.get(presignS3Get({ ...credentials, expiresSeconds: DOWNLOAD_TTL_SECONDS, signedAt: new Date(Date.now() - 11 * 60_000) }))
+      const expired = await bare.get(presignS3({ ...credentials, expiresSeconds: DOWNLOAD_TTL_SECONDS, signedAt: new Date(Date.now() - 11 * 60_000) }))
       expect(expired.status()).toBe(403)
       expect(await expired.text()).toMatch(/expired/i)
     },

@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { env } from './env'
 
 // Key derivations of docs/architecture.md §9 from the test stack's SCANTOR_SECRET, for white-box tests: the
-// per-scan RabbitMQ password, worker tokens (with the worker documents of listScanWorkers), script-run tokens, the
-// read-only MongoDB user, the registry push credential and the tools and editor cookies. A TypeScript twin of Go
+// per-scan RabbitMQ password, worker tokens (with the worker documents of listScanWorkers), script-run tokens, export
+// link tokens and file seals, the read-only MongoDB user, the registry push credential and the tools and editor cookies. A TypeScript twin of Go
 // internal/keys and orchestrator/server/utils/keys.ts; `verifyVectors()` checks it against
 // tests/corpora/keys-vectors.json, which pins all three implementations.
 //
@@ -27,9 +27,11 @@ export type KeyLabel =
   | 'builtin-node'
   | 'mongo-query'
   | 'script-run-token'
+  | 'export-link'
 
 const b64url = (data: Buffer) => data.toString('base64url')
 const hmac = (key: Buffer, message: string) => createHmac('sha256', key).update(message, 'utf8').digest()
+const uuidBytes = (id: string) => Buffer.from(id.replaceAll('-', ''), 'hex')
 
 export class Keys {
   constructor(private readonly secret: string) {
@@ -72,6 +74,24 @@ export class Keys {
     return `ssr_${run.scriptRunId}.${mac}`
   }
 
+  /**
+   * an export link token `sdl_…` of a user for one parquet export and link epoch (docs/data-model.md §4.14.3); one
+   * minted with admin power (`adminPower`) MACs the domain `export-link-admin/v1`
+   */
+  exportLinkToken(link: { exportId: string; userId: string; epoch: number; adminPower?: boolean }): string {
+    const domain = link.adminPower ? 'export-link-admin/v1' : 'export-link/v1'
+    const mac = hmac(this.derive('export-link'), `${domain}\n${link.exportId}\n${link.userId}\n${link.epoch}`).subarray(0, 16)
+    const epoch = Buffer.alloc(4)
+    epoch.writeUInt32BE(link.epoch)
+    return `sdl_${b64url(Buffer.concat([uuidBytes(link.userId), epoch, mac]))}`
+  }
+
+  /** the 44-character seal of one listed file of a parquet export */
+  exportFileSeal(file: { exportId: string; seq: number; executionId: string; fileId: string; safeName: string }): string {
+    const message = `export-file/v1\n${file.exportId}\n${file.seq}\n${file.executionId}\n${file.fileId}\n${file.safeName}`
+    return `${b64url(uuidBytes(file.executionId))}${b64url(hmac(this.derive('export-link'), message).subarray(0, 16))}`
+  }
+
   /** a `scantor_editor` cookie value */
   editorCookie(userId: string, editorStartedAtMs: number, expiresAtMs: number): string {
     const payload = `v1.${userId}.${editorStartedAtMs}.${expiresAtMs}`
@@ -104,6 +124,8 @@ interface Vectors {
   amqpPassword: { secret: string; scanId: string; value: string }[]
   workerToken: { secret: string; workerId: string; scanId: string; role: string; nodeId: string; value: string }[]
   scriptRunToken: { secret: string; scriptRunId: string; scriptId: string; userId: string; value: string }[]
+  exportLinkToken: { secret: string; exportId: string; userId: string; epoch: number; adminPower: boolean; value: string }[]
+  exportFileSeal: { secret: string; exportId: string; seq: number; executionId: string; fileId: string; safeName: string; value: string }[]
   editorCookie: { secret: string; userId: string; editorStartedAtMs: number; expiresAtMs: number; value: string }[]
   toolsCookieSignature: { secret: string; signingInput: string; signature: string }[]
 }
@@ -123,6 +145,8 @@ export function verifyVectors(file = join(env.paths.tests, 'corpora', 'keys-vect
   for (const v of vectors.amqpPassword) check(`amqpPassword ${v.scanId}`, new Keys(v.secret).amqpPassword(v.scanId), v.value)
   for (const v of vectors.workerToken) check(`workerToken ${v.workerId}`, new Keys(v.secret).workerToken(v), v.value)
   for (const v of vectors.scriptRunToken) check(`scriptRunToken ${v.scriptRunId}`, new Keys(v.secret).scriptRunToken(v), v.value)
+  for (const v of vectors.exportLinkToken) check(`exportLinkToken ${v.epoch}${v.adminPower ? ' admin' : ''}`, new Keys(v.secret).exportLinkToken(v), v.value)
+  for (const v of vectors.exportFileSeal) check(`exportFileSeal ${v.seq}`, new Keys(v.secret).exportFileSeal(v), v.value)
   for (const v of vectors.editorCookie)
     check(`editorCookie ${v.userId}`, new Keys(v.secret).editorCookie(v.userId, v.editorStartedAtMs, v.expiresAtMs), v.value)
   for (const v of vectors.toolsCookieSignature) check('toolsCookieSignature', new Keys(v.secret).toolsCookieSignature(v.signingInput), v.signature)

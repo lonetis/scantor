@@ -235,6 +235,8 @@ const CANONICAL_NAMES = [
   'Restart scan',
   'Delete scan',
   'Export results',
+  'Download links',
+  'Revoke links',
   'Scan actions',
   'Run query',
   'Show worker logs',
@@ -847,6 +849,17 @@ test.describe('dashboard accessibility', () => {
     await expectFocusTrapped(page, dialog)
     await closeWithEscape(page, dialog)
     await expect(runScript).toBeFocused()
+
+    // "Download links" of the ready parquet export: its dialog loads the links of the signed-in user.
+    const links = page.locator(`tr[data-row-id="${world.exportParquetId}"]`).getByRole('button', { name: /^Download links of parquet export / })
+    await open(page, `/scans/${world.scan.id}?tab=exports`, () => expect(links).toBeVisible({ timeout: 20_000 }))
+    await links.click()
+    dialog = page.getByRole('dialog', { name: /^Download links of parquet export / })
+    await expect(dialog.getByRole('region', { name: 'Tables and files with wget', exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(dialog.getByRole('button', { name: 'Revoke links', exact: true })).toBeVisible()
+    await expectFocusTrapped(page, dialog)
+    await closeWithEscape(page, dialog)
+    await expect(links).toBeFocused()
 
     // The analysis slideover of the results.
     await open(page, `/scans/${world.scan.id}?tab=results`, (p) => row(p, world.analysis.seq))

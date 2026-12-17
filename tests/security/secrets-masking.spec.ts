@@ -1,11 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { request as playwrightRequest } from '@playwright/test'
 import type { Analysis } from '#shared/types/analyses'
+import type { ExportLinks } from '#shared/types/export-links'
 import type { Export } from '#shared/types/exports'
 import type { Scan } from '#shared/types/scans'
 import type { TestRun } from '#shared/types/test-runs'
 import { ok, type ApiClient } from '../helpers/api-client'
 import { callJson } from '../helpers/mcp'
+import { fetchExportObject, parquetSchemaOf, readParquet, readyParquetExport, type ParquetColumn, type ParquetRow } from '../helpers/parquet'
 import { errorCode } from '../helpers/security'
 import { SECRET_PATHS_FALLBACK, SECRET_PATHS_TASK } from '../helpers/security-tasks'
 import { stackEnv } from '../helpers/docker'
@@ -16,8 +18,9 @@ import { expect, test as base } from '../fixtures'
 const test = withSecurityTenants(base)
 
 // writeOnly secrets in configs and results (docs/security.md §6.16 SEC-1…SEC-3, SEC-7, §6.5 Q-6; docs/tasks.md §6.5):
-// encrypted at rest, "***" in every response, export and MCP result, the plaintext only for the task itself (asserted
-// through hashes the task reports), and queries that would turn a secret into an oracle are refused.
+// encrypted at rest, "***" in every response, export (JSONL, CSV, and the tables, export manifest and download lists
+// of a parquet export) and MCP result, the plaintext only for the task itself (asserted through hashes the task
+// reports), and queries that would turn a secret into an oracle are refused.
 
 const MASK = '***'
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -38,6 +41,38 @@ async function downloadExport(api: ApiClient, scanId: string, format: 'jsonl' | 
   }
 }
 
+/** A parquet export of a scan as read through its export link: the analyses table and everything else as text. */
+interface ParquetViews {
+  /** the rows of every part of the analyses table */
+  analyses: ParquetRow[]
+  /** the Parquet schema of the analyses table */
+  schema: ParquetColumn[]
+  /** the export manifest, SHA256SUMS, the index and download lists and both tables (rows as JSON with raw JSON text) */
+  text: string
+}
+
+/** Creates a parquet export of the scan and reads all of it through the caller's export link. */
+async function parquetViews(api: ApiClient, scanId: string): Promise<ParquetViews> {
+  const exported = await readyParquetExport(api, scanId)
+  const links = ok(await api.call<ExportLinks>('getExportLinks', { path: { exportId: exported.id } }), 'getExportLinks')
+  const manifestText = (await fetchExportObject(links, 'manifest.json')).toString('utf8')
+  const manifest = JSON.parse(manifestText) as { tables: Record<'analyses' | 'files', { parts: { path: string }[] }>; lists: { path: string }[] }
+  const texts = [manifestText]
+  for (const path of ['SHA256SUMS', 'index.txt', 'index.aria2', ...manifest.lists.map((list) => list.path)]) {
+    texts.push((await fetchExportObject(links, path)).toString('utf8'))
+  }
+  const analyses: ParquetRow[] = []
+  let schema: ParquetColumn[] = []
+  for (const part of manifest.tables.analyses.parts) {
+    const bytes = await fetchExportObject(links, part.path)
+    schema = parquetSchemaOf(bytes)
+    analyses.push(...(await readParquet(bytes)))
+    texts.push(JSON.stringify(await readParquet(bytes, { json: 'text' })))
+  }
+  for (const part of manifest.tables.files.parts) texts.push(JSON.stringify(await readParquet(await fetchExportObject(links, part.path))))
+  return { analyses, schema, text: texts.join('\n') }
+}
+
 /** Every rendering of the scan a user can obtain over the REST API, as one string. */
 async function restViews(api: ApiClient, scanId: string): Promise<string> {
   const views: unknown[] = [
@@ -51,10 +86,18 @@ async function restViews(api: ApiClient, scanId: string): Promise<string> {
   expect(inline.status()).toBe(200)
   views.push(await inline.text())
   views.push(await downloadExport(api, scanId, 'jsonl'), await downloadExport(api, scanId, 'csv'))
+  views.push((await parquetViews(api, scanId)).text)
   for (const item of ok(await api.call<{ items: Analysis[] }>('listAnalyses', { path: { scanId } }), 'listAnalyses').items) {
     views.push(ok(await api.call('getAnalysis', { path: { analysisId: item.id } }), 'getAnalysis'))
   }
   return views.map((view) => (typeof view === 'string' ? view : JSON.stringify(view))).join('\n')
+}
+
+/** A column of a Parquet schema (or of a group's children) by name. */
+function columnOf(columns: readonly ParquetColumn[] | undefined, name: string): ParquetColumn {
+  const column = columns?.find((candidate) => candidate.name === name)
+  if (!column) throw new Error(`no column ${name} among ${(columns ?? []).map((candidate) => candidate.name).join(', ')}`)
+  return column
 }
 
 function expectAbsent(text: string, secrets: string[], where: string): void {
@@ -143,6 +186,26 @@ test.describe('secret masking', () => {
       const secrets = [token, fallback, seed, ...keys]
       expectAbsent(await restViews(api, scan.id), secrets, 'a REST view')
       expectAbsent(JSON.stringify(await callJson(mcpKey, 'query_analyses', { scanId: scan.id, filter: {} })), secrets, 'query_analyses over MCP')
+
+      // In the parquet tables a secret position is a typed string column holding the mask; the rows conform, so the
+      // overflow columns stay empty.
+      const parquet = await parquetViews(api, scan.id)
+      for (const [root, field] of [
+        ['config', 'key'],
+        ['result', 'echo'],
+      ] as const) {
+        expect(columnOf(columnOf(parquet.schema, root).children, field), `${root}.${field}`).toMatchObject({
+          type: 'BYTE_ARRAY',
+          logicalType: { type: 'STRING' },
+        })
+      }
+      expect(parquet.analyses).toHaveLength(2)
+      for (const row of parquet.analyses) {
+        expect(row.config).toMatchObject({ key: MASK })
+        expect(row.result).toMatchObject({ echo: MASK })
+        expect([row.configJson, row.resultJson]).toEqual([null, null])
+      }
+      expectAbsent(parquet.text, secrets, 'the parquet export')
     },
   )
 

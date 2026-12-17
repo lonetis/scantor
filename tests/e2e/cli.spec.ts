@@ -3,12 +3,14 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmod, cp, link, mkdir, readdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import tar from 'tar-stream'
 import { parse as parseYaml } from 'yaml'
 import type { Bundle } from '#shared/types/bundles'
 import type { Page as ListPage } from '#shared/types/common'
+import type { ExportLinks } from '#shared/types/export-links'
+import type { Export } from '#shared/types/exports'
 import type { Group } from '#shared/types/groups'
 import type { OptOutExportFile, OptOutImportResult } from '#shared/types/opt-outs'
 import type { Node } from '#shared/types/nodes'
@@ -17,8 +19,9 @@ import type { Script, ScriptRun } from '#shared/types/scripts'
 import type { Task } from '#shared/types/tasks'
 import { ok } from '../helpers/api-client'
 import { FIXTURE_DATA_SOURCES, scantor } from '../helpers/cli'
-import { CONTAINERS, docker } from '../helpers/docker'
+import { CONTAINERS, docker, innerDocker } from '../helpers/docker'
 import { createAdminWithKey, extendExamplesCli } from '../helpers/e2e-examples-cli-fixtures'
+import { allAnalyses } from '../helpers/e2e-runtime'
 import { copyGitRepo, GIT_REPOS, moveGitMain } from '../helpers/fixtures-server'
 import { DISCLAIMER_URL, submitOptOutForm, withDisclaimer } from '../helpers/singletons'
 import { exampleTaskDir } from '../helpers/tasks'
@@ -44,6 +47,7 @@ import {
   writeFiles,
 } from '../helpers/e2e-examples-cli-tasks'
 import { domainListChangeFixture } from '../helpers/opt-outs'
+import { dlRequest, parseSha256List } from '../helpers/parquet'
 import { expect, test as base, unique, type ScansFixture } from '../fixtures'
 
 // The scantor CLI end to end (docs/guide/cli.md, docs/tasks.md §9, §11–§12, docs/runtime.md §15): the task pipeline
@@ -128,6 +132,45 @@ async function startScanCli(token: string, scans: ScansFixture, args: string[], 
   if (scan?.id) scans.track(scan.id)
   expect(run.exitCode, describeRun(run)).toBe(0)
   return scan!
+}
+
+const sha256Hex = (data: Buffer | string) => createHash('sha256').update(data).digest('hex')
+
+/** A listed file of a parquet export (`files/<seq>/<fileId>/<safeName>`) with its recorded size and SHA-256. */
+interface ListedExportFile {
+  size: number
+  sha256: string
+}
+
+/** The `-o json` result of `scantor exports download`. */
+interface ExportDownloadResult {
+  export: string
+  dir: string
+  tables: { downloaded: number; skipped: number; failed: number; bytes: number }
+  files: { listed: number; downloaded: number; skipped: number; failed: number; bytes: number } | null
+  failures: { path: string; error: string }[]
+}
+
+/**
+ * The status of a GET of an export link without any credential (the redirect is not followed); a 429 of the /dl failure
+ * limit, which every spec's client network shares, is waited out once (dlRequest).
+ */
+async function exportLinkStatus(url: string): Promise<number> {
+  return (await dlRequest(url)).status
+}
+
+/**
+ * Expects `dir` to hold exactly a verified download of a parquet export: SHA256SUMS, every object it lists with its
+ * hash, every file of `listed` with its size and SHA-256, and no partial file.
+ */
+async function expectExportDownload(dir: string, sums: Map<string, string>, listed: Map<string, ListedExportFile>): Promise<void> {
+  for (const [path, sum] of sums) expect(sha256Hex(await readFile(join(dir, path))), path).toBe(sum)
+  for (const [path, file] of listed) {
+    const content = await readFile(join(dir, path))
+    expect([content.length, sha256Hex(content)], path).toEqual([file.size, file.sha256])
+  }
+  const present = (await listFiles(dir)).map((path) => relative(dir, path)).sort()
+  expect(present).toEqual(['SHA256SUMS', ...sums.keys(), ...listed.keys()].sort())
 }
 
 // The tests that scan the shared examples come first and run in order in one worker, which publishes the two examples
@@ -597,6 +640,209 @@ test.describe('scans and results', () => {
         await removeTree(root)
       }
     })
+
+    test(
+      'parquet exports: export --format parquet --wait, exports links and revoke-links, and exports download --files',
+      { tag: ['@CLI-028', '@RES-024'] },
+      async ({ user, api, scans, shared }) => {
+        const files = await shared.example('files')
+        const root = await tempDir('parquet')
+        const cli = (args: string[]) => scantor(args, { token: user.apiKey, cwd: root })
+        try {
+          // Three analyses with six files each: the stack's part bounds (tests/docker/stack.env) make several parts.
+          const scan = await scans.start({ revision: files.revision.ref, scanConfig: { items: ['one', 'two', 'three'] }, taskConfig: { copies: 1 } })
+          await scans.wait(scan.id, { timeoutMs: 300_000 })
+          const listed = new Map<string, ListedExportFile>()
+          for (const analysis of await allAnalyses(api, scan.id)) {
+            for (const file of analysis.files) listed.set(`files/${analysis.seq}/${file.id}/${file.name}`, { size: file.size, sha256: file.sha256 })
+          }
+          expect(listed.size).toBe(18)
+
+          // RES-024: a parquet export takes neither --file nor --fields; both are refused before any request.
+          const withFile = await cli(['export', scan.id, '--format', 'parquet', '--file', 'export.parquet', '-o', 'json'])
+          expect(withFile.exitCode, describeRun(withFile)).toBe(2)
+          expect(errorJson(withFile)?.error.message).toBe('a parquet export has many files: use scantor exports download <id>')
+          const withFields = await cli(['export', scan.id, '--format', 'parquet', '--fields', 'id', '-o', 'json'])
+          expect(withFields.exitCode, describeRun(withFields)).toBe(2)
+          expect(errorJson(withFields)?.error.message).toBe('--fields applies to jsonl and csv exports')
+          expect(ok(await api.call<ListPage<Export>>('listExports', { query: { scanId: scan.id } }), 'listExports').items).toEqual([])
+
+          // --format parquet runs in the background; with --wait the command prints the ready export and, on stderr,
+          // how to download it.
+          const waited = await cli(['export', scan.id, '--format', 'parquet', '--wait'])
+          expect(waited.exitCode, describeRun(waited)).toBe(0)
+          const exportId = /^export\s+([0-9a-f-]{36})\s*$/m.exec(waited.stdout)?.[1] ?? ''
+          expect(exportId, waited.stdout).toMatch(/^[0-9a-f-]{36}$/)
+          expect(waited.stdout).toMatch(/^format\s+parquet\s*$/m)
+          expect(waited.stdout).toMatch(/^state\s+ready\s*$/m)
+          expect(waited.stdout).toMatch(/^complete\s+yes\s*$/m)
+          expect(waited.stderr).toContain(`scantor exports download ${exportId} --files`)
+          expect(waited.stderr).toContain(`scantor exports links ${exportId}`)
+
+          // exports get shows the parquet summary (no download URL) and refuses --file; exports list has a FILES column.
+          const got = await cli(['exports', 'get', exportId, '-o', 'json'])
+          expect(got.exitCode, describeRun(got)).toBe(0)
+          const exported = got.json as Export
+          expect(exported).toMatchObject({
+            id: exportId,
+            format: 'parquet',
+            state: 'ready',
+            fields: null,
+            rows: 3,
+            parquet: { complete: true, files: { count: 18, listed: 18, unlisted: 0 }, manifest: { sha256: expect.stringMatching(/^[0-9a-f]{64}$/) } },
+          })
+          expect(exported.download).toBeUndefined()
+          const parts = exported.parquet!.parts
+          expect(parts, 'the part bounds of the stack split the export').toBeGreaterThan(1)
+          expect(waited.stdout).toMatch(new RegExp(`^parts\\s+${parts}\\s*$`, 'm'))
+          const shown = await cli(['exports', 'get', exportId])
+          expect(shown.exitCode, describeRun(shown)).toBe(0)
+          expect(shown.stdout).toMatch(new RegExp(`^manifest sha256\\s+${exported.parquet!.manifest!.sha256}\\s*$`, 'm'))
+          expect(shown.stdout).toMatch(/^files\s+18 \(/m)
+          const asFile = await cli(['exports', 'get', exportId, '--file', 'export.parquet', '-o', 'json'])
+          expect(asFile.exitCode, describeRun(asFile)).toBe(2)
+          expect(errorJson(asFile)?.error.message).toBe(`a parquet export has many files: use scantor exports download ${exportId}`)
+          const list = await cli(['exports', 'list', '--scan', scan.id])
+          expect(list.exitCode, describeRun(list)).toBe(0)
+          expect(list.stdout.split('\n').find((line) => line.startsWith(exportId))).toMatch(/\sparquet\s+ready\s+3\s.*\s18 \(/)
+          for (const run of [waited, got, shown, list]) expect(`${run.stdout}${run.stderr}`, 'no export link').not.toMatch(/sdl_|\/dl\//)
+
+          // exports links prints the caller's link and the seven commands, and on stderr that they are secret; -o json is
+          // getExportLinks of the same user.
+          const issued = ok(await api.call<ExportLinks>('getExportLinks', { path: { exportId } }), 'getExportLinks')
+          expect(issued.base.startsWith(`${testEnv.publicUrl}/dl/${exportId}/sdl_`)).toBe(true)
+          const linksText = await cli(['exports', 'links', exportId])
+          expect(linksText.exitCode, describeRun(linksText)).toBe(0)
+          expect(linksText.stdout).toMatch(/^link\s+https:\/\/\S+\/dl\/[0-9a-f-]{36}\/sdl_[A-Za-z0-9_-]{48}\/\s*$/m)
+          expect(linksText.stdout).toContain(issued.base)
+          const titled: [string, string][] = [
+            ['Tables with wget', issued.commands.wgetTables],
+            ['Verify the tables', issued.commands.verifyTables],
+            ['Tables and files with wget', issued.commands.wget],
+            ['Tables and files with aria2c', issued.commands.aria2c],
+            ['Verify the download', issued.commands.verify],
+            ['Query with DuckDB', issued.commands.duckdb],
+            ['With the scantor CLI', issued.commands.cli],
+          ]
+          for (const [title, command] of titled) expect(linksText.stdout).toContain(`${title}:\n  ${command}\n`)
+          expect(issued.commands.cli).toBe(`scantor exports download ${exportId} --files`)
+          expect(linksText.stderr).toContain('these links are secret')
+          const linksJson = await cli(['exports', 'links', exportId, '-o', 'json'])
+          expect(linksJson.exitCode, describeRun(linksJson)).toBe(0)
+          expect(linksJson.json).toEqual(issued)
+
+          // revoke-links ends the link at once (410); a new one differs and works.
+          expect(await exportLinkStatus(`${issued.base}o/SHA256SUMS`)).toBe(302)
+          const revoked = await cli(['exports', 'revoke-links', exportId, '-o', 'json'])
+          expect(revoked.exitCode, describeRun(revoked)).toBe(0)
+          expect(revoked.json).toEqual({ export: exportId, revoked: true })
+          await expect.poll(() => exportLinkStatus(`${issued.base}o/SHA256SUMS`), { timeout: 90_000 }).toBe(410)
+          const renewed = (await cli(['exports', 'links', exportId, '-o', 'json'])).json as ExportLinks
+          expect(renewed.base).not.toBe(issued.base)
+          expect(renewed.sums).toEqual(issued.sums)
+          expect(await exportLinkStatus(`${renewed.base}o/SHA256SUMS`)).toBe(302)
+
+          // exports download --files gets its own link and downloads the export manifest, SHA256SUMS (its hash is the
+          // API's), every table and list, and every listed file at files/<seq>/<fileId>/<safeName>, each verified.
+          const dirName = `scantor-export-${exportId.slice(0, 8)}`
+          const dir = join(root, dirName)
+          const download = ['exports', 'download', exportId, '--files', '-o', 'json']
+          const first = await cli(download)
+          expect(first.exitCode, describeRun(first)).toBe(0)
+          const sumsFile = await readFile(join(dir, 'SHA256SUMS'))
+          expect(sha256Hex(sumsFile)).toBe(renewed.sums.sha256)
+          const sums = parseSha256List(sumsFile.toString('utf8'))
+          // SHA256SUMS and every object it lists (the export manifest among them)
+          const objects = sums.size + 1
+          expect(first.json).toEqual({
+            export: exportId,
+            dir: dirName,
+            tables: { downloaded: objects, skipped: 0, failed: 0, bytes: expect.any(Number) },
+            files: { listed: 18, downloaded: 18, skipped: 0, failed: 0, bytes: expect.any(Number) },
+            failures: [],
+          })
+          const fileBytes = [...listed.values()].reduce((total, file) => total + file.size, 0)
+          expect((first.json as ExportDownloadResult).files!.bytes).toBeGreaterThanOrEqual(fileBytes)
+          await expectExportDownload(dir, sums, listed)
+          expect(`${first.stdout}${first.stderr}`, 'the link is never printed').not.toMatch(/sdl_|\/dl\//)
+
+          // Running it again downloads nothing.
+          const again = await cli(download)
+          expect(again.exitCode, describeRun(again)).toBe(0)
+          expect(again.json).toMatchObject({
+            tables: { downloaded: 0, skipped: objects, failed: 0 },
+            files: { listed: 18, downloaded: 0, skipped: 18, failed: 0 },
+            failures: [],
+          })
+
+          // A corrupted file of the right size is skipped by its size; --verify re-hashes it and downloads it again.
+          const [corruptPath, corruptFile] = [...listed].find(([path]) => path.endsWith('/data.json'))!
+          await writeFile(join(dir, corruptPath), Buffer.alloc(corruptFile.size, 0x20))
+          const unverified = await cli(download)
+          expect(unverified.exitCode, describeRun(unverified)).toBe(0)
+          expect(unverified.json).toMatchObject({ files: { downloaded: 0, skipped: 18, failed: 0 } })
+          const verified = await cli([...download, '--verify'])
+          expect(verified.exitCode, describeRun(verified)).toBe(0)
+          expect(verified.json).toMatchObject({
+            tables: { downloaded: 0, skipped: objects, failed: 0 },
+            files: { listed: 18, downloaded: 1, skipped: 17, failed: 0 },
+            failures: [],
+          })
+          await expectExportDownload(dir, sums, listed)
+
+          // --parts downloads the export manifest, SHA256SUMS and the objects and files of the chosen parts only.
+          const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as {
+            tables: { analyses: { parts: { part: number; firstSeq: number; lastSeq: number }[] } }
+          }
+          const last = manifest.tables.analyses.parts.at(-1)!
+          expect(last.part).toBe(parts - 1)
+          const partObjects = new Map([...sums].filter(([path]) => path.includes(`-${String(last.part).padStart(5, '0')}-`)))
+          const partFiles = new Map(
+            [...listed].filter(([path]) => {
+              const seq = Number(path.split('/')[1])
+              return seq >= last.firstSeq && seq <= last.lastSeq
+            }),
+          )
+          expect(partFiles.size).toBeGreaterThan(0)
+          const onePart = await cli(['exports', 'download', exportId, '--dir', 'last-part', '--parts', String(last.part), '--files', '-o', 'json'])
+          expect(onePart.exitCode, describeRun(onePart)).toBe(0)
+          expect(onePart.json).toMatchObject({
+            dir: 'last-part',
+            tables: { downloaded: 2 + partObjects.size, skipped: 0, failed: 0 },
+            files: { listed: partFiles.size, downloaded: partFiles.size, skipped: 0, failed: 0 },
+            failures: [],
+          })
+          await expectExportDownload(join(root, 'last-part'), new Map([['manifest.json', sums.get('manifest.json')!], ...partObjects]), partFiles)
+
+          // A file whose content differs from its recorded SHA-256 fails (exit 3) and leaves neither the file nor a
+          // partial file, while every other file is downloaded: the recorded hash of one file is changed in MongoDB
+          // before a new export of the scan.
+          const [victimPath] = [...listed].find(([path]) => path.endsWith('/notes.txt'))!
+          const [, victimSeq, victimId] = victimPath.split('/')
+          await innerDocker.mongosh(
+            `db.analyses.updateOne({ _id: ${JSON.stringify(`${scan.id}-${victimSeq}`)}, 'files.id': ${JSON.stringify(victimId)} }, { $set: { 'files.$.sha256': '${'0'.repeat(64)}' } })`,
+            { as: 'root' },
+          )
+          const forged = await cli(['export', scan.id, '--format', 'parquet', '--wait', '-o', 'json'])
+          expect(forged.exitCode, describeRun(forged)).toBe(0)
+          const forgedId = (forged.json as Export).id
+          expect(forged.json).toMatchObject({ state: 'ready', parquet: { files: { listed: 18 } } })
+          const mismatch = await cli(['exports', 'download', forgedId, '--files', '-o', 'json'])
+          expect(mismatch.exitCode, describeRun(mismatch)).toBe(3)
+          expect(mismatch.json).toMatchObject({
+            tables: { failed: 0 },
+            files: { listed: 18, downloaded: 17, skipped: 0, failed: 1 },
+            failures: [{ path: victimPath, error: expect.stringContaining('SHA-256') }],
+          })
+          const forgedDir = join(root, `scantor-export-${forgedId.slice(0, 8)}`)
+          const left = (await listFiles(forgedDir)).map((path) => relative(forgedDir, path))
+          expect(left.filter((path) => path === victimPath || path.endsWith('.scantor-partial'))).toEqual([])
+          expect(left.filter((path) => path.startsWith('files/'))).toHaveLength(17)
+        } finally {
+          await removeTree(root)
+        }
+      },
+    )
   })
 })
 

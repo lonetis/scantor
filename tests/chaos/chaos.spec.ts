@@ -1,4 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { request } from '@playwright/test'
+import type { ExportLinks } from '#shared/types/export-links'
+import type { Export } from '#shared/types/exports'
 import type { Job } from '#shared/types/jobs'
 import type { NodeWithToken } from '#shared/types/nodes'
 import type { Revision } from '#shared/types/revisions'
@@ -80,6 +83,7 @@ import {
   WORKER_NETWORK,
 } from '../helpers/node-resolver'
 import { quietDomainListFixture } from '../helpers/opt-outs'
+import { fetchExportObject, parseSha256List, readParquet } from '../helpers/parquet'
 import { cancelAndDeleteScan, scanCounts, SMALL_SETTINGS, startScan, waitForScanState as waitForScanStateLongPoll } from '../helpers/scans'
 import {
   allScriptRunLogs,
@@ -1344,6 +1348,129 @@ test.describe('an orchestrator restart during a scan and a build', () => {
   test('the interrupted revision goes back to queued until its build runs again', { tag: ['@REV-011'] }, async () => {
     expect(restart!.whileStopped.revision).toBe('queued')
   })
+})
+
+/** A parquet export and its job, read from MongoDB while the orchestrator is stopped. */
+interface StoppedParquetExport {
+  export: {
+    state: string
+    parquet: { partCount: number; parts: { n: number; writeId: string; analyses: { path: string; sha256: string } }[] }
+  }
+  job: { state: string; attempts: number }
+}
+
+/** The parts of the export manifest (schemas/export-manifest.schema.json) that the restart case checks. */
+interface ExportManifestParts {
+  export: { id: string; complete: boolean }
+  tables: {
+    analyses: { rows: number; parts: { part: number; path: string; rows: number; sha256: string; firstSeq: number | null; lastSeq: number | null }[] }
+    files: { rows: number; parts: { part: number; path: string; sha256: string }[] }
+  }
+  lists: unknown[]
+}
+
+test.describe('a parquet export across an orchestrator restart', () => {
+  test(
+    'a parquet export interrupted by an orchestrator restart resumes at the next part and ends ready with a verifying export manifest, without using up an attempt',
+    { tag: ['@RES-027'] },
+    async ({ api, user, scans, probe, docker }) => {
+      test.setTimeout(600_000)
+      // Sixty parts of SCANTOR_EXPORT_PARQUET_PART_ROWS analyses, each written by a writer subprocess of its own: far
+      // more work than the time between the first committed part and the stop.
+      const partRows = Number(stackEnv().SCANTOR_EXPORT_PARQUET_PART_ROWS)
+      expect(partRows).toBeGreaterThan(0)
+      const parts = 60
+      const total = parts * partRows
+      const scan = await scans.start(probeScan(probe, {}, { count: total }, onBuiltin(probe, { processes: 2 })))
+      await scans.wait(scan.id, { timeoutMs: 300_000 })
+      expect(await scans.counts(scan.id)).toEqual({ succeeded: total })
+
+      const created = ok(await api.call<Export>('exportScan', { path: { scanId: scan.id }, body: { format: 'parquet' } }), 'exportScan')
+      const id = JSON.stringify(created.id)
+      let stopped: StoppedParquetExport | undefined
+      try {
+        // The orchestrator stops as soon as the first part is committed, while the job writes the next ones.
+        const first = await waitFor(
+          'the first committed part of the parquet export',
+          async () => ok(await api.call<Export>('getExport', { path: { exportId: created.id } }), 'getExport'),
+          (exported) => (exported.parquet?.parts ?? 0) >= 1 || (exported.state !== 'queued' && exported.state !== 'running'),
+          { timeoutMs: 120_000, intervalMs: 100 },
+        )
+        expect(first.state, 'the export is still running when the orchestrator stops').toBe('running')
+        await stopOrchestrator()
+        // mongosh's findOne takes the projection itself as its second argument (not the driver's `{ projection }`).
+        stopped = JSON.parse(
+          await docker.mongosh(
+            `print(EJSON.stringify({ export: db.exports.findOne({ _id: ${id} }, { _id: 0, state: 1, 'parquet.partCount': 1, 'parquet.parts.n': 1, 'parquet.parts.writeId': 1, 'parquet.parts.analyses.path': 1, 'parquet.parts.analyses.sha256': 1 }), job: db.jobs.findOne({ kind: 'export', 'subject.id': ${id} }, { _id: 0, state: 1, attempts: 1 }) }))`,
+            { as: 'root' },
+          ),
+        ) as StoppedParquetExport
+      } finally {
+        // `docker start` of a running container is a no-op: the orchestrator runs again in every case.
+        await startOrchestrator()
+      }
+      await waitForOrchestrator(user.apiKey)
+
+      // The stop interrupted the export between its parts: the committed ones are in the document, and the stopped
+      // runner put the job back to queued and gave the claim's attempt back.
+      const committed = stopped!.export.parquet.partCount
+      expect(stopped!.export.state).toBe('running')
+      expect(committed).toBeGreaterThanOrEqual(1)
+      expect(committed, 'the stop came before the last part').toBeLessThan(parts)
+      expect(stopped!.export.parquet.parts.map((part) => part.n)).toEqual([...Array(committed).keys()])
+      expect(stopped!.job).toEqual({ state: 'queued', attempts: 0 })
+
+      // The restarted orchestrator's job continues and ends ready; its only counted attempt is the one after the restart.
+      let exported = created
+      const deadline = Date.now() + 300_000
+      while (exported.state === 'queued' || exported.state === 'running') {
+        if (Date.now() > deadline) throw new Error(`parquet export ${created.id} is still ${exported.state} after the restart`)
+        exported = ok(await api.call<Export>('getExport', { path: { exportId: created.id }, query: { wait: 60 } }), 'getExport')
+      }
+      expect(exported.state, JSON.stringify(exported.error)).toBe('ready')
+      expect(exported).toMatchObject({ rows: total, parquet: { parts, complete: true } })
+      expect(ok(await api.getJob(exported.jobId), 'getJob')).toMatchObject({ state: 'succeeded', attempts: 1 })
+
+      // The export manifest verifies: SHA256SUMS has the hash getExportLinks returns, the manifest and every table part
+      // have their hashes in it, the parts committed before the stop are unchanged (the job resumed at the next part
+      // instead of writing them again), and the analyses tables hold every seq exactly once, part by part.
+      const links = ok(await api.call<ExportLinks>('getExportLinks', { path: { exportId: created.id } }), 'getExportLinks')
+      const context = await request.newContext()
+      try {
+        const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+        const sumsFile = await fetchExportObject(links, 'SHA256SUMS', context)
+        expect(sha256(sumsFile)).toBe(links.sums.sha256)
+        const sums = parseSha256List(sumsFile.toString('utf8'))
+        const manifestFile = await fetchExportObject(links, 'manifest.json', context)
+        expect([sha256(manifestFile), sha256(manifestFile)]).toEqual([sums.get('manifest.json'), exported.parquet!.manifest!.sha256])
+        const manifest = JSON.parse(manifestFile.toString('utf8')) as ExportManifestParts
+        expect(manifest.export).toMatchObject({ id: created.id, complete: true })
+        expect(manifest.tables.analyses.rows).toBe(total)
+        const analyses = manifest.tables.analyses.parts
+        expect(analyses.map((part) => part.part)).toEqual([...Array(parts).keys()])
+        expect(analyses.slice(0, committed).map((part) => ({ path: part.path, sha256: part.sha256 }))).toEqual(
+          stopped!.export.parquet.parts.map((part) => ({ path: part.analyses.path, sha256: part.analyses.sha256 })),
+        )
+        expect(analyses.map((part) => [part.firstSeq, part.lastSeq])).toEqual(
+          Array.from({ length: parts }, (_, n) => [n * partRows, n * partRows + partRows - 1]),
+        )
+        // The probe stores no files: SHA256SUMS lists the manifest and the table parts only.
+        expect(manifest.lists).toEqual([])
+        const files = manifest.tables.files.parts
+        expect([...sums.keys()].sort()).toEqual(['manifest.json', ...analyses.map((part) => part.path), ...files.map((part) => part.path)].sort())
+        const seqs: number[] = []
+        for (const part of [...analyses, ...files]) {
+          const content = await fetchExportObject(links, part.path, context)
+          expect(sha256(content), part.path).toBe(part.sha256)
+          expect(sums.get(part.path), part.path).toBe(part.sha256)
+          if (part.path.startsWith('tables/analyses/')) seqs.push(...(await readParquet(content, { columns: ['seq'] })).map((row) => Number(row.seq)))
+        }
+        expect(seqs).toEqual([...Array(total).keys()])
+      } finally {
+        await context.dispose()
+      }
+    },
+  )
 })
 
 test.describe('the Cloudflare Tunnel', () => {

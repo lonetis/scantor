@@ -65,8 +65,8 @@ export interface SeededWorker {
 }
 
 /**
- * A's resources (docs/security.md §7): task `alpha` with a ready revision, test run, scan, export, upload, …, and
- * script `alpha` with a completed run of A's scan (an output, its source, a log).
+ * A's resources (docs/security.md §7): task `alpha` with a ready revision, test run, scan, a jsonl and a parquet export,
+ * upload, …, and script `alpha` with a completed run of A's scan (an output, its source, a log).
  */
 export interface TenantA extends SeededUser {
   taskId: string
@@ -78,7 +78,10 @@ export interface TenantA extends SeededUser {
   scanId: string
   analysisId: string
   fileId: string
+  /** a ready jsonl export of the scan */
   exportId: string
+  /** a ready parquet export of the scan (the export links operations) */
+  exportParquetId: string
   uploadId: string
   credentialId: string
   jobId: string
@@ -110,8 +113,9 @@ export interface TenantB extends SeededUser {
  * Group G (docs/security.md §7): created by the admin with members A, M and X; X was removed again (the ex-member).
  * Its space holds a resource of every kind, made by different members: A uploaded the task `alpha` (the name of A's
  * personal task too: names are unique per space) and published its ready revision, and created the upload, the git
- * credential, the script `alpha` and the export; M ran the test run, the scan of A's revision, the script run of A's
- * script on M's scan and the bundle; X created an upload and started (and cancelled) a scan while still a member.
+ * credential, the script `alpha` and the jsonl export; M ran the test run, the scan of A's revision, the script run of
+ * A's script on M's scan, the parquet export and the bundle; X created an upload and started (and cancelled) a scan
+ * while still a member.
  */
 export interface SeededGroup {
   id: string
@@ -125,7 +129,10 @@ export interface SeededGroup {
   scanId: string
   analysisId: string
   fileId: string
+  /** A's ready jsonl export of M's scan */
   exportId: string
+  /** M's ready parquet export of M's scan (the export links operations) */
+  exportParquetId: string
   uploadId: string
   credentialId: string
   jobId: string
@@ -266,9 +273,10 @@ function withoutUpdatedAt(response: ApiResponse): unknown {
 }
 
 /**
- * A's GET representations, read as A: task, revision, manifest and file list, scan, analysis, test run, export, upload,
- * credential, job, API key, and script (with its manifest, files, runs, the run and its log). Normalized (volatile
- * keys dropped) so that only real changes alter the fingerprint.
+ * A's GET representations, read as A: task, revision, manifest and file list, scan, analysis, test run, both exports,
+ * upload, credential, job, API key, and script (with its manifest, files, runs, the run and its log). Normalized
+ * (volatile keys dropped, the parquet export's presigned `parquet.manifest.download` with them) so that only real
+ * changes alter the fingerprint; revoking the parquet export's links changes its `updatedAt`.
  */
 export async function representationsOfA(api: ApiClient, a: TenantA): Promise<Record<string, unknown>> {
   const task = { task: a.taskId }
@@ -286,6 +294,7 @@ export async function representationsOfA(api: ApiClient, a: TenantA): Promise<Re
     analysis: part(await api.call('getAnalysis', { path: { analysisId: a.analysisId } })),
     testRun: part(await api.call('getTestRun', { path: { testRunId: a.testRunId }, query: { analyses: true } })),
     export: part(await api.call('getExport', { path: { exportId: a.exportId } })),
+    exportParquet: part(await api.call('getExport', { path: { exportId: a.exportParquetId } })),
     upload: part(await api.call('getUpload', { path: { uploadId: a.uploadId } })),
     credential: normalize(credentials.body.items?.find((c) => c.id === a.credentialId) ?? null),
     job: part(await api.call('getJob', { path: { jobId: a.jobId } })),
@@ -301,8 +310,8 @@ export async function representationsOfA(api: ApiClient, a: TenantA): Promise<Re
 
 /**
  * G's GET representations, read by a member: the group, its task, revision, manifest and file list, scan, analysis,
- * test run, export, both uploads, credential (listCredentials of G), job, and script with its manifest, files, runs,
- * the run and its log. Normalized like A's.
+ * test run, both exports, both uploads, credential (listCredentials of G), job, and script with its manifest, files,
+ * runs, the run and its log. Normalized like A's.
  */
 export async function representationsOfGroup(api: ApiClient, g: SeededGroup): Promise<Record<string, unknown>> {
   const task = { task: g.taskId }
@@ -320,6 +329,7 @@ export async function representationsOfGroup(api: ApiClient, g: SeededGroup): Pr
     analysis: part(await api.call('getAnalysis', { path: { analysisId: g.analysisId } })),
     testRun: part(await api.call('getTestRun', { path: { testRunId: g.testRunId }, query: { analyses: true } })),
     export: part(await api.call('getExport', { path: { exportId: g.exportId } })),
+    exportParquet: part(await api.call('getExport', { path: { exportId: g.exportParquetId } })),
     upload: part(await api.call('getUpload', { path: { uploadId: g.uploadId } })),
     xUpload: part(await api.call('getUpload', { path: { uploadId: g.xUploadId } })),
     credential: normalize(credentials.body.items?.find((c) => c.id === g.credentialId) ?? null),

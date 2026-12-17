@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { request as playwrightRequest } from '@playwright/test'
 import type { JobAccepted, Page } from '#shared/types/common'
 import type { Job } from '#shared/types/jobs'
 import type { User } from '#shared/types/users'
@@ -6,6 +7,7 @@ import { ApiClient, ok, type ApiResponse } from '../helpers/api-client'
 import {
   createKey,
   insertDelayedUserPurge,
+  insertParquetExport,
   mintToolsCookie,
   releaseJob,
   removeQueuedJob,
@@ -17,6 +19,7 @@ import {
   withAuthTenants,
 } from '../helpers/api-auth'
 import { connectMcpWithKey } from '../helpers/mcp'
+import { stackS3Object } from '../helpers/security'
 import { newApiContext } from '../helpers/users'
 import { expect, test as base, unique } from '../fixtures'
 
@@ -285,11 +288,22 @@ test.describe('users', () => {
         body: { kind: 'gitToken', name: unique('purge-cred'), host: 'git.example.com', token: 'purge-token-value' },
       })
       expect(credential.status, credential.raw.toString('utf8')).toBe(201)
+      // A parquet export of the personal space with objects below its prefix (white-box: the user ran no scan, so the
+      // document is inserted and the objects are written to S3 directly), and an object of another export of the same
+      // scan next to the prefix, which the purge must leave alone.
+      const exportScanId = randomUUID()
+      const exportId = await insertParquetExport(target.id, exportScanId)
+      const exportObjects = ['source-0a1b2c3d.json', 'tables/analyses/part-00000-0a1b2c3d.parquet', 'lists/files-00000-0a1b2c3d.txt'].map((path) =>
+        stackS3Object(`exports/${exportScanId}/${exportId}/${path}`),
+      )
+      const neighbour = stackS3Object(`exports/${exportScanId}/${randomUUID()}/manifest.json`)
+      const s3 = await playwrightRequest.newContext()
 
       // A userPurge job that no runner claims yet: the user is "being deleted".
       const jobId = await insertDelayedUserPurge(target.id, admin.id)
       let released = false
       try {
+        for (const object of [...exportObjects, neighbour]) expect((await s3.put(object.put, { data: Buffer.from('seeded\n') })).status()).toBe(200)
         const path = { userId: target.id }
         expectError(await adminApi.call('updateUser', { path, body: { name: 'during purge' } }), 409, 'invalidState')
         expectError(await adminApi.call('setUserPassword', { path, body: { password: password() } }), 409, 'invalidState')
@@ -323,9 +337,14 @@ test.describe('users', () => {
           ['uploads', { userId: target.id }],
           ['credentials', { spaceId: target.id }],
           ['credentials', { userId: target.id }],
+          ['exports', { spaceId: target.id }],
+          ['exports', { _id: exportId }],
         ] as const) {
           expect(await rootCount(collection, filter), `${collection} of the purged user`).toBe(0)
         }
+        // The parquet export's objects went with its prefix; the other export's object next to it stays.
+        for (const object of exportObjects) expect((await s3.get(object.get)).status(), "an object below the purged parquet export's prefix").toBe(404)
+        expect((await s3.get(neighbour.get)).status(), "an object outside the purged parquet export's prefix").toBe(200)
         // The job is the admin's, in the purged user's personal space, and outlives the purge.
         const job = ok(await adminApi.getJob(jobId), 'getJob') as Job
         expect(job).toMatchObject({
@@ -338,6 +357,8 @@ test.describe('users', () => {
         })
       } finally {
         if (!released) await removeQueuedJob(jobId)
+        await s3.delete(neighbour.delete)
+        await s3.dispose()
       }
     },
   )

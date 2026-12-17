@@ -7,7 +7,7 @@ import type { APIRequestContext } from '@playwright/test'
 import type { Worker } from '#shared/types/workers'
 import type { WorkerRole } from '#shared/utils/enums'
 import { ok, type ApiClient, type ApiResponse } from './api-client'
-import { CONTAINERS, docker, DockerError } from './docker'
+import { CONTAINERS, docker, DockerError, stackEnv } from './docker'
 import { unique } from './unique'
 
 // Shared helpers of the security specs (tests/security/*.spec.ts, docs/testing.md §8.6): error envelopes, polling,
@@ -329,17 +329,18 @@ export interface WorkerInspect {
 // ── S3 presigning (white-box) ───────────────────────────────────────────────────────────────────────────
 
 /**
- * A SigV4 query-presigned GET for an object of the stack's bucket on its public endpoint, signed with the stack's S3
- * credentials (region us-east-1, as the orchestrator signs). `signedAt` back-dates the signature, so an already expired
- * URL can be made without waiting.
+ * A SigV4 query-presigned request (GET by default; PUT and DELETE write test-owned objects) for an object of the stack's
+ * bucket on its public endpoint, signed with the stack's S3 credentials (region us-east-1, as the orchestrator signs).
+ * `signedAt` back-dates the signature, so an already expired URL can be made without waiting.
  */
-export function presignS3Get(options: {
+export function presignS3(options: {
   endpoint: string
   accessKey: string
   secretKey: string
   path: string
   expiresSeconds: number
   signedAt?: Date
+  method?: 'GET' | 'PUT' | 'DELETE'
 }): string {
   const url = new URL(options.endpoint)
   const at = options.signedAt ?? new Date()
@@ -363,12 +364,28 @@ export function presignS3Get(options: {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([key, value]) => `${key}=${value}`)
     .join('&')
-  const canonicalRequest = ['GET', options.path, canonicalQuery, `host:${url.host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n')
+  const canonicalRequest = [options.method ?? 'GET', options.path, canonicalQuery, `host:${url.host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n')
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n')
   const hmac = (key: Buffer | string, data: string) => createHmac('sha256', key).update(data).digest()
   const signingKey = hmac(hmac(hmac(hmac(`AWS4${options.secretKey}`, day), region), 's3'), 'aws4_request')
   const signature = createHmac('sha256', signingKey).update(stringToSign).digest('hex')
   return `${url.origin}${options.path}?${canonicalQuery}&X-Amz-Signature=${signature}`
+}
+
+/**
+ * Presigned GET, PUT and DELETE URLs, valid 10 minutes, of one object of the test stack's bucket on its public endpoint
+ * (white-box: for objects a test seeds itself, such as those of a parquet export whose document it inserted).
+ */
+export function stackS3Object(key: string): Record<'get' | 'put' | 'delete', string> {
+  const stack = stackEnv()
+  const options = {
+    endpoint: stack.SCANTOR_S3_PUBLIC_URL!,
+    accessKey: stack.SCANTOR_S3_ACCESS_KEY!,
+    secretKey: stack.SCANTOR_S3_SECRET_KEY!,
+    path: `/${stack.SCANTOR_S3_BUCKET!}/${key}`,
+    expiresSeconds: 600,
+  }
+  return { get: presignS3(options), put: presignS3({ ...options, method: 'PUT' }), delete: presignS3({ ...options, method: 'DELETE' }) }
 }
 
 // ── short-lived containers (white-box) ────────────────────────────────────────────────────────────────

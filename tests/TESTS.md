@@ -10,7 +10,7 @@ test-index --check`); never edit it by hand.
 
 ## Playwright projects
 
-### api (357 tests)
+### api (364 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -23,10 +23,10 @@ test-index --check`); never edit it by hand.
 | `api/disclaimer.spec.ts` | disclaimer settings; disclaimer preview; instance info | 6 |
 | `api/editor.spec.ts` | idle stop; editor sessions; editor state; the editor key; inside the editor | 9 |
 | `api/errors.spec.ts` | request ids; error envelope; deny by default; request validation; body caps; path ids; query values; pagination; listeners | 16 |
-| `api/exports.spec.ts` | exports of a finished scan; exports of scans of their own | 7 |
+| `api/exports.spec.ts` | exports of a finished scan; exports of scans of their own | 12 |
 | `api/files.spec.ts` | analysis files | 2 |
 | `api/git.spec.ts` | import; pull; revisions of imported tasks | 19 |
-| `api/groups.spec.ts` | group administration; resources in a space; moves; a task being moved; script runs of a group; deletion and purge; policies of a group space | 19 |
+| `api/groups.spec.ts` | group administration; resources in a space; moves; export links of a group space; a task being moved; script runs of a group; deletion and purge; policies of a group space | 20 |
 | `api/health.spec.ts` | health; setup status | 4 |
 | `api/info.spec.ts` | instance info; admin tools in the instance info; OpenAPI document | 9 |
 | `api/jobs.spec.ts` | jobs of the tenant; jobs without a user | 3 |
@@ -47,7 +47,7 @@ test-index --check`); never edit it by hand.
 | `api/tasks.spec.ts` | create; list and get; workspace status; delete; upload | 20 |
 | `api/test-runs.spec.ts` | creating and running test runs; reading test runs; cancelling test runs | 12 |
 | `api/tools.spec.ts` | createToolsSession; forwardAuth; tool hosts through Traefik | 8 |
-| `api/tunnel.spec.ts` | the tunnel URL | 6 |
+| `api/tunnel.spec.ts` | the tunnel URL | 7 |
 | `api/uploads.spec.ts` | createUpload; listUploads and getUpload; deleteUpload and scan references; uploads referenced by scans | 8 |
 | `api/users.spec.ts` | users | 9 |
 | `api/wait.spec.ts` | wait on long-running operations; waits on scans, jobs and exports | 6 |
@@ -71,7 +71,7 @@ test-index --check`); never edit it by hand.
 | `authz/matrix.spec.ts` | authorization matrix | 47 |
 | `authz/openapi-lint.spec.ts` | OpenAPI lint | 10 |
 
-### security (245 tests)
+### security (249 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -87,6 +87,7 @@ test-index --check`); never edit it by hand.
 | `security/downloads.spec.ts` | downloads | 5 |
 | `security/editor-isolation.spec.ts` | the editor container; group workspaces in the editor; editor sessions and cookies; editor listener; editor origin traffic | 7 |
 | `security/env-example.spec.ts` | lint-env | 37 |
+| `security/export-links.spec.ts` | export links | 4 |
 | `security/hostile-labels.spec.ts` | hostile labels | 3 |
 | `security/insecure-secrets.spec.ts` | startup guard; SCANTOR_SECRET change; secrets derived from SCANTOR_SECRET | 14 |
 | `security/node-metrics.spec.ts` | the metrics helper container | 2 |
@@ -101,7 +102,7 @@ test-index --check`); never edit it by hand.
 | `security/traefik.spec.ts` | Traefik | 12 |
 | `security/tunnel.spec.ts` | tunnel requests; the tunnel URL setting | 8 |
 
-### mcp (58 tests)
+### mcp (59 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -112,19 +113,20 @@ test-index --check`); never edit it by hand.
 | `mcp/limits.spec.ts` | MCP response cap | 2 |
 | `mcp/oauth.spec.ts` | MCP OAuth discovery; MCP OAuth clients; MCP OAuth authorization; MCP OAuth revocation | 16 |
 | `mcp/smoke.spec.ts` | MCP plumbing; MCP transport | 5 |
-| `mcp/tools.spec.ts` | MCP tool catalogue; MCP tool calls; MCP tools of the disclaimer page and the opt-out list | 18 |
+| `mcp/tools.spec.ts` | MCP tool catalogue; MCP tool calls; MCP tools of the disclaimer page and the opt-out list | 19 |
 | `mcp/tunnel.spec.ts` | MCP through the tunnel URL | 4 |
 
-### e2e (215 tests)
+### e2e (218 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
 | `e2e/backpressure.spec.ts` | backpressure | 2 |
 | `e2e/breaker.spec.ts` | circuit breaker | 2 |
 | `e2e/bundles.spec.ts` | – | 10 |
-| `e2e/cli.spec.ts` | scans and results; platform commands; task pipeline commands; templates estimate; node daemon command; local development loop; configuration and containers; task, revision and node commands; script commands; group commands | 43 |
+| `e2e/cli.spec.ts` | scans and results; platform commands; task pipeline commands; templates estimate; node daemon command; local development loop; configuration and containers; task, revision and node commands; script commands; group commands | 44 |
 | `e2e/debug.spec.ts` | dev debug | 4 |
 | `e2e/examples.spec.ts` | example tasks; connectors and base images | 24 |
+| `e2e/exports-parquet.spec.ts` | the download commands of a parquet export | 2 |
 | `e2e/files.spec.ts` | file references; file limits; storage quota | 4 |
 | `e2e/lifecycle.spec.ts` | recounts and delete; pause, resume and scale; retry-failed; progress; broker topology and completion | 14 |
 | `e2e/limits.spec.ts` | result size; analysis config size | 2 |
@@ -141,7 +143,7 @@ test-index --check`); never edit it by hand.
 | `e2e/templates.spec.ts` | template single; template list; template range; template repeat; template tranco; template crux; template cidr; wrapped templates; resolution on resume; test runs and template data; data sources | 18 |
 | `e2e/workers.spec.ts` | crash loops and memory; drain and stop; process slots; image pulls | 11 |
 
-### ui (311 tests)
+### ui (312 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
@@ -167,7 +169,7 @@ test-index --check`); never edit it by hand.
 | `ui/passkeys.spec.ts` | passkeys | 2 |
 | `ui/revisions.spec.ts` | revision page; revision bundles | 9 |
 | `ui/scan-health.spec.ts` | scan health; crash loops of a user with a worker limit | 6 |
-| `ui/scan-results.spec.ts` | results of a finished scan; results of a running scan; results for admins; hostile task output | 20 |
+| `ui/scan-results.spec.ts` | results of a finished scan; results of a running scan; results for admins; hostile task output | 21 |
 | `ui/scans.spec.ts` | scans list; scans list for admins; new scan form for admins; node allocations for admins; new scan form; privileged revisions; scan detail | 23 |
 | `ui/schema-form.spec.ts` | schema forms | 7 |
 | `ui/scripts.spec.ts` | script pages; the editor on a script folder | 10 |
@@ -185,11 +187,11 @@ test-index --check`); never edit it by hand.
 | `optouts/address-opt-outs.spec.ts` | – | 4 |
 | `optouts/enforcement.spec.ts` | – | 3 |
 
-### chaos (25 tests)
+### chaos (26 tests)
 
 | Spec | Describe blocks | Tests |
 |---|---|---|
-| `chaos/chaos.spec.ts` | faults of one scan; the remote node remote-1; platform components; an orchestrator restart during a scan and a build; the Cloudflare Tunnel; logs | 25 |
+| `chaos/chaos.spec.ts` | faults of one scan; the remote node remote-1; platform components; an orchestrator restart during a scan and a build; a parquet export across an orchestrator restart; the Cloudflare Tunnel; logs | 26 |
 
 ## Feature coverage
 
@@ -302,6 +304,7 @@ test-index --check`); never edit it by hand.
 | GROUP-020 | Notifications of a group resource reach every current member of the group under their own … | api/groups.spec.ts › policies of a group space › notifications of a group scan reach every subscribed member with the group name in the title |
 | GROUP-021 | The user purge waits (its job deferred, the personal task and its revisions kept) while a scan of … | api/groups.spec.ts › deletion and purge › the purge waits while a group scan runs on a personal task and keeps the personal upload such a scan uses |
 | GROUP-022 | While a move of a task is unfinished (its document carries the move marker and names the target … | api/groups.spec.ts › a task being moved › a task with a move marker refuses writes, snapshots, deletion and further moves, and a same-named upload never takes its folder |
+| GROUP-023 | A removed group member's export link answers 410 while a remaining member's keeps working; after a … | api/groups.spec.ts › export links of a group space › a removed member’s export link answers 410 while a remaining member’s works, and a scan move ends the links of those who cannot read its new space |
 | CRED-001 | POST /api/credentials {kind: "gitToken", name, host, username?, token, group?} returns 201 {id, … | api/credentials.spec.ts › create › returns the credential with the last 4 characters of the token and stores it encrypted<br>api/credentials.spec.ts › create › keeps an explicit username |
 | CRED-002 | The host is normalised to lowercase host[:port] with a default :443 dropped; a host with a scheme, … | api/credentials.spec.ts › create › normalises the host to lowercase host[:port] without the default port<br>api/credentials.spec.ts › create › rejects a host with a scheme, path, userinfo or whitespace<br>api/credentials.spec.ts › create › rejects a token containing CR or LF |
 | CRED-003 | A second credential with the same name in the same space returns 409 alreadyExists, also when … | api/credentials.spec.ts › create › a name is unique per space, also when renaming, while another user’s personal space may reuse it |
@@ -511,14 +514,20 @@ test-index --check`); never edit it by hand.
 | RES-011 | An inline export that matches more than SCANTOR_EXPORT_INLINE_MAX analyses returns 409 … | api/exports.spec.ts › exports of scans of their own › an inline export matching more than SCANTOR_EXPORT_INLINE_MAX analyses is 409 exportTooLarge |
 | RES-012 | A CSV export (inline or background) starts with a header row (default columns id, seq, status, … | api/exports.spec.ts › exports of a finished scan › a CSV export has the default header, JSON-encoded nested values, RFC 4180 quoting, CRLF and formula escaping |
 | RES-013 | JSONL export rows are whole masked analysis representations, or the fields projection when it is … | api/exports.spec.ts › exports of a finished scan › JSONL rows are whole masked analyses, or the fields projection |
-| RES-014 | POST /api/scans/{id}/exports {format, filter?, fields?, afterSeq?}?wait returns 201 with an export … | api/exports.spec.ts › exports of a finished scan › a background export becomes ready with a download equal to the inline export |
+| RES-014 | POST /api/scans/{id}/exports {format, filter?, fields?, afterSeq?}?wait with format jsonl or csv … | api/exports.spec.ts › exports of a finished scan › a background export becomes ready with a download equal to the inline export |
 | RES-015 | Exporting a deleting or deleted scan, inline or in the background, returns 409 invalidState. | api/exports.spec.ts › exports of scans of their own › exporting a deleting or deleted scan is 409 invalidState |
-| RES-016 | GET /api/exports?scanId pages through exports newest first and GET /api/exports/{id}?wait holds … | api/exports.spec.ts › exports of a finished scan › listExports pages newest first; deleteExport removes the export and its object; exports expire |
+| RES-016 | GET /api/exports?scanId pages through exports newest first and GET /api/exports/{id}?wait holds … | api/exports.spec.ts › exports of a finished scan › listExports pages newest first; deleteExport removes the export and its objects; exports expire |
 | RES-017 | GET /api/analyses/{id}/files/{fileId} returns FileDownload {url, expiresAt, name, size, sha256, … | api/files.spec.ts › analysis files › getFileDownload serves the exact bytes of a stored file, directly or as a redirect |
 | RES-018 | File downloads of png, jpeg, gif and webp are served inline with their image type; html, svg and … | security/downloads.spec.ts › downloads › hostile-output files: png inline as image/png, html and svg as octet-stream attachments, names sanitised<br>security/downloads.spec.ts › downloads › jpeg, gif and webp are served inline with their type; json, pdf, text and scripts as attachments |
-| RES-019 | Downloads are presigned GETs on SCANTOR_S3_PUBLIC_URL, created per request and valid 10 minutes, … | security/downloads.spec.ts › downloads › hostile-output files: png inline as image/png, html and svg as octet-stream attachments, names sanitised<br>security/downloads.spec.ts › downloads › exports and revision sources download as attachments; unsigned, tampered and expired URLs are refused |
+| RES-019 | Downloads are presigned GETs on SCANTOR_S3_PUBLIC_URL, created per request and valid 10 minutes, … | security/downloads.spec.ts › downloads › hostile-output files: png inline as image/png, html and svg as octet-stream attachments, names sanitised<br>security/downloads.spec.ts › downloads › exports, the export manifest of a parquet export and revision sources download as attachments; unsigned, tampered and expired URLs are refused |
 | RES-020 | GET /api/analyses/{id}/files/{fileId}/content?offset&length returns FileContent {name, contentType, … | api/files.spec.ts › analysis files › readAnalysisFile returns the content inline and pages through it with offset and nextOffset |
 | RES-021 | Inline file reads answer only application/json (nosniff, no Content-Disposition): html and svg … | security/downloads.spec.ts › downloads › inline file reads answer JSON only: html and svg as utf8 strings, png as base64 of its exact bytes |
+| RES-022 | POST /api/scans/{id}/exports {format: 'parquet'} moves to ready with a parquet summary (parts, … | api/exports.spec.ts › exports of a finished scan › a parquet export becomes ready with its summary, an export manifest, SHA256SUMS, index lists and seq-aligned parts of one schema |
+| RES-023 | Parquet columns follow the revision's schemas: typed config and result for tasks/files (FileRef … | api/exports.spec.ts › exports of scans of their own › parquet columns of the files example are typed with FileRef structs, keep a nonconforming result whole, and are JSON once the revision is gone<br>api/exports.spec.ts › exports of scans of their own › parquet columns of schema-zoo are JSON at the jsonPaths of the export manifest |
+| RES-024 | fields with format: 'parquet' returns 400 validationFailed at fields; GET … | api/exports.spec.ts › exports of a finished scan › parquet takes no fields and exists only as a background export<br>e2e/cli.spec.ts › scans and results › result commands › parquet exports: export --format parquet --wait, exports links and revoke-links, and exports download --files |
+| RES-025 | GET /api/exports/{id}/links returns ExportLinks for a ready parquet export and 409 invalidState for … | api/exports.spec.ts › exports of a finished scan › getExportLinks returns the caller’s export links of a ready parquet export, 409 for a jsonl or unfinished one<br>security/export-links.spec.ts › export links › revoking ends every link of the export at once while new links work, and deleting the export ends them all |
+| RES-026 | The wget, aria2c and verify commands of getExportLinks run verbatim download the tables and every … | e2e/exports-parquet.spec.ts › the download commands of a parquet export › the wgetTables command downloads the tables alone; the wget and verify commands run verbatim download the tables and every listed file, and a second run downloads nothing<br>e2e/exports-parquet.spec.ts › the download commands of a parquet export › the aria2c and verify commands run verbatim download the tables and every listed file, and a second run downloads nothing |
+| RES-027 | An orchestrator restart during a parquet export resumes at the next part and ends ready with a … | chaos/chaos.spec.ts › a parquet export across an orchestrator restart › a parquet export interrupted by an orchestrator restart resumes at the next part and ends ready with a verifying export manifest, without using up an attempt |
 | SCRIPT-001 | POST /api/scripts {name, description?} returns 201 with a Python script whose folder … | api/scripts.spec.ts › creating and reading scripts › createScript renders the scaffold; names are unique among the owner’s scripts and validated |
 | SCRIPT-002 | GET /api/scripts lists the caller's scripts newest first (q filters by name or description) and GET … | api/scripts.spec.ts › creating and reading scripts › listScripts and getScript find the caller’s own scripts by id or name |
 | SCRIPT-003 | POST /api/scripts/upload with a tar.gz creates the script named in its scantor-script.yaml (201 … | api/scripts.spec.ts › uploading script folders › uploadScript creates the script named in its manifest or replaces its folder |
@@ -731,6 +740,7 @@ test-index --check`); never edit it by hand.
 | CLI-025 | scantor opt-outs import refusals exit 2: a refused target of a text file is named by its line (line … | e2e/cli.spec.ts › task, revision and node commands › opt-outs export writes the list to stdout or a file and opt-outs import adds the targets of a file, which a second import leaves unchanged |
 | CLI-026 | scantor scans allocate <scan> (admins) sets node allocations with --node NODE=N and scan node … | e2e/cli.spec.ts › scans and results › scan commands › scans allocate sets node allocations and scan node limits for admins, scans get shows them, and members are refused |
 | CLI-027 | scantor scans start --node-allocation NODE=N --node-limit NODE=M sends the new scan's … | e2e/cli.spec.ts › scans and results › scan commands › scans allocate sets node allocations and scan node limits for admins, scans get shows them, and members are refused |
+| CLI-028 | scantor export --format parquet --wait, scantor exports links and revoke-links, and scantor exports … | e2e/cli.spec.ts › scans and results › result commands › parquet exports: export --format parquet --wait, exports links and revoke-links, and exports download --files |
 | EDIT-001 | POST /api/editor/session {open?, openScript?} returns 201 {url, expiresAt, editor} with a one-time … | api/editor.spec.ts › editor sessions › a session URL is a one-time code on the editor origin and starts the editor in the background |
 | EDIT-002 | createEditorSession returns 404 when open names a task the caller does not own, 400 when open is … | api/editor.spec.ts › editor sessions › refuses foreign, uuid-shaped and reserved task names and the editor key |
 | EDIT-003 | GET /api/editor returns {state, startedAt, lastActivityAt, idleTimeoutMs, error, groups, … | api/editor.spec.ts › editor state › a failed start keeps its error until the next start; the origin shows starting and stopped pages |
@@ -776,6 +786,7 @@ test-index --check`); never edit it by hand.
 | MCP-021 | start_script_run without settings.limit returns 422 confirmationRequired with the scans' sizes … | mcp/tools.spec.ts › MCP tool calls › start_script_run asks for confirmation before a run over every analysis, but not for a sample or a confirmed run |
 | MCP-022 | list_groups (a read tool) lists the caller's groups without member identities and wraps their … | mcp/tools.spec.ts › MCP tool calls › list_groups lists the caller’s groups without member identities, and the task tools take <group>/<name> |
 | MCP-023 | The admin tools of the disclaimer page and the opt-out list are get_disclaimer, update_disclaimer, … | api/disclaimer.spec.ts › disclaimer settings › get_disclaimer and update_disclaimer are admin tools that wrap the title and content as untrusted data<br>api/opt-outs.spec.ts › MCP › the opt-out tools are admin tools: values from requests are untrusted data, writes are destructive, and the bounds hold<br>mcp/tools.spec.ts › MCP tool catalogue › tools/list of an admin key equals the curated table with names, titles, descriptions and annotations<br>mcp/tools.spec.ts › MCP tool catalogue › a default key of a user has the write level: no admin tool, and calling it is an unknown tool<br>mcp/tools.spec.ts › MCP tools of the disclaimer page and the opt-out list › create_opt_out keeps the server-side bounds and asks for confirmation, and the opt-out tools return its value as untrusted data<br>mcp/tools.spec.ts › MCP tools of the disclaimer page and the opt-out list › an opt-out request read over MCP wraps the visitor’s text, and approving it keeps the bounds and needs a confirmation for an AS number<br>mcp/tools.spec.ts › MCP tools of the disclaimer page and the opt-out list › get_disclaimer returns the page with its content as untrusted data, and update_disclaimer saves only on the current revision |
+| MCP-024 | export_scan with format: 'parquet' and get_export return the parquet summary with the manifest's … | mcp/tools.spec.ts › MCP tool calls › export_scan with format parquet and get_export return the parquet summary with the manifest’s presigned URL and no link; no tool returns export links |
 | SEC-001 | Every case of tests/corpora/dockerfile-policy uploaded with uploadTask gives a failed revision … | security/dockerfile-policy.spec.ts › Dockerfile policy › every case of the corpus gets exactly its static errors and warnings from the pipeline’s static check<br>security/dockerfile-policy.spec.ts › Dockerfile policy › one sample per rule fails statically through uploadTask with its file, line and rule, and builds nothing<br>security/dockerfile-policy.spec.ts › Dockerfile policy › the self-contained valid cases publish ready with the policy warnings in their build log |
 | SEC-002 | Image references in FROM, COPY --from and RUN --mount from= that point at the platform registry or … | security/dockerfile-policy.spec.ts › Dockerfile policy › every case of the corpus gets exactly its static errors and warnings from the pipeline’s static check<br>security/dockerfile-policy.spec.ts › Dockerfile policy › one sample per rule fails statically through uploadTask with its file, line and rule, and builds nothing<br>security/dockerfile-policy.spec.ts › Dockerfile policy › COPY --from another task image on the local registry is rejected with its line and never yields the files<br>security/script-runs.spec.ts › script runs › a script whose Dockerfile references a local script image fails in phase static (D5) and never runs a container |
 | SEC-003 | The exploit COPY --from=localhost:<port>/tasks/<victim task> is rejected with its file and line and … | security/dockerfile-policy.spec.ts › Dockerfile policy › COPY --from another task image on the local registry is rejected with its line and never yields the files |
@@ -792,7 +803,7 @@ test-index --check`); never edit it by hand.
 | SEC-014 | writeOnly fields (secret(), SecretStr, scantor.Secret) of schema-zoo show * in scans, test runs, … | security/secrets-masking.spec.ts › secret masking › schema-zoo: the task secret is *** in scans, analyses, exports, test runs and MCP, reaches the task, and survives a restart<br>security/secrets-masking.spec.ts › secret masking › secrets in the scan config, the analysis config and the result are *** everywhere while the task sees them<br>security/secrets-masking.spec.ts › secret masking › describe drops the default of a nullable writeOnly field, so an omitted secret gets the task’s own default<br>security/secrets-masking.spec.ts › secret masking › the instance information shows no secret values |
 | SEC-015 | Filters, sorts, projection expressions and pipelines that reference a writeOnly path return 400 … | security/secrets-masking.spec.ts › secret masking › queries that reference a secret path are refused; plain projections are masked |
 | SEC-016 | TLS verification is always on: SCANTOR_CA_CERT is added to the system roots (never replacing them) … | security/sandbox.spec.ts › worker containers › a worker on a remote node joins scantor-workers, where workers of other scans cannot reach it<br>security/sandbox.spec.ts › node daemon boundaries › a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot netpol helper on the host network with NET_ADMIN and NET_RAW only, its input on stdin |
-| SEC-017 | The object store bucket is private: an unsigned GET returns 403, and a CORS preflight from a … | security/downloads.spec.ts › downloads › exports and revision sources download as attachments; unsigned, tampered and expired URLs are refused<br>security/downloads.spec.ts › downloads › the bucket answers CORS preflights only from the dashboard origin, and only for GET |
+| SEC-017 | The object store bucket is private: an unsigned GET returns 403, and a CORS preflight from a … | security/downloads.spec.ts › downloads › exports, the export manifest of a parquet export and revision sources download as attachments; unsigned, tampered and expired URLs are refused<br>security/downloads.spec.ts › downloads › the bucket answers CORS preflights only from the dashboard origin, and only for GET |
 | SEC-018 | A throwaway orchestrator in public mode (a non-loopback SCANTOR_PUBLIC_URL or SCANTOR_EDITOR_URL, … | security/insecure-secrets.spec.ts › startup guard › public mode by a public SCANTOR_PUBLIC_URL with insecure secrets exits 1 and names only the variables<br>security/insecure-secrets.spec.ts › startup guard › public mode by a public SCANTOR_EDITOR_URL with insecure secrets exits 1 and names only the variables<br>security/insecure-secrets.spec.ts › startup guard › public mode by COMPOSE_PROFILES with traefik with insecure secrets exits 1 and names only the variables<br>security/insecure-secrets.spec.ts › startup guard › public mode by a SCANTOR_TUNNEL_URL with insecure secrets exits 1 and names only the variables<br>security/insecure-secrets.spec.ts › startup guard › public mode by a public SCANTOR_BIND_ADDRESS with insecure secrets exits 1 and names only the variables<br>security/insecure-secrets.spec.ts › startup guard › public mode by a public SCANTOR_ADMIN_BIND_ADDRESS with insecure secrets exits 1 and names only the variables |
 | SEC-019 | With SCANTOR_ALLOW_INSECURE_DEFAULTS=true a public deployment with offenders starts with a warning … | security/insecure-secrets.spec.ts › startup guard › with SCANTOR_ALLOW_INSECURE_DEFAULTS=true a public deployment starts with a warning per name; all-loopback settings start with an info line |
 | SEC-020 | A SCANTOR_EDITOR_URL with the same origin as SCANTOR_PUBLIC_URL always makes the orchestrator exit … | security/insecure-secrets.spec.ts › startup guard › an editor URL with the origin of the public URL always exits 1, even with the override |
@@ -807,6 +818,8 @@ test-index --check`); never edit it by hand.
 | SEC-029 | The netpol helper scantor-netpol-<nodeId> runs scantor node netpol-apply without arguments and … | security/sandbox.spec.ts › node daemon boundaries › a node daemon connects only with the CA of SCANTOR_CA_CERT, then runs its one-shot netpol helper on the host network with NET_ADMIN and NET_RAW only, its input on stdin |
 | SEC-030 | The metrics helper scantor-metrics-<nodeId> of the built-in node and of remote-1 runs the daemon's … | security/node-metrics.spec.ts › the metrics helper container › every node runs its metrics helper on the host network without privileges, mounts or ports |
 | SEC-031 | Inside the metrics helper, its process (PID 1) runs as uid and gid 65534 with every capability set … | security/node-metrics.spec.ts › the metrics helper container › the metrics helper process has no capability, socket or credential and cannot write its root |
+| SEC-032 | /dl answers 302 with an empty body to a presigned SCANTOR_S3_PUBLIC_URL GET (attachment, … | security/export-links.spec.ts › export links › a link answers 302 with an empty body to a ten-minute presigned GET or HEAD on the S3 public URL, without any cookie<br>security/export-links.spec.ts › export links › malformed paths, forged link tokens and file seals and encoded paths are 404; dot segments 400; other methods 405; never HTML |
+| SEC-033 | Export links appear in no getExport, listExports, MCP tool result, Parquet table, export manifest, … | security/export-links.spec.ts › export links › export links appear in no representation, MCP result, table, export manifest, download list or log line |
 | OPS-001 | lint-compose fails when the infrastructure services (data-init, mongo, rabbitmq, rustfs, registry, … | security/compose-lint.spec.ts › lint-compose › the compose files of the checkout pass every rule<br>security/compose-lint.spec.ts › lint-compose › a difference in the data-init service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the mongo service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the rabbitmq service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the rustfs service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the registry service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the mongo-express service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the traefik service between dev and prod fails<br>security/compose-lint.spec.ts › lint-compose › a difference in the cloudflared service between dev and prod fails |
 | OPS-002 | lint-compose enforces the compose rules: Traefik exposedbydefault=false, the compose-project … | security/compose-lint.spec.ts › lint-compose › the compose files of the checkout pass every rule<br>security/compose-lint.spec.ts › lint-compose › only the image prefix fallback is allowed as a default<br>security/compose-lint.spec.ts › lint-compose › fails when Traefik exposes containers by default<br>security/compose-lint.spec.ts › lint-compose › fails when Traefik lacks the compose-project constraint<br>security/compose-lint.spec.ts › lint-compose › fails when Traefik serves its API insecurely<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared joins another network than scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when another service than the orchestrator joins scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when a test stack service besides the stand-in tunnel joins scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when the network scantor-tunnel is internal<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator leaves scantor-tunnel<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared starts without the cloudflare-tunnel profile<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared serves its metrics beyond its loopback<br>security/compose-lint.spec.ts › lint-compose › fails when the cloudflared healthcheck asks another metrics address<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared gets its token on the command line<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared gets more environment than its token<br>security/compose-lint.spec.ts › lint-compose › fails when cloudflared reads the .env file<br>security/compose-lint.spec.ts › lint-compose › fails when the ports overlay publishes a cloudflared port<br>security/compose-lint.spec.ts › lint-compose › fails when the production file has no cloudflared service<br>security/compose-lint.spec.ts › lint-compose › fails when the RabbitMQ management GUI is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when MongoDB is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when mongo-express is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when the RustFS console is published on the public bind address<br>security/compose-lint.spec.ts › lint-compose › fails when the production file publishes a direct port again<br>security/compose-lint.spec.ts › lint-compose › fails when the ports overlay changes more than ports<br>security/compose-lint.spec.ts › lint-compose › fails when the MongoDB TCP router is enabled without SCANTOR_EXPOSE_MONGO<br>security/compose-lint.spec.ts › lint-compose › fails when mongo-express is writable<br>security/compose-lint.spec.ts › lint-compose › fails when mongod runs without --noscripting<br>security/compose-lint.spec.ts › lint-compose › fails when mongod logs slow operations<br>security/compose-lint.spec.ts › lint-compose › fails when RabbitMQ enables its Prometheus plugin<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator service has no memory limit<br>security/compose-lint.spec.ts › lint-compose › fails when the mongo service has no memory limit<br>security/compose-lint.spec.ts › lint-compose › fails when the rabbitmq service has no memory limit<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator mounts scantor-workspaces<br>security/compose-lint.spec.ts › lint-compose › fails when the orchestrator service has no env_file .env<br>security/compose-lint.spec.ts › lint-compose › fails when the traefik service has no env_file .env<br>security/compose-lint.spec.ts › lint-compose › fails when the registry mounts its data from a fixed volume<br>security/compose-lint.spec.ts › lint-compose › fails when a production service has no healthcheck<br>security/compose-lint.spec.ts › lint-compose › fails when mongo runs as root again<br>security/compose-lint.spec.ts › lint-compose › fails when rabbitmq starts before data-init has prepared its data<br>security/compose-lint.spec.ts › lint-compose › fails when data-init does not prepare the RustFS data location<br>security/compose-lint.spec.ts › lint-compose › fails when the one-shot data-init restarts, so it needs a healthcheck<br>security/compose-lint.spec.ts › lint-compose › fails when the test runner disables its healthcheck<br>security/compose-lint.spec.ts › lint-compose › fails when a production compose variable has a default<br>security/compose-lint.spec.ts › lint-compose › fails when a variable of the test stack override has a default |
 | OPS-003 | lint-env fails when a SCANTOR_* variable read by code, compose files, recipes or the test stack is … | security/env-example.spec.ts › lint-env › the checkout passes every rule<br>security/env-example.spec.ts › lint-env › a variable read by code but missing from .env.example fails<br>security/env-example.spec.ts › lint-env › a variable read by a Go config loader must be documented<br>security/env-example.spec.ts › lint-env › a variable read by a direct Go environment read must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the orchestrator's config loader must be documented<br>security/env-example.spec.ts › lint-env › a variable read by a compose interpolation must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the test stack override must be documented<br>security/env-example.spec.ts › lint-env › a variable read by a recipe must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the test stack's settings must be documented<br>security/env-example.spec.ts › lint-env › a variable read by the suite's environment helper must be documented<br>security/env-example.spec.ts › lint-env › a non-empty PASSWORD or SECRET default must end in -insecure-dev |
@@ -836,6 +849,7 @@ test-index --check`); never edit it by hand.
 | TUNNEL-017 | An invalid SCANTOR_TUNNEL_URL aborts startup with exit code 1 and an invalid configuration line … | security/tunnel.spec.ts › the tunnel URL setting › an invalid tunnel URL or the cloudflare-tunnel profile without one aborts startup |
 | TUNNEL-018 | A container with the network alias cloudflared on scantor-sandbox or on scantor-scripts never … | chaos/chaos.spec.ts › the Cloudflare Tunnel › a container on scantor-sandbox or scantor-scripts with the alias cloudflared never becomes the tunnel peer, also as the only one |
 | TUNNEL-019 | With only SCANTOR_DISCLAIMER_URL (no tunnel URL) every request of the cloudflared peer on the … | security/tunnel.spec.ts › the tunnel URL setting › with only SCANTOR_DISCLAIMER_URL every request of the cloudflared peer on the dashboard listener gets 421, also from a stale address on scantor-tunnel |
+| TUNNEL-020 | Through the tunnel /dl/* returns 404 and getExportLinks returns links on SCANTOR_PUBLIC_URL. | api/tunnel.spec.ts › the tunnel URL › getExportLinks works through the tunnel URL and names the public URL; /dl answers 404 through the tunnel<br>security/tunnel.spec.ts › tunnel requests › the refused prefixes answer 404 through the tunnel before any body or credential is read |
 | DISC-001 | GET /api/disclaimer (admin) returns url (SCANTOR_DISCLAIMER_URL or null), enabled, format, title, … | api/disclaimer.spec.ts › disclaimer settings › updates merge into the published page, count revisions, record the admin and refuse a stale revision<br>api/disclaimer.spec.ts › disclaimer settings › only admins read and write the disclaimer page<br>api/disclaimer.spec.ts › disclaimer settings › get_disclaimer and update_disclaimer are admin tools that wrap the title and content as untrusted data<br>security/disclaimer.spec.ts › a deployment of its own › a new deployment has no page: the defaults, saves from revision 0, and the page published only with a URL, enabled and content<br>mcp/tools.spec.ts › MCP tools of the disclaimer page and the opt-out list › get_disclaimer returns the page with its content as untrusted data, and update_disclaimer saves only on the current revision<br>e2e/cli.spec.ts › task, revision and node commands › disclaimer and opt-outs commands edit the page and manage opt-outs and opt-out requests within the server’s bounds |
 | DISC-002 | POST /api/disclaimer/preview (admin) renders unsaved content as the live page would: Markdown … | api/disclaimer.spec.ts › disclaimer preview › the preview renders Markdown in the layout with the placeholders and the form, like the live page<br>api/disclaimer.spec.ts › disclaimer preview › HTML content is the whole document with the placeholders substituted, the form only where it is asked for |
 | DISC-003 | The disclaimer listener (container port 3002) answers only the host name of SCANTOR_DISCLAIMER_URL … | security/disclaimer.spec.ts › the disclaimer listener › the page through Traefik: strict headers, the form, HEAD, only / and /opt-out, and the allowed methods<br>security/disclaimer.spec.ts › the disclaimer listener › the listener answers only the disclaimer host name, and the dashboard listener refuses that host<br>security/disclaimer.spec.ts › a deployment of its own › a new deployment has no page: the defaults, saves from revision 0, and the page published only with a URL, enabled and content<br>security/tunnel.spec.ts › tunnel requests › the disclaimer host reaches only the disclaimer listener: through the stand-in tunnel and Traefik, never the dashboard listener |
@@ -1026,8 +1040,9 @@ test-index --check`); never edit it by hand.
 | UI-RES-019 | "Show worker logs of <id>" opens "Logs of <role> <id>", requests a fresh tail ("Requesting the … | ui/scan-results.spec.ts › results of a running scan › auto-refresh, the drawer, workers, worker logs and the in-flight analyses while the scan runs |
 | UI-RES-020 | The in-flight table lists running analyses with seq, attempt, round, a live "running for" timer, … | ui/scan-results.spec.ts › results of a running scan › auto-refresh, the drawer, workers, worker logs and the in-flight analyses while the scan runs |
 | UI-RES-021 | The Events tab lists events newest first with level, type, time and message, filters all, scan or … | ui/scan-results.spec.ts › results of a finished scan › the events tab lists events newest first, filters by kind, expands data and loads older ones |
-| UI-RES-022 | The Exports tab lists format, state (with the error when failed), rows, size, selection, created … | ui/scan-results.spec.ts › results of a finished scan › exports: the dialog validates and starts an export that is followed until ready; download and delete<br>ui/scan-results.spec.ts › results of a finished scan › a failed export is reported, and deleted scans offer no new export |
-| UI-RES-023 | The export dialog takes JSON Lines or CSV, a status selection or a JSON filter, and fields (at most … | ui/scan-results.spec.ts › results of a finished scan › exports: the dialog validates and starts an export that is followed until ready; download and delete<br>ui/scan-results.spec.ts › results of a finished scan › an export started from the scan controls shows in the open Exports tab<br>ui/scan-results.spec.ts › results of a finished scan › a failed export is reported, and deleted scans offer no new export |
+| UI-RES-022 | The Exports tab lists format, state (with the error when failed), rows, size, files (the listed … | ui/scan-results.spec.ts › results of a finished scan › exports: the dialog validates and starts an export that is followed until ready; download and delete<br>ui/scan-results.spec.ts › results of a finished scan › parquet exports: the dialog offers Parquet without Fields, and a ready one shows its files and a dialog of download links, which revokes them<br>ui/scan-results.spec.ts › results of a finished scan › a failed export is reported, and deleted scans offer no new export |
+| UI-RES-023 | The export dialog takes JSON Lines, CSV or Parquet, a status selection or a JSON filter, and fields … | ui/scan-results.spec.ts › results of a finished scan › exports: the dialog validates and starts an export that is followed until ready; download and delete<br>ui/scan-results.spec.ts › results of a finished scan › an export started from the scan controls shows in the open Exports tab<br>ui/scan-results.spec.ts › results of a finished scan › parquet exports: the dialog offers Parquet without Fields, and a ready one shows its files and a dialog of download links, which revokes them<br>ui/scan-results.spec.ts › results of a finished scan › a failed export is reported, and deleted scans offer no new export |
+| UI-RES-024 | The export dialog offers Parquet without Fields; a ready parquet export shows its files and a … | ui/scan-results.spec.ts › results of a finished scan › parquet exports: the dialog offers Parquet without Fields, and a ready one shows its files and a dialog of download links, which revokes them |
 | UI-FORM-001 | Object properties render as field groups in schema source order; nested objects from depth 2 are … | ui/schema-form.spec.ts › schema forms › schema-zoo: fields in source order, nested objects, strings, numbers, booleans, enums and nullable fields; only touched keys are sent<br>ui/schema-form.spec.ts › schema forms › form-extras: collapsible nested objects, the depth limit, recursion and unsupported constructs fall back to JSON<br>ui/schema-form.spec.ts › schema forms › the test-run panel renders the same form and sends only what was touched |
 | UI-FORM-002 | String fields use the input type of their format (uri, email, date; date-time is a text input that … | ui/schema-form.spec.ts › schema forms › schema-zoo: fields in source order, nested objects, strings, numbers, booleans, enums and nullable fields; only touched keys are sent<br>ui/schema-form.spec.ts › schema forms › form-extras: formats, long strings, titled options, radios, read-only, deprecated and constant fields, arrays and maps |
 | UI-FORM-003 | writeOnly strings render as password inputs with "Show value of <field>" and a "secret" badge, are … | ui/schema-form.spec.ts › schema forms › schema-zoo: arrays, maps, the discriminated union and the secret; browser validation under the production CSP |
@@ -1135,6 +1150,7 @@ None.
 - `internal/conformance`
 - `internal/container`
 - `internal/envconf`
+- `internal/exporttables`
 - `internal/hostmetrics`
 - `internal/keys`
 - `internal/languages`
@@ -1220,8 +1236,13 @@ None.
 - `orchestrator/test/services/editor/socket.test.ts`
 - `orchestrator/test/services/exports/csv.test.ts`
 - `orchestrator/test/services/exports/job.test.ts`
+- `orchestrator/test/services/exports/link-route.test.ts`
+- `orchestrator/test/services/exports/manifest.test.ts`
+- `orchestrator/test/services/exports/parquet-job.test.ts`
+- `orchestrator/test/services/exports/parquet-rows.test.ts`
 - `orchestrator/test/services/exports/rows.test.ts`
 - `orchestrator/test/services/exports/service.test.ts`
+- `orchestrator/test/services/exports/writer-slots.test.ts`
 - `orchestrator/test/services/files/content.test.ts`
 - `orchestrator/test/services/groups/groups.test.ts`
 - `orchestrator/test/services/helpers/concurrency.test.ts`
@@ -1391,6 +1412,8 @@ None.
 - `orchestrator/test/shared/disclaimer.test.ts`
 - `orchestrator/test/shared/dns-servers.test.ts`
 - `orchestrator/test/shared/error-codes.test.ts`
+- `orchestrator/test/shared/export-paths.test.ts`
+- `orchestrator/test/shared/export-schemas.test.ts`
 - `orchestrator/test/shared/git-url.test.ts`
 - `orchestrator/test/shared/group-schemas.test.ts`
 - `orchestrator/test/shared/ip.test.ts`
@@ -1413,6 +1436,7 @@ None.
 - `orchestrator/test/ui/editor-restart.test.ts`
 - `orchestrator/test/ui/errors.test.ts`
 - `orchestrator/test/ui/exports-follow.test.ts`
+- `orchestrator/test/ui/exports.test.ts`
 - `orchestrator/test/ui/follow-scroll.test.ts`
 - `orchestrator/test/ui/format.test.ts`
 - `orchestrator/test/ui/groups.test.ts`
@@ -1463,6 +1487,7 @@ None.
 - `orchestrator/test/utils/env-values.test.ts`
 - `orchestrator/test/utils/errors.test.ts`
 - `orchestrator/test/utils/event-sinks.test.ts`
+- `orchestrator/test/utils/export-links.test.ts`
 - `orchestrator/test/utils/failure-limiter.test.ts`
 - `orchestrator/test/utils/health.test.ts`
 - `orchestrator/test/utils/html.test.ts`

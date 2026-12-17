@@ -1,5 +1,6 @@
 import type { APIRequestContext } from '@playwright/test'
 import type { Account, CreatedApiKey } from '#shared/types/account'
+import type { ExportLinks } from '#shared/types/export-links'
 import type { SetupStatus } from '#shared/types/instance'
 import type { Upload } from '#shared/types/uploads'
 import { ApiClient, ok } from '../helpers/api-client'
@@ -7,6 +8,7 @@ import { setCookiesOf, stackValue } from '../helpers/api-auth'
 import { settleScan, UNPLACEABLE_SETTINGS } from '../helpers/api-results'
 import { apiResultsTest } from '../helpers/api-results-fixtures'
 import { scantor } from '../helpers/cli'
+import { fetchExportObject, readyParquetExport } from '../helpers/parquet'
 import { newTunnelContext, signInThroughTunnel } from '../helpers/tunnel'
 import { newApiContext } from '../helpers/users'
 import { expect, test as fixturesTest, unique } from '../fixtures'
@@ -14,8 +16,9 @@ import { expect, test as fixturesTest, unique } from '../fixtures'
 // The Cloudflare Tunnel as a second origin (docs/architecture.md §11.9, docs/auth.md §4.5, docs/api.md §4.1): the test
 // stack's stand-in tunnel serves the tunnel URL and forwards to orchestrator:3000 (docs/testing.md §7.3). Through it
 // the dashboard, the REST API and /mcp answer like on the public URL, with the instance info, sessions, CSRF, security
-// headers, passkeys and `wait` of the tunnel origin. Peers, hosts and the refused prefixes are security/tunnel.spec.ts,
-// the MCP server mcp/tunnel.spec.ts and the dashboard ui/tunnel.spec.ts.
+// headers, passkeys and `wait` of the tunnel origin; export links come from the tunnel URL too but always name the
+// public URL, since /dl does not exist through the tunnel. Peers, hosts and the refused prefixes are
+// security/tunnel.spec.ts, the MCP server mcp/tunnel.spec.ts and the dashboard ui/tunnel.spec.ts.
 
 // The resultset task of the api-results specs, for an unsettled scan that a wait can hold on.
 const test = apiResultsTest(fixturesTest)
@@ -202,6 +205,43 @@ test.describe('the tunnel URL', () => {
     await withContext(newTunnelContext(), async (tunnel) => expect(await rpIdOf(tunnel)).toBe(new URL(env.tunnelUrl).hostname))
     await withContext(newApiContext(), async (anonymous) => expect(await rpIdOf(anonymous)).toBe(env.domain))
   })
+
+  test(
+    'getExportLinks works through the tunnel URL and names the public URL; /dl answers 404 through the tunnel',
+    { tag: ['@TUNNEL-020'] },
+    async ({ env, openapi, api, user, resultset }) => {
+      test.setTimeout(240_000)
+      const scan = await settleScan(api, (await resultset.start({ scanConfig: { items: ['file:tunnel.txt'] } })).id)
+      const exported = await readyParquetExport(api, scan.id)
+      const links = ok(await api.call<ExportLinks>('getExportLinks', { path: { exportId: exported.id } }), 'getExportLinks')
+      const manifest = JSON.parse((await fetchExportObject(links, 'manifest.json')).toString('utf8')) as { lists: { kind: string; path: string }[] }
+      const fileLine = (await fetchExportObject(links, manifest.lists.find((list) => list.kind === 'txt')!.path)).toString('utf8').split('\n')[0]!
+
+      await withContext(keyedTunnelContext(user.apiKey), async (context) => {
+        // The same links as on the public URL (minted per user and link epoch), which never name the tunnel URL.
+        const throughTunnel = ok(
+          await new ApiClient(context, openapi).call<ExportLinks>('getExportLinks', { path: { exportId: exported.id } }),
+          'getExportLinks',
+        )
+        expect(throughTunnel).toEqual(links)
+        expect(throughTunnel.base.startsWith(`${env.publicUrl}/dl/${exported.id}/sdl_`), throughTunnel.base).toBe(true)
+        expect(JSON.stringify(throughTunnel)).not.toContain(env.tunnelUrl)
+
+        // The link's paths through the tunnel URL: 404 before /dl looks at them, also with a credential that works there.
+        for (const line of ['o/manifest.json', fileLine]) {
+          const refused = await context.get(new URL(`${links.base}${line}`).pathname, { maxRedirects: 0 })
+          expect(refused.status(), line).toBe(404)
+          expect(refused.headers()['content-type'], line).toMatch(/^application\/json/)
+          expect(((await refused.json()) as { error: { code: string; message: string } }).error, line).toEqual({
+            code: 'notFound',
+            message: 'no download at this link',
+          })
+        }
+      })
+      // On the public URL the link serves the export and the file it lists.
+      expect((await fetchExportObject(links, fileLine)).toString('utf8')).toBe('report of file:tunnel.txt\n')
+    },
+  )
 
   test('a wait through the tunnel URL ends after at most 90 s', { tag: ['@TUNNEL-007', '@API-012'] }, async ({ openapi, api, user, resultset }) => {
     // Cloudflare answers 524 when no response starts within its 125 s Proxy Read Timeout; the API's own limit is 120 s.

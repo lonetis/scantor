@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 # Runner image of the dockerized Playwright suite (docs/testing.md §7.2): Playwright with Chromium,
-# a pinned Docker Engine (the inner dockerd that runs the test stack), DNS and TLS tooling, and the
-# scantor CLI built from this checkout. Build context: the repository root (docker-bake.hcl target
-# test-runner), filtered by Dockerfile.dockerignore next to this file.
+# a pinned Docker Engine (the inner dockerd that runs the test stack), DNS and TLS tooling, wget and
+# aria2c for the export link commands of parquet exports (with curl and sha256sum, which the image
+# has), and the scantor CLI built from this checkout. Build context: the repository root
+# (docker-bake.hcl target test-runner), filtered by Dockerfile.dockerignore next to this file.
 
 FROM golang:1.27.3-trixie AS cli
 WORKDIR /src
@@ -46,7 +47,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       "docker-ce=${DOCKER_VERSION}" "docker-ce-cli=${DOCKER_VERSION}" "containerd.io=${CONTAINERD_VERSION}" \
       "docker-buildx-plugin=${BUILDX_VERSION}" "docker-compose-plugin=${COMPOSE_VERSION}" \
-      dnsmasq git iptables jq libnss3-tools openssl uidmap; \
+      aria2 dnsmasq git iptables jq libnss3-tools openssl uidmap wget; \
     rm -rf /var/lib/apt/lists/*; \
     # dnsmasq is started by the entrypoint with its own configuration.
     rm -f /etc/dnsmasq.d/*

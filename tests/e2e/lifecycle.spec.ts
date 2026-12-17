@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import type { ExportLinks } from '#shared/types/export-links'
 import type { Export, FileDownload } from '#shared/types/exports'
 import type { Scan } from '#shared/types/scans'
 import type { Worker } from '#shared/types/workers'
@@ -35,6 +36,7 @@ import {
 import { scantor } from '../helpers/cli'
 import { allAnalyses } from '../helpers/e2e-runtime'
 import { innerDocker } from '../helpers/docker'
+import { dlRequest, fetchExportObject, listedFileLines, readyParquetExport } from '../helpers/parquet'
 import { SMALL_SETTINGS } from '../helpers/scans'
 import { expect, test as base, unique } from '../fixtures'
 
@@ -61,6 +63,7 @@ const test = base.extend<object, { workerApi: ApiClient; shared: SharedTasks }>(
 test.describe.configure({ timeout: 180_000 })
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const sha256Hex = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 
 type BrokerObservation = { queue: boolean; user: boolean }
 
@@ -328,9 +331,19 @@ test.describe('recounts and delete', () => {
         await api.call<FileDownload>('getFileDownload', { path: { analysisId: `${scan.id}-0`, fileId: rows[0]!.result.report.id } }),
         'getFileDownload',
       )
-      const exported = ok(await api.call<Export>('exportScan', { path: { scanId: scan.id }, body: { format: 'jsonl' }, query: { wait: 60 } }), 'exportScan')
+      const [exported, parquet] = await Promise.all([
+        api.call<Export>('exportScan', { path: { scanId: scan.id }, body: { format: 'jsonl' }, query: { wait: 60 } }).then((r) => ok(r, 'exportScan')),
+        readyParquetExport(api, scan.id),
+      ])
       expect(exported.state).toBe('ready')
-      for (const url of [file.url, exported.download!.url]) expect((await request.get(url)).status()).toBe(200)
+      const urls = [file.url, exported.download!.url, parquet.parquet!.manifest!.download.url]
+      for (const url of urls) expect((await request.get(url)).status()).toBe(200)
+      // The parquet export's link serves its own objects and the scan's file it lists.
+      const links = ok(await api.call<ExportLinks>('getExportLinks', { path: { exportId: parquet.id } }), 'getExportLinks')
+      const listed = await listedFileLines(links)
+      expect(listed).toHaveLength(1)
+      const linked = [`${links.base}o/manifest.json`, `${links.base}${listed[0]}`]
+      expect(sha256Hex(await fetchExportObject(links, listed[0]!))).toBe(file.sha256)
 
       const accepted = ok(await api.deleteScan(scan.id), 'deleteScan')
       const job = await waitForJob(api, accepted.job.id, 480_000)
@@ -359,9 +372,15 @@ test.describe('recounts and delete', () => {
       for (const collection of ['analyses', 'events', 'exports', 'workers']) {
         expect(await docker.mongoCount(collection, { scanId: scan.id }), collection).toBe(0)
       }
-      expect((await api.call('getExport', { path: { exportId: exported.id } })).status).toBe(404)
+      for (const exportId of [exported.id, parquet.id]) expect((await api.call('getExport', { path: { exportId } })).status).toBe(404)
       expect(await scanBrokerObjects(scan.id)).toEqual({ queue: false, user: false })
-      for (const url of [file.url, exported.download!.url]) expect((await request.get(url)).status()).toBe(404)
+      for (const url of urls) expect((await request.get(url)).status()).toBe(404)
+      // The export links answer 410: their export is gone (/dl answers so already while the scan is being deleted).
+      for (const url of linked) {
+        const gone = await dlRequest(url)
+        expect(gone.status, `${url.includes('/o/') ? 'an object' : 'a file'} of the deleted scan's parquet export`).toBe(410)
+        expect(gone.json<{ error: { code: string } }>().error.code).toBe('exportGone')
+      }
       expect(await eventTypes(api, scan.id)).toEqual([])
 
       // A deleted scan refuses every transition, deletion included.
