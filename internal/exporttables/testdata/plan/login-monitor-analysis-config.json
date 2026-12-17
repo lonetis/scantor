@@ -1,0 +1,62 @@
+{
+  "$comment": "A login-monitor-like analysis config with a secret token.",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "origin": {
+        "type": "string"
+      },
+      "rank": {
+        "type": "integer"
+      },
+      "token": {
+        "type": "string",
+        "writeOnly": true
+      }
+    },
+    "required": [
+      "origin",
+      "rank"
+    ],
+    "additionalProperties": false
+  },
+  "secretPaths": [
+    "/token"
+  ],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "origin",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/origin"
+        },
+        {
+          "name": "rank",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/rank"
+        },
+        {
+          "name": "token",
+          "type": "string",
+          "nullable": true,
+          "source": "secret",
+          "pointer": "/token"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "$comment": "R12: local references are followed; recursion and remote references are JSON.",
+  "schema": {
+    "$defs": {
+      "Node": {
+        "type": "object",
+        "properties": {
+          "v": {
+            "type": "string"
+          },
+          "next": {
+            "$ref": "#/$defs/Node"
+          }
+        }
+      }
+    },
+    "type": "object",
+    "properties": {
+      "root": {
+        "$ref": "#/$defs/Node"
+      },
+      "remote": {
+        "$ref": "https://example.com/s.json"
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [
+      "/remote",
+      "/root/next"
+    ],
+    "warnings": [
+      {
+        "pointer": "/root/next",
+        "reason": "recursive"
+      },
+      {
+        "pointer": "/remote",
+        "reason": "remoteRef"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "root",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/root",
+          "fields": [
+            {
+              "name": "v",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/root/v"
+            },
+            {
+              "name": "next",
+              "type": "json",
+              "nullable": true,
+              "source": "fallback",
+              "pointer": "/root/next",
+              "reason": "recursive"
+            }
+          ]
+        },
+        {
+          "name": "remote",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/remote",
+          "reason": "remoteRef"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,390 @@
+{
+  "$comment": "A login-monitor-like result (zod, output mode): enums, records, a discriminated union, a nullable integer, a string-or-integer union, a nullable FileRef.",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string"
+      },
+      "methods": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "password",
+                "passkey",
+                "sso",
+                "otp"
+              ]
+            },
+            "confidence": {
+              "type": "number"
+            },
+            "details": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": [
+            "kind",
+            "confidence",
+            "details"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "attributes": {
+        "type": "object",
+        "propertyNames": {
+          "type": "string"
+        },
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "steps": {
+        "type": "array",
+        "items": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "const": "goto"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "const": "click"
+                },
+                "locator": {
+                  "type": "object",
+                  "properties": {
+                    "role": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "role",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "action",
+                "locator"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "status": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      },
+      "value": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        ]
+      },
+      "screenshot": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "contentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "size",
+          "sha256",
+          "contentType"
+        ],
+        "additionalProperties": false,
+        "x-scantor": "file"
+      },
+      "checkedAt": {
+        "type": "string",
+        "format": "date-time"
+      }
+    },
+    "required": [
+      "url",
+      "methods",
+      "attributes",
+      "steps",
+      "status",
+      "value",
+      "screenshot",
+      "checkedAt"
+    ],
+    "additionalProperties": false
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [
+      "/methods/*/details",
+      "/value"
+    ],
+    "warnings": [
+      {
+        "pointer": "/methods/*/details",
+        "reason": "openObject"
+      },
+      {
+        "pointer": "/value",
+        "reason": "mixedUnion"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "url",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/url"
+        },
+        {
+          "name": "methods",
+          "type": "list",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/methods",
+          "element": {
+            "name": "element",
+            "type": "struct",
+            "nullable": true,
+            "source": "schema",
+            "pointer": "/methods/*",
+            "fields": [
+              {
+                "name": "kind",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/methods/*/kind"
+              },
+              {
+                "name": "confidence",
+                "type": "double",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/methods/*/confidence"
+              },
+              {
+                "name": "details",
+                "type": "json",
+                "nullable": true,
+                "source": "fallback",
+                "pointer": "/methods/*/details",
+                "reason": "openObject"
+              }
+            ]
+          }
+        },
+        {
+          "name": "attributes",
+          "type": "map",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/attributes",
+          "value": {
+            "name": "value",
+            "type": "string",
+            "nullable": true,
+            "source": "schema",
+            "pointer": "/attributes/*"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "list",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/steps",
+          "element": {
+            "name": "element",
+            "type": "struct",
+            "nullable": true,
+            "source": "schema",
+            "pointer": "/steps/*",
+            "fields": [
+              {
+                "name": "action",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/steps/*/action"
+              },
+              {
+                "name": "url",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/steps/*/url"
+              },
+              {
+                "name": "locator",
+                "type": "struct",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/steps/*/locator",
+                "fields": [
+                  {
+                    "name": "role",
+                    "type": "string",
+                    "nullable": true,
+                    "source": "schema",
+                    "pointer": "/steps/*/locator/role"
+                  },
+                  {
+                    "name": "name",
+                    "type": "string",
+                    "nullable": true,
+                    "source": "schema",
+                    "pointer": "/steps/*/locator/name"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "status",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/status"
+        },
+        {
+          "name": "value",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/value",
+          "reason": "mixedUnion"
+        },
+        {
+          "name": "screenshot",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/screenshot",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/screenshot/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/screenshot/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/screenshot/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/screenshot/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/screenshot/contentType"
+            }
+          ]
+        },
+        {
+          "name": "checkedAt",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/checkedAt"
+        }
+      ]
+    }
+  }
+}

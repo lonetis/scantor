@@ -1,0 +1,25 @@
+{
+  "$comment": "No schema in the snapshot (schemaSource none): the root is JSON.",
+  "schema": null,
+  "secretPaths": [
+    "/token"
+  ],
+  "expected": {
+    "mode": "json",
+    "jsonPaths": [],
+    "warnings": [
+      {
+        "pointer": "",
+        "reason": "noSchema"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "json",
+      "nullable": true,
+      "source": "fallback",
+      "pointer": "",
+      "reason": "noSchema"
+    }
+  }
+}

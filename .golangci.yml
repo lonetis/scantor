@@ -27,6 +27,13 @@ linters:
               desc: frozen; use github.com/moby/moby/client and github.com/moby/moby/api through internal/container
             - pkg: gopkg.in/yaml.v3
               desc: unmaintained; use go.yaml.in/yaml/v3
+        parquet:
+          files:
+            - $all
+            - "!**/internal/exporttables/**"
+          deny:
+            - pkg: github.com/parquet-go/parquet-go
+              desc: only internal/exporttables imports parquet-go (docs/development.md §11)
     gosec:
       excludes:
         # G204: subprocesses are started from validated command templates by design (runtime, pipeline).

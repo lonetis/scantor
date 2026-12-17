@@ -1,0 +1,58 @@
+{
+  "$comment": "tasks/files: analysis config of its model (the list template schema).",
+  "schema": {
+    "additionalProperties": false,
+    "description": "One item of the list.",
+    "properties": {
+      "item": {
+        "description": "The trimmed item.",
+        "maxLength": 4096,
+        "minLength": 1,
+        "title": "Item",
+        "type": "string"
+      },
+      "index": {
+        "description": "0-based position in the combined sequence (inline items, then upload lines), before offset.",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "title": "Index",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "item",
+      "index"
+    ],
+    "title": "AnalysisConfig",
+    "type": "object"
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "item",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/item"
+        },
+        {
+          "name": "index",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/index"
+        }
+      ]
+    }
+  }
+}

@@ -222,7 +222,7 @@ func referenceDefaults(root map[string]any, node, instance any, depth int) {
 		return
 	}
 	if ref, ok := sch["$ref"].(string); ok {
-		if target, ok := resolveLocalRef(root, ref); ok {
+		if target, ok := ResolveLocalRef(root, ref); ok {
 			referenceDefaults(root, target, instance, depth+1)
 		}
 	}

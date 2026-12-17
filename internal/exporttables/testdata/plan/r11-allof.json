@@ -1,0 +1,112 @@
+{
+  "$comment": "R11: allOf of one schema is that schema, more is JSON; not and if/then next to a type are ignored.",
+  "schema": {
+    "$defs": {
+      "A": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "type": "object",
+    "properties": {
+      "a": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/A"
+          }
+        ]
+      },
+      "b": {
+        "allOf": [
+          {
+            "type": "string"
+          },
+          {
+            "minLength": 1
+          }
+        ]
+      },
+      "c": {
+        "type": "string",
+        "not": {
+          "const": "x"
+        }
+      },
+      "d": {
+        "not": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [
+      "/b",
+      "/d"
+    ],
+    "warnings": [
+      {
+        "pointer": "/b",
+        "reason": "unsupported"
+      },
+      {
+        "pointer": "/d",
+        "reason": "unsupported"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "a",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/a",
+          "fields": [
+            {
+              "name": "x",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/a/x"
+            }
+          ]
+        },
+        {
+          "name": "b",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/b",
+          "reason": "unsupported"
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/c"
+        },
+        {
+          "name": "d",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/d",
+          "reason": "unsupported"
+        }
+      ]
+    }
+  }
+}

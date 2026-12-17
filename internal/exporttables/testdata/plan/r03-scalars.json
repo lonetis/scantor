@@ -1,0 +1,77 @@
+{
+  "$comment": "R3: scalars; formats stay text; integer or number is double.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "s": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "i": {
+        "type": "integer"
+      },
+      "n": {
+        "type": "number"
+      },
+      "b": {
+        "type": "boolean"
+      },
+      "x": {
+        "type": [
+          "integer",
+          "number"
+        ]
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "s",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/s"
+        },
+        {
+          "name": "i",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/i"
+        },
+        {
+          "name": "n",
+          "type": "double",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/n"
+        },
+        {
+          "name": "b",
+          "type": "boolean",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/b"
+        },
+        {
+          "name": "x",
+          "type": "double",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/x"
+        }
+      ]
+    }
+  }
+}

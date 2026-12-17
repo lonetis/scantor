@@ -1,0 +1,624 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scantor.dev/schemas/export-writer.schema.json",
+  "title": "scantor parquet export writer (header and result)",
+  "description": "The contract of the hidden command `scantor exports write-parquet` (internal/cli/exports_write.go, internal/exporttables), which writes one part of a parquet export. The orchestrator (services/exports/writer.ts) sends the header ($defs/header) as stdin line 1, then one masked analysis row per line with `seq` strictly increasing; the command writes the analyses part to fd 3 and the files part to fd 4 and ends its NDJSON task-pipeline events on stdout (phase platform) with a `result` event whose payload is $defs/result. The root validates the header. Every bound of the writer arrives in the header: the command reads no configuration besides GOMEMLIMIT and GOMAXPROCS and never receives keys, links or credentials. Strict: unknown keys are rejected at every level this schema defines; the task schemas stay opaque objects. $defs/columnNode is identical to the one of schemas/export-manifest.schema.json. See docs/data-model.md §4.14.1–§4.14.3.",
+  "$ref": "#/$defs/header",
+  "$defs": {
+    "header": {
+      "description": "stdin line 1 of `scantor exports write-parquet`: the part to write, the schemas and secret pointers of the export's schema snapshot (source-<id>.json) and the bounds of the writer. Every part of one export gets the same schemas and secretPaths, so all its parts have the same Parquet schema.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "exportId",
+        "scanId",
+        "part",
+        "writeId",
+        "schemas",
+        "secretPaths",
+        "limits",
+        "metadata"
+      ],
+      "properties": {
+        "v": {
+          "description": "Header format version. Always 1 for this schema.",
+          "const": 1
+        },
+        "exportId": {
+          "description": "Id of the export.",
+          "$ref": "#/$defs/uuid"
+        },
+        "scanId": {
+          "description": "Id of the export's scan; every row's `scanId`.",
+          "$ref": "#/$defs/uuid"
+        },
+        "part": {
+          "description": "0-based part number (`<n5>` of the object names).",
+          "$ref": "#/$defs/partNumber"
+        },
+        "writeId": {
+          "description": "Random id of this write attempt (`<writeId>` of the object names), so a writer that lost its job never overwrites a committed part.",
+          "$ref": "#/$defs/writeId"
+        },
+        "schemas": {
+          "description": "JSON Schemas of the snapshot: the revision's analysisConfig schema (input mode) types the `config` column, its result schema (output mode) the `result` column. null when the snapshot has none (schemaSource none): that column is then JSON as a whole (reason noSchema). Opaque to this schema.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "analysisConfig",
+            "result"
+          ],
+          "properties": {
+            "analysisConfig": {
+              "$ref": "#/$defs/taskSchema"
+            },
+            "result": {
+              "$ref": "#/$defs/taskSchema"
+            }
+          }
+        },
+        "secretPaths": {
+          "description": "The scan's secret pointers of the analysis config and the result (rule R0). The rows arrive masked (\"***\"); the node at each pointer becomes a string column, and the pointer \"\" makes the whole root JSON (reason secretRoot).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "analysisConfig",
+            "result"
+          ],
+          "properties": {
+            "analysisConfig": {
+              "$ref": "#/$defs/pointers"
+            },
+            "result": {
+              "$ref": "#/$defs/pointers"
+            }
+          }
+        },
+        "limits": {
+          "description": "Bounds of the writer, sent by the orchestrator (docs/data-model.md §8); the writer has no defaults of its own.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rowGroupRows",
+            "rowGroupInputBytes",
+            "filesRowGroupRows",
+            "maxLeafColumns",
+            "maxDepth",
+            "maxLineBytes"
+          ],
+          "properties": {
+            "rowGroupRows": {
+              "description": "Rows after which the analyses table closes a row group.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000000
+            },
+            "rowGroupInputBytes": {
+              "description": "Bytes of input row lines after which the analyses table closes a row group (whichever of rowGroupRows and this bound is reached first).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1073741824
+            },
+            "filesRowGroupRows": {
+              "description": "Rows after which the files table closes a row group.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000000
+            },
+            "maxLeafColumns": {
+              "description": "Leaf columns one config or result root may map to; a root with more is JSON as a whole (rule R14, reason tooManyLeaves).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "maxDepth": {
+              "description": "Nesting depth below a config or result root; a deeper node is JSON (rule R14, reason tooDeep), and so is an object, list or map whose members' pointers would exceed 1024 bytes.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "maxLineBytes": {
+              "description": "Longest input line in bytes, the newline excluded; a longer line is invalid input (exit 2).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 268435456
+            }
+          }
+        },
+        "metadata": {
+          "description": "Values the writer copies into the footer key-value `scantor.export` of both parts, next to exportId, scanId, table, part and writeId.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "formatVersion"
+          ],
+          "properties": {
+            "formatVersion": {
+              "description": "formatVersion of the parquet export (schemas/export-manifest.schema.json).",
+              "const": 1
+            }
+          }
+        }
+      }
+    },
+    "result": {
+      "description": "Payload of the final `result` event of `scantor exports write-parquet` (`taskpipe.EventOf[exporttables.Result]`, phase platform). With exit 0 `ok` is true and the counts are those the orchestrator compares with the rows it sent. With exit 2 (invalid input: bad header, malformed or over-long line, `seq` not increasing) or exit 3 (platform: a write failed) `ok` is false and `errors` says why; `columns` and `tree` are null when the writer stopped before it planned the columns.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "rows",
+        "files",
+        "nonconforming",
+        "columns",
+        "tree",
+        "warnings",
+        "errors",
+        "durationsMs"
+      ],
+      "properties": {
+        "ok": {
+          "description": "Whether both parts were written completely.",
+          "type": "boolean"
+        },
+        "rows": {
+          "description": "Rows written to the analyses part (fd 3), one per input row.",
+          "$ref": "#/$defs/count"
+        },
+        "files": {
+          "description": "Rows written to the files part (fd 4), one per `files[]` entry of the input rows, listed or not.",
+          "$ref": "#/$defs/count"
+        },
+        "nonconforming": {
+          "description": "Rows whose config or result did not fit its typed column: written typed with the non-fitting leaves null and kept whole in configJson or resultJson.",
+          "$ref": "#/$defs/nonconforming"
+        },
+        "columns": {
+          "description": "Mode and JSON paths of the config and result columns; null when the columns were not planned.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "config",
+                "result"
+              ],
+              "properties": {
+                "config": {
+                  "$ref": "#/$defs/rootColumn"
+                },
+                "result": {
+                  "$ref": "#/$defs/rootColumn"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tree": {
+          "description": "The column tree of both tables (also written to the footer key-value `scantor.columns`); null when the columns were not planned.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "structFieldOrder",
+                "analyses",
+                "files"
+              ],
+              "properties": {
+                "structFieldOrder": {
+                  "$ref": "#/$defs/structFieldOrder"
+                },
+                "analyses": {
+                  "description": "Top-level columns of the analyses table, in table order.",
+                  "$ref": "#/$defs/columnNodes"
+                },
+                "files": {
+                  "description": "Top-level columns of the files table, in table order.",
+                  "$ref": "#/$defs/columnNodes"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "description": "Nodes of the config and result schemas that became JSON, with the reason of their rule: the config's first, then the result's.",
+          "type": "array",
+          "maxItems": 8192,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "column",
+              "pointer",
+              "reason"
+            ],
+            "properties": {
+              "column": {
+                "description": "The root column whose schema holds the node.",
+                "enum": [
+                  "config",
+                  "result"
+                ]
+              },
+              "pointer": {
+                "description": "The node's pointer inside the column, as in jsonPaths (empty: the whole column is JSON).",
+                "$ref": "#/$defs/pointer"
+              },
+              "reason": {
+                "$ref": "#/$defs/jsonReason"
+              }
+            }
+          }
+        },
+        "errors": {
+          "description": "Why the part could not be written; empty when ok.",
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/buildError"
+          }
+        },
+        "durationsMs": {
+          "description": "Wall-clock milliseconds per step, for example `write`.",
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": {
+            "pattern": "^[a-z][A-Za-z0-9]{0,31}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/count"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "ok": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "columns": {
+            "type": "object"
+          },
+          "tree": {
+            "type": "object"
+          },
+          "errors": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    "buildError": {
+      "description": "A task-pipeline error (docs/tasks.md §9.8) of phase platform; `line` is the 1-based input line it concerns, when it concerns one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "phase",
+        "message"
+      ],
+      "properties": {
+        "phase": {
+          "const": "platform"
+        },
+        "file": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      }
+    },
+    "rootColumn": {
+      "description": "How a config or result root maps: `typed` (a tree of typed columns plus the overflow column configJson or resultJson) or `json` (one JSON column, no overflow column).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "jsonPaths"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "typed",
+            "json"
+          ]
+        },
+        "jsonPaths": {
+          "description": "Every path inside a typed root that became JSON, sorted; empty in json mode.",
+          "type": "array",
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/pointer"
+          }
+        }
+      }
+    },
+    "structFieldOrder": {
+      "description": "Order of the fields of schema-derived structs: their declaration order in the schema, or alphabetical where the Parquet library cannot keep it.",
+      "enum": [
+        "schema",
+        "alphabetical"
+      ]
+    },
+    "columnNodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/columnNode"
+      }
+    },
+    "columnNode": {
+      "description": "One column of an export table (docs/data-model.md §4.14.2). Its kind follows `type`: a scalar, a JSON column (with `reason` when a schema node became JSON), a struct (`fields`; `fileRef` marks the fixed FileRef struct), a list (`element`) or a map (`value`; map keys are always strings).",
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "nullable",
+        "source"
+      ],
+      "properties": {
+        "name": {
+          "description": "Column or field name: scantor's camelCase key for envelope columns, the property name for schema-derived fields; `element` and `value` for the nodes of a list and a map.",
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "description": "Logical type: int32 and timestamp (TIMESTAMP(MILLIS, UTC)) occur only in envelope columns; json is a BYTE_ARRAY with the Parquet JSON logical type.",
+          "enum": [
+            "string",
+            "int32",
+            "int64",
+            "double",
+            "boolean",
+            "timestamp",
+            "json",
+            "struct",
+            "list",
+            "map"
+          ]
+        },
+        "nullable": {
+          "description": "Whether the column is OPTIONAL. Every schema-derived node is.",
+          "type": "boolean"
+        },
+        "source": {
+          "description": "envelope: a platform column of the analyses or files table (also the overflow columns configJson and resultJson); schema: mapped from the revision's schema; secret: a node at a secret pointer (rule R0); fallback: a node that became JSON (see `reason`).",
+          "enum": [
+            "envelope",
+            "schema",
+            "secret",
+            "fallback"
+          ]
+        },
+        "pointer": {
+          "description": "For nodes of the config and result columns: the path relative to the root, `*` for array items and map values.",
+          "$ref": "#/$defs/pointer"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A scalar column.",
+          "properties": {
+            "type": {
+              "enum": [
+                "string",
+                "int32",
+                "int64",
+                "double",
+                "boolean",
+                "timestamp"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A JSON column.",
+          "properties": {
+            "type": {
+              "const": "json"
+            },
+            "reason": {
+              "description": "For a JSON node derived from a schema: the rule that made it JSON.",
+              "$ref": "#/$defs/jsonReason"
+            }
+          }
+        },
+        {
+          "description": "A struct.",
+          "required": [
+            "fields"
+          ],
+          "properties": {
+            "type": {
+              "const": "struct"
+            },
+            "fields": {
+              "description": "Fields of the struct, in table order (see structFieldOrder).",
+              "$ref": "#/$defs/columnNodes"
+            },
+            "fileRef": {
+              "description": "Set on the fixed FileRef struct (rule R1); its `id` joins `fileId` of the files table.",
+              "const": true
+            }
+          }
+        },
+        {
+          "description": "A list (3-level LIST).",
+          "required": [
+            "element"
+          ],
+          "properties": {
+            "type": {
+              "const": "list"
+            },
+            "element": {
+              "$ref": "#/$defs/columnNode"
+            }
+          }
+        },
+        {
+          "description": "A map (3-level MAP with string keys).",
+          "required": [
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "map"
+            },
+            "value": {
+              "$ref": "#/$defs/columnNode"
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "jsonReason": {
+      "description": "Why a schema node became JSON: secretRoot (R0, secret pointer \"\"), nullOnly (R2), mixedEnum (R4), openObject (R6, R8), tuple (R9), mixedUnion (R10), unsupported (R11, R13), recursive and remoteRef (R12), tooDeep, tooManyLeaves, emptyStruct, caseCollision and emptyName (R14), noSchema (no schema in the snapshot).",
+      "enum": [
+        "secretRoot",
+        "nullOnly",
+        "mixedEnum",
+        "openObject",
+        "tuple",
+        "mixedUnion",
+        "unsupported",
+        "recursive",
+        "remoteRef",
+        "tooDeep",
+        "tooManyLeaves",
+        "emptyStruct",
+        "caseCollision",
+        "emptyName",
+        "noSchema"
+      ]
+    },
+    "nonconforming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config",
+        "result"
+      ],
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/count"
+        },
+        "result": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "taskSchema": {
+      "description": "A JSON Schema of the revision's description (schemas/describe.schema.json), or null.",
+      "oneOf": [
+        {
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pointer": {
+      "description": "Instance JSON pointer (RFC 6901, `~0`/`~1` escaping) relative to a config or result root. The segment `*` matches any array index or any property name of a map-like object. The empty string is the root.",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^(/([^/~]|~[01])*)*$"
+    },
+    "pointers": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/pointer"
+      }
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "partNumber": {
+      "description": "0-based part number, below EXPORT_MAX_PARTS (10000).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9999
+    },
+    "writeId": {
+      "description": "8 lowercase hex digits, random per write attempt.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "examples": [
+    {
+      "v": 1,
+      "exportId": "0f6c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+      "scanId": "5e1f0c2d-8a7b-4c3d-9e1f-2a3b4c5d6e7f",
+      "part": 0,
+      "writeId": "3f2a9c1e",
+      "schemas": {
+        "analysisConfig": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string",
+              "writeOnly": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": null
+      },
+      "secretPaths": {
+        "analysisConfig": [
+          "/token"
+        ],
+        "result": []
+      },
+      "limits": {
+        "rowGroupRows": 65536,
+        "rowGroupInputBytes": 33554432,
+        "filesRowGroupRows": 262144,
+        "maxLeafColumns": 1024,
+        "maxDepth": 16,
+        "maxLineBytes": 8388608
+      },
+      "metadata": {
+        "formatVersion": 1
+      }
+    }
+  ]
+}

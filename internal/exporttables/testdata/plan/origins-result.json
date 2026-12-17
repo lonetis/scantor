@@ -1,0 +1,129 @@
+{
+  "$comment": "tasks/origins: result schema (pydantic): nullable scalars and a header map.",
+  "schema": {
+    "properties": {
+      "origin": {
+        "title": "Origin",
+        "type": "string"
+      },
+      "rank": {
+        "title": "Rank",
+        "type": "integer"
+      },
+      "status": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Status"
+      },
+      "final_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Final Url"
+      },
+      "headers": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Headers",
+        "type": "object"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      }
+    },
+    "required": [
+      "origin",
+      "rank",
+      "status",
+      "final_url",
+      "headers",
+      "error"
+    ],
+    "title": "Result",
+    "type": "object"
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "origin",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/origin"
+        },
+        {
+          "name": "rank",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/rank"
+        },
+        {
+          "name": "status",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/status"
+        },
+        {
+          "name": "final_url",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/final_url"
+        },
+        {
+          "name": "headers",
+          "type": "map",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/headers",
+          "value": {
+            "name": "value",
+            "type": "string",
+            "nullable": true,
+            "source": "schema",
+            "pointer": "/headers/*"
+          }
+        },
+        {
+          "name": "error",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/error"
+        }
+      ]
+    }
+  }
+}

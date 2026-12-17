@@ -1,0 +1,76 @@
+{
+  "$comment": "R8: objects without properties and without a typed map are JSON.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "a": {
+        "type": "object"
+      },
+      "b": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "c": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [
+      "/a",
+      "/b",
+      "/c"
+    ],
+    "warnings": [
+      {
+        "pointer": "/a",
+        "reason": "openObject"
+      },
+      {
+        "pointer": "/b",
+        "reason": "openObject"
+      },
+      {
+        "pointer": "/c",
+        "reason": "openObject"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "a",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/a",
+          "reason": "openObject"
+        },
+        {
+          "name": "b",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/b",
+          "reason": "openObject"
+        },
+        {
+          "name": "c",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/c",
+          "reason": "openObject"
+        }
+      ]
+    }
+  }
+}

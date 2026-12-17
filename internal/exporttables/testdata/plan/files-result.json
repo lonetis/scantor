@@ -1,0 +1,414 @@
+{
+  "$comment": "tasks/files: result schema (pydantic, output mode): FileRefs directly, nested and in a list.",
+  "schema": {
+    "$defs": {
+      "Attachments": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/FileRef"
+          },
+          "image": {
+            "$ref": "#/$defs/FileRef"
+          }
+        },
+        "required": [
+          "data",
+          "image"
+        ],
+        "title": "Attachments",
+        "type": "object"
+      },
+      "FileRef": {
+        "additionalProperties": false,
+        "description": "Reference to a file stored with an analysis, returned by `ctx.files.put`.\n\nResults may contain FileRefs directly, nested or in lists; the UI renders them as download links.\nThe attribute `content_type` is serialised as `contentType`.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "contentType": {
+            "title": "Contenttype",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "size",
+          "sha256",
+          "contentType"
+        ],
+        "title": "FileRef",
+        "type": "object",
+        "x-scantor": "file"
+      }
+    },
+    "properties": {
+      "item": {
+        "title": "Item",
+        "type": "string"
+      },
+      "length": {
+        "title": "Length",
+        "type": "integer"
+      },
+      "data": {
+        "$ref": "#/$defs/FileRef"
+      },
+      "image": {
+        "$ref": "#/$defs/FileRef"
+      },
+      "notes": {
+        "$ref": "#/$defs/FileRef"
+      },
+      "nested": {
+        "$ref": "#/$defs/Attachments"
+      },
+      "gallery": {
+        "items": {
+          "$ref": "#/$defs/FileRef"
+        },
+        "title": "Gallery",
+        "type": "array"
+      }
+    },
+    "required": [
+      "item",
+      "length",
+      "data",
+      "image",
+      "notes",
+      "nested",
+      "gallery"
+    ],
+    "title": "Result",
+    "type": "object"
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "item",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/item"
+        },
+        {
+          "name": "length",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/length"
+        },
+        {
+          "name": "data",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/data",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/data/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/data/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/data/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/data/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/data/contentType"
+            }
+          ]
+        },
+        {
+          "name": "image",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/image",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/image/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/image/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/image/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/image/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/image/contentType"
+            }
+          ]
+        },
+        {
+          "name": "notes",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/notes",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/notes/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/notes/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/notes/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/notes/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/notes/contentType"
+            }
+          ]
+        },
+        {
+          "name": "nested",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/nested",
+          "fields": [
+            {
+              "name": "data",
+              "type": "struct",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/nested/data",
+              "fileRef": true,
+              "fields": [
+                {
+                  "name": "id",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/data/id"
+                },
+                {
+                  "name": "name",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/data/name"
+                },
+                {
+                  "name": "size",
+                  "type": "int64",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/data/size"
+                },
+                {
+                  "name": "sha256",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/data/sha256"
+                },
+                {
+                  "name": "contentType",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/data/contentType"
+                }
+              ]
+            },
+            {
+              "name": "image",
+              "type": "struct",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/nested/image",
+              "fileRef": true,
+              "fields": [
+                {
+                  "name": "id",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/image/id"
+                },
+                {
+                  "name": "name",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/image/name"
+                },
+                {
+                  "name": "size",
+                  "type": "int64",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/image/size"
+                },
+                {
+                  "name": "sha256",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/image/sha256"
+                },
+                {
+                  "name": "contentType",
+                  "type": "string",
+                  "nullable": true,
+                  "source": "schema",
+                  "pointer": "/nested/image/contentType"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "gallery",
+          "type": "list",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/gallery",
+          "element": {
+            "name": "element",
+            "type": "struct",
+            "nullable": true,
+            "source": "schema",
+            "pointer": "/gallery/*",
+            "fileRef": true,
+            "fields": [
+              {
+                "name": "id",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/gallery/*/id"
+              },
+              {
+                "name": "name",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/gallery/*/name"
+              },
+              {
+                "name": "size",
+                "type": "int64",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/gallery/*/size"
+              },
+              {
+                "name": "sha256",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/gallery/*/sha256"
+              },
+              {
+                "name": "contentType",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/gallery/*/contentType"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

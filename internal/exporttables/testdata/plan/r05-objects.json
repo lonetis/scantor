@@ -1,0 +1,93 @@
+{
+  "$comment": "R5: objects with properties are structs in declaration order.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "zeta": {
+        "type": "string"
+      },
+      "alpha": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "y": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          }
+        }
+      },
+      "mid": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "q": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "zeta",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/zeta"
+        },
+        {
+          "name": "alpha",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/alpha",
+          "fields": [
+            {
+              "name": "y",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/alpha/y"
+            },
+            {
+              "name": "x",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/alpha/x"
+            }
+          ]
+        },
+        {
+          "name": "mid",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/mid",
+          "fields": [
+            {
+              "name": "q",
+              "type": "boolean",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/mid/q"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

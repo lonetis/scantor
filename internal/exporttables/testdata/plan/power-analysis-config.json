@@ -1,0 +1,40 @@
+{
+  "$comment": "tasks/power: analysis config (zod, input mode).",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "base": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      }
+    },
+    "required": [
+      "base"
+    ],
+    "additionalProperties": false
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "base",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/base"
+        }
+      ]
+    }
+  }
+}

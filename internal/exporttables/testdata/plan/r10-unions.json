@@ -1,0 +1,197 @@
+{
+  "$comment": "R10: unions merge structs (first-seen field order) and numbers; anything else is JSON.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "steps": {
+        "type": "array",
+        "items": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "const": "goto"
+                },
+                "url": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "const": "click"
+                },
+                "locator": {
+                  "type": "object",
+                  "properties": {
+                    "role": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "n": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "v": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          }
+        ]
+      },
+      "w": {
+        "anyOf": [
+          {
+            "properties": {
+              "a": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "a": {
+                "type": "integer"
+              },
+              "b": {
+                "type": "integer"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [
+      "/v",
+      "/w/a"
+    ],
+    "warnings": [
+      {
+        "pointer": "/v",
+        "reason": "mixedUnion"
+      },
+      {
+        "pointer": "/w/a",
+        "reason": "mixedUnion"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "steps",
+          "type": "list",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/steps",
+          "element": {
+            "name": "element",
+            "type": "struct",
+            "nullable": true,
+            "source": "schema",
+            "pointer": "/steps/*",
+            "fields": [
+              {
+                "name": "action",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/steps/*/action"
+              },
+              {
+                "name": "url",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/steps/*/url"
+              },
+              {
+                "name": "locator",
+                "type": "struct",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/steps/*/locator",
+                "fields": [
+                  {
+                    "name": "role",
+                    "type": "string",
+                    "nullable": true,
+                    "source": "schema",
+                    "pointer": "/steps/*/locator/role"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "n",
+          "type": "double",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/n"
+        },
+        {
+          "name": "v",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/v",
+          "reason": "mixedUnion"
+        },
+        {
+          "name": "w",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/w",
+          "fields": [
+            {
+              "name": "a",
+              "type": "json",
+              "nullable": true,
+              "source": "fallback",
+              "pointer": "/w/a",
+              "reason": "mixedUnion"
+            },
+            {
+              "name": "b",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/w/b"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -99,7 +99,7 @@ func (d *defaulter) apply(node any, instance any, depth int) {
 	start := d.inserts
 
 	if ref, ok := sch["$ref"].(string); ok {
-		if target, ok := resolveLocalRef(d.root, ref); ok {
+		if target, ok := ResolveLocalRef(d.root, ref); ok {
 			d.apply(target, instance, depth+1)
 		}
 	}
@@ -182,8 +182,10 @@ func (d *defaulter) copy(v any) any {
 	}
 }
 
-// resolveLocalRef resolves "#" and "#/<json pointer>" references within the root document.
-func resolveLocalRef(root map[string]any, ref string) (any, bool) {
+// ResolveLocalRef resolves a local reference within the root document: "#" is the root, "#/<json pointer>" (RFC
+// 6901, percent-decoded first) a value inside it. Remote references, anchors and pointers that lead nowhere report
+// false. ApplyDefaults follows $ref with it; the parquet export writer (internal/exporttables) maps schemas with it.
+func ResolveLocalRef(root map[string]any, ref string) (any, bool) {
 	if !strings.HasPrefix(ref, "#") {
 		return nil, false
 	}

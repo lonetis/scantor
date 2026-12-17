@@ -1,0 +1,153 @@
+{
+  "$comment": "tests/fixtures/tasks/schema-zoo: result schema: an open object, a nullable string, a FileRef through $ref.",
+  "schema": {
+    "$defs": {
+      "FileRef": {
+        "additionalProperties": false,
+        "description": "Reference to a file stored with an analysis, returned by `ctx.files.put`.\n\nResults may contain FileRefs directly, nested or in lists; the UI renders them as download links.\nThe attribute `content_type` is serialised as `contentType`.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "contentType": {
+            "title": "Contenttype",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "size",
+          "sha256",
+          "contentType"
+        ],
+        "title": "FileRef",
+        "type": "object",
+        "x-scantor": "file"
+      }
+    },
+    "properties": {
+      "config": {
+        "additionalProperties": true,
+        "title": "Config",
+        "type": "object"
+      },
+      "api_token_sha256": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Api Token Sha256"
+      },
+      "report": {
+        "$ref": "#/$defs/FileRef"
+      }
+    },
+    "required": [
+      "config",
+      "api_token_sha256",
+      "report"
+    ],
+    "title": "Result",
+    "type": "object"
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [
+      "/config"
+    ],
+    "warnings": [
+      {
+        "pointer": "/config",
+        "reason": "openObject"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "config",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/config",
+          "reason": "openObject"
+        },
+        {
+          "name": "api_token_sha256",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/api_token_sha256"
+        },
+        {
+          "name": "report",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/report",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/contentType"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "$comment": "tasks/origins: analysis config (tranco template model).",
+  "schema": {
+    "additionalProperties": false,
+    "properties": {
+      "origin": {
+        "title": "Origin",
+        "type": "string"
+      },
+      "rank": {
+        "title": "Rank",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "origin",
+      "rank"
+    ],
+    "title": "AnalysisConfig",
+    "type": "object"
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "origin",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/origin"
+        },
+        {
+          "name": "rank",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/rank"
+        }
+      ]
+    }
+  }
+}

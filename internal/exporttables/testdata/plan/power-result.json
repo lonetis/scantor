@@ -1,0 +1,138 @@
+{
+  "$comment": "tasks/power: result schema (zod, output mode): a nullable FileRef.",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "base": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      },
+      "power": {
+        "type": "string"
+      },
+      "report": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "contentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "size",
+          "sha256",
+          "contentType"
+        ],
+        "additionalProperties": false,
+        "x-scantor": "file"
+      }
+    },
+    "required": [
+      "base",
+      "power",
+      "report"
+    ],
+    "additionalProperties": false
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "base",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/base"
+        },
+        {
+          "name": "power",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/power"
+        },
+        {
+          "name": "report",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/report",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/report/contentType"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

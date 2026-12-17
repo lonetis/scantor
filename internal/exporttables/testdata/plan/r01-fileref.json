@@ -1,0 +1,192 @@
+{
+  "$comment": "R1: x-scantor file, directly, through $ref and as list items, is the fixed FileRef struct.",
+  "schema": {
+    "$defs": {
+      "F": {
+        "type": "object",
+        "x-scantor": "file",
+        "properties": {
+          "other": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "type": "object",
+    "properties": {
+      "a": {
+        "$ref": "#/$defs/F"
+      },
+      "b": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "x-scantor": "file"
+      },
+      "c": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/F"
+        }
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [],
+    "warnings": [],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "a",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/a",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/a/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/a/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/a/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/a/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/a/contentType"
+            }
+          ]
+        },
+        {
+          "name": "b",
+          "type": "struct",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/b",
+          "fileRef": true,
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/b/id"
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/b/name"
+            },
+            {
+              "name": "size",
+              "type": "int64",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/b/size"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/b/sha256"
+            },
+            {
+              "name": "contentType",
+              "type": "string",
+              "nullable": true,
+              "source": "schema",
+              "pointer": "/b/contentType"
+            }
+          ]
+        },
+        {
+          "name": "c",
+          "type": "list",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/c",
+          "element": {
+            "name": "element",
+            "type": "struct",
+            "nullable": true,
+            "source": "schema",
+            "pointer": "/c/*",
+            "fileRef": true,
+            "fields": [
+              {
+                "name": "id",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/c/*/id"
+              },
+              {
+                "name": "name",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/c/*/name"
+              },
+              {
+                "name": "size",
+                "type": "int64",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/c/*/size"
+              },
+              {
+                "name": "sha256",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/c/*/sha256"
+              },
+              {
+                "name": "contentType",
+                "type": "string",
+                "nullable": true,
+                "source": "schema",
+                "pointer": "/c/*/contentType"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

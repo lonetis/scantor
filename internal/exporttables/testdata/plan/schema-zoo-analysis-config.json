@@ -1,0 +1,29 @@
+{
+  "$comment": "tests/fixtures/tasks/schema-zoo: the empty analysis config (no properties).",
+  "schema": {
+    "additionalProperties": false,
+    "description": "No parameters.",
+    "properties": {},
+    "title": "Empty",
+    "type": "object"
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "json",
+    "jsonPaths": [],
+    "warnings": [
+      {
+        "pointer": "",
+        "reason": "openObject"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "json",
+      "nullable": true,
+      "source": "fallback",
+      "pointer": "",
+      "reason": "openObject"
+    }
+  }
+}

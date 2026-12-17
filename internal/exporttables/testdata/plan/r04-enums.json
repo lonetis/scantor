@@ -1,0 +1,108 @@
+{
+  "$comment": "R4: enum and const by their members (null ignored); mixed members are JSON.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "s": {
+        "enum": [
+          "a",
+          "b",
+          null
+        ]
+      },
+      "i": {
+        "type": "integer",
+        "enum": [
+          1,
+          2
+        ]
+      },
+      "d": {
+        "enum": [
+          1,
+          2.5
+        ]
+      },
+      "b": {
+        "enum": [
+          true
+        ]
+      },
+      "c": {
+        "type": "string",
+        "const": "goto"
+      },
+      "m": {
+        "enum": [
+          "a",
+          1
+        ]
+      }
+    }
+  },
+  "secretPaths": [],
+  "expected": {
+    "mode": "typed",
+    "jsonPaths": [
+      "/m"
+    ],
+    "warnings": [
+      {
+        "pointer": "/m",
+        "reason": "mixedEnum"
+      }
+    ],
+    "tree": {
+      "name": "",
+      "type": "struct",
+      "nullable": true,
+      "source": "schema",
+      "pointer": "",
+      "fields": [
+        {
+          "name": "s",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/s"
+        },
+        {
+          "name": "i",
+          "type": "int64",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/i"
+        },
+        {
+          "name": "d",
+          "type": "double",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/d"
+        },
+        {
+          "name": "b",
+          "type": "boolean",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/b"
+        },
+        {
+          "name": "c",
+          "type": "string",
+          "nullable": true,
+          "source": "schema",
+          "pointer": "/c"
+        },
+        {
+          "name": "m",
+          "type": "json",
+          "nullable": true,
+          "source": "fallback",
+          "pointer": "/m",
+          "reason": "mixedEnum"
+        }
+      ]
+    }
+  }
+}
